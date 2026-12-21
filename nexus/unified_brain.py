@@ -22,6 +22,7 @@ Design invariants (Strict Consolidation — NOT a Competing Engine):
 """
 
 from __future__ import annotations
+import os
 
 import hashlib
 import json

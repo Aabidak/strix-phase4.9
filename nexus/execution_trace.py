@@ -28,6 +28,7 @@ Every trace event conforms to the canonical schema:
   }
 """
 from __future__ import annotations
+import os
 
 import datetime
 import json

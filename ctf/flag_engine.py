@@ -12,6 +12,8 @@ Implements Section 7:
 """
 from __future__ import annotations
 
+import os
+
 import json
 import re
 import urllib.error

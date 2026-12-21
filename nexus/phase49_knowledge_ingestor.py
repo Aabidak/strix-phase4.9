@@ -18,6 +18,7 @@ Safety & Quality Guarantees (Sections 15, 18, 22, 24):
   - Verifies zero broken `kb_relationships` target IDs before committing.
 """
 from __future__ import annotations
+import os
 
 import datetime
 import hashlib

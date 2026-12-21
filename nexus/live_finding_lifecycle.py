@@ -17,6 +17,7 @@ Safety invariants:
   - Purely additive and idempotent on synced Desktop/project outputs and API views.
 """
 from __future__ import annotations
+import os
 
 import datetime
 import json

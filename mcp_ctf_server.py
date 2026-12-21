@@ -6,6 +6,7 @@ Strictly isolated from Enterprise VAPT MCP (`mcp_strix_server.py` / `mcp-config.
 NOT loaded during enterprise VAPT runs when CTF mode is disabled.
 """
 from __future__ import annotations
+import os
 
 import json
 import sys
