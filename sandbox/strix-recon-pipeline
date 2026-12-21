@@ -1,0 +1,449 @@
+#!/usr/bin/env python3
+"""
+strix-recon-pipeline — Heavy-Duty Defensive Reconnaissance, Canary Baseline & Intelligence Pipeline
+
+Usage:
+  strix-recon-pipeline <domain-or-url> [output_dir]
+
+Produces structured, deduplicated artifacts under /workspace/recon (or output_dir):
+  00_INTEL_SUMMARY.md       — Actionable intelligence brief for Root Agent & specialist subagents
+  01_subdomains.txt         — Multi-source deduplicated subdomains (subfinder/assetfinder/findomain/amass)
+  02_dns_and_cdn.txt        — DNS resolution (dnsx), SPF/DMARC/CAA posture (dig), CDN/WAF check (cdncheck)
+  03_live_hosts.jsonl       — Live HTTP/HTTPS inventory (httpx JSONL)
+  03_live_urls.txt          — Clean list of live base URLs
+  03_tls_posture.jsonl      — TLS certificates, SANs, protocols & ciphers (tlsx JSONL)
+  04_canary_baselines.json  — Automatic SPA Soft-200 & 404 Canary Fingerprints per live host
+  05_urls.txt               — Crawled + historical URLs (katana + gau + waybackurls + uro)
+  06_js_and_sourcemaps.txt  — Extracted JS bundles & verified .js.map sourcemap availability
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+
+
+def run_cmd(cmd: list[str], stdin_text: str | None = None, timeout: int = 90) -> str:
+    if not cmd or not shutil.which(cmd[0]):
+        return ""
+    timeout = max(2, int(timeout))
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        out, _ = proc.communicate(input=stdin_text, timeout=timeout)
+        return out or ""
+    except subprocess.TimeoutExpired:
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+            try:
+                proc.communicate(timeout=2)
+            except Exception:
+                pass
+        return ""
+    except Exception:
+        if proc is not None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                pass
+        return ""
+
+
+def _load_scope_rules(scope_path: Path | None) -> dict:
+    p = scope_path if (scope_path and scope_path.is_file()) else Path("/workspace/scope_manifest.json")
+    if not p.is_file():
+        return {}
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _host_allowed_for_active(host: str, primary_host: str, scope: dict) -> bool:
+    h = host.strip().lower().rstrip(".")
+    if not h:
+        return False
+    if h == primary_host.strip().lower().rstrip("."):
+        return True
+    if not scope:
+        return True
+    for ex in (scope.get("excluded_assets") or []):
+        ec = str(ex).strip().lower().lstrip("*.")
+        if ec and (h == ec or h.endswith("." + ec)):
+            return False
+    prim = str(scope.get("primary_domain") or "").strip().lower()
+    if h == prim:
+        return True
+    for sub in (scope.get("authorized_subdomains") or []):
+        sc = str(sub).strip().lower()
+        if sc.startswith("*."):
+            base = sc[2:]
+            if h == base or h.endswith("." + base):
+                return True
+        elif h == sc:
+            return True
+    return False
+
+
+def normalize_target(raw: str) -> tuple[str, str, str]:
+    """Return (host, root_domain, seed_url)."""
+    s = raw.strip()
+    if re.match(r"^https?://", s, re.I):
+        p = urllib.parse.urlparse(s)
+        host = (p.hostname or "").lower()
+        seed = f"{p.scheme}://{p.netloc}"
+    else:
+        host = s.split("/", 1)[0].split(":", 1)[0].lower()
+        seed = f"https://{host}"
+
+    # Derive apex/root domain safely (handles common 2-label ccTLDs like co.uk / com.au)
+    parts = [pt for pt in host.split(".") if pt]
+    if len(parts) >= 3 and parts[-2] in ("co", "com", "org", "net", "gov", "edu", "ac") and len(parts[-1]) == 2:
+        root = ".".join(parts[-3:])
+    elif len(parts) >= 2:
+        root = ".".join(parts[-2:])
+    else:
+        root = host
+    return host, root, seed
+
+
+def probe_canary(base_url: str) -> dict:
+    """Probe two guaranteed-nonexistent paths to fingerprint 404 / SPA Soft-200 catch-all behavior."""
+    import httpx
+
+    base = base_url.rstrip("/")
+    res: dict = {"base_url": base, "probes": {}, "spa_soft_200": False, "api_soft_200": False}
+    paths = {
+        "root_canary": "/strix-canary-404-check-98765",
+        "api_canary": "/api/strix-canary-404-check-98765",
+    }
+    try:
+        with httpx.Client(verify=False, follow_redirects=False, timeout=10.0) as client:
+            for key, path in paths.items():
+                try:
+                    r = client.get(base + path, headers={"Accept": "application/json, text/html;q=0.9"})
+                    ct = (r.headers.get("content-type") or "").lower()
+                    body = r.text[:600]
+                    body_low = body.lower()
+                    is_html_shell = (
+                        r.status_code == 200
+                        and ("text/html" in ct or "<!doctype html" in body_low or "<html" in body_low or 'id="root"' in body_low or 'id="app"' in body_low)
+                    )
+                    res["probes"][key] = {
+                        "path": path,
+                        "status": r.status_code,
+                        "content_type": ct,
+                        "length": len(r.content),
+                        "location": r.headers.get("location", ""),
+                        "is_spa_html_shell": is_html_shell,
+                        "snippet": re.sub(r"\s+", " ", body)[:160],
+                    }
+                    if key == "root_canary" and is_html_shell:
+                        res["spa_soft_200"] = True
+                    if key == "api_canary" and is_html_shell:
+                        res["api_soft_200"] = True
+                except Exception as e:
+                    res["probes"][key] = {"path": path, "error": str(e)[:120]}
+    except Exception as e:
+        res["error"] = str(e)[:120]
+    return res
+
+
+def check_sourcemap(js_url: str) -> tuple[str, int, int, str]:
+    import httpx
+
+    map_url = js_url.split("?", 1)[0] + ".map"
+    try:
+        with httpx.Client(verify=False, follow_redirects=False, timeout=8.0) as client:
+            r = client.get(map_url)
+            ct = (r.headers.get("content-type") or "").lower()
+            head = r.text[:200]
+            valid = r.status_code == 200 and '"version"' in head and '"sources"' in head and "text/html" not in ct
+            return (map_url, r.status_code, len(r.content), "EXPOSED_SOURCEMAP" if valid else "not_exposed")
+    except Exception:
+        return (map_url, 0, 0, "error")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="strix-recon-pipeline",
+        description="Heavy-Duty Defensive Reconnaissance, Canary Baseline & Intelligence Pipeline",
+    )
+    ap.add_argument("target", help="Authorized domain, IP, or URL (e.g. https://app.example.com)")
+    ap.add_argument("positional_out_dir", nargs="?", default="", help="Optional output directory (default: /workspace/recon)")
+    ap.add_argument("-o", "--output", default="", help="Optional JSON summary file path or output directory")
+    ap.add_argument("--out-dir", default="", help="Output directory for recon artifacts (default: /workspace/recon)")
+    ap.add_argument("--rate-limit", type=int, default=5, help="Max requests per second (1-20, default: 5)")
+    ap.add_argument("--concurrent", type=int, default=3, help="Max concurrent workers (1-15, default: 3)")
+    ap.add_argument("--timeout", type=int, default=120, help="Overall wall-clock budget in seconds (15-600, default: 120)")
+    ap.add_argument("--scope-file", default="", help="Optional path to scope_manifest.json")
+    args = ap.parse_args()
+
+    target_raw = args.target.strip()
+    rate_limit = max(1, min(20, int(args.rate_limit or 5)))
+    concurrent_n = max(1, min(15, int(args.concurrent or 3)))
+    total_budget = max(15, min(600, int(args.timeout or 120)))
+    deadline = time.monotonic() + total_budget
+
+    def rem_timeout(cap: int) -> int:
+        left = int(deadline - time.monotonic())
+        return max(3, min(cap, left)) if left > 0 else 0
+
+    output_json_file: Path | None = None
+    if args.output:
+        cand_o = Path(args.output)
+        if cand_o.suffix.lower() == ".json":
+            output_json_file = cand_o
+    if args.out_dir:
+        out_dir = Path(args.out_dir)
+    elif args.output:
+        cand_o = Path(args.output)
+        out_dir = cand_o.parent if cand_o.suffix.lower() == ".json" else cand_o
+    elif args.positional_out_dir:
+        out_dir = Path(args.positional_out_dir)
+    else:
+        out_dir = Path("/workspace/recon")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if output_json_file is not None:
+        output_json_file.parent.mkdir(parents=True, exist_ok=True)
+
+    host, root_domain, seed_url = normalize_target(target_raw)
+    is_ip = bool(re.match(r"^\d{1,3}(\.\d{1,3}){3}$", host)) or host in ("localhost", "127.0.0.1")
+    scope = _load_scope_rules(Path(args.scope_file) if args.scope_file else None)
+
+    # 1. Parallel passive multi-source subdomain discovery (strictly bounded by deadline)
+    subs: set[str] = {host}
+    sub_sources: dict[str, set[str]] = {host: {"seed"}}
+    if not is_ip and root_domain and rem_timeout(35) >= 5:
+        subs.add(root_domain)
+        sub_sources.setdefault(root_domain, set()).add("root_domain")
+        step_to = rem_timeout(30)
+        tasks = {
+            "subfinder": (["subfinder", "-d", root_domain, "-silent", "-timeout", str(min(10, step_to))], step_to),
+            "assetfinder": (["assetfinder", "--subs-only", root_domain], min(25, step_to)),
+            "findomain": (["findomain", "-t", root_domain, "-q"], min(25, step_to)),
+        }
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+            futs = {name: ex.submit(run_cmd, cmd, None, to) for name, (cmd, to) in tasks.items()}
+            for name, fut in futs.items():
+                for line in (fut.result() or "").splitlines():
+                    h = line.strip().lower().lstrip("*.")
+                    if h and (h == root_domain or h.endswith("." + root_domain)) and " " not in h:
+                        subs.add(h)
+                        sub_sources.setdefault(h, set()).add(name)
+
+    sorted_subs = sorted(subs)
+    in_scope_subs = [h for h in sorted_subs if _host_allowed_for_active(h, host, scope)]
+    if host not in in_scope_subs:
+        in_scope_subs.insert(0, host)
+    (out_dir / "01_subdomains.txt").write_text("\n".join(sorted_subs) + "\n", encoding="utf-8")
+
+    # 2. DNS resolution, email/DNS hygiene & CDN/WAF fingerprinting
+    dns_lines: list[str] = []
+    subs_blob = "\n".join(sorted_subs) + "\n"
+    if rem_timeout(20) >= 4 and not is_ip:
+        dnsx_out = run_cmd(["dnsx", "-silent", "-a", "-cname", "-resp", "-rl", str(rate_limit)], stdin_text=subs_blob, timeout=rem_timeout(20))
+        if dnsx_out.strip():
+            dns_lines.append("### DNS Resolution (dnsx)\n" + dnsx_out.strip())
+        for rtype in ("TXT", "MX", "CAA", "NS"):
+            if rem_timeout(8) < 3:
+                break
+            dig_out = run_cmd(["dig", "+short", rtype, root_domain], timeout=rem_timeout(8)).strip()
+            dns_lines.append(f"### {rtype} ({root_domain})\n" + (dig_out or "(none)"))
+        if rem_timeout(8) >= 3:
+            dmarc = run_cmd(["dig", "+short", "TXT", f"_dmarc.{root_domain}"], timeout=rem_timeout(8)).strip()
+            dns_lines.append(f"### DMARC (_dmarc.{root_domain})\n" + (dmarc or "(MISSING)"))
+        if rem_timeout(15) >= 4:
+            cdn_out = run_cmd(["cdncheck", "-silent", "-resp"], stdin_text=subs_blob, timeout=rem_timeout(15)).strip()
+            if cdn_out:
+                dns_lines.append("### CDN / WAF Detection (cdncheck)\n" + cdn_out)
+    (out_dir / "02_dns_and_cdn.txt").write_text("\n\n".join(dns_lines) + "\n", encoding="utf-8")
+
+    # 3. Live HTTP/HTTPS probing (httpx) + TLS posture (tlsx) — strictly on in-scope hosts only!
+    probe_targets = sorted(set(in_scope_subs + [seed_url]))
+    probe_input = "\n".join(probe_targets) + "\n"
+    httpx_bin = "/usr/bin/httpx-toolkit" if Path("/usr/bin/httpx-toolkit").is_file() else "httpx"
+    httpx_raw = ""
+    if rem_timeout(25) >= 4:
+        httpx_raw = run_cmd(
+            [httpx_bin, "-silent", "-sc", "-title", "-td", "-server", "-cl", "-ct", "-location", "-json", "-rl", str(rate_limit), "-threads", str(concurrent_n), "-timeout", "8", "-duc"],
+            stdin_text=probe_input,
+            timeout=rem_timeout(25),
+        )
+    (out_dir / "03_live_hosts.jsonl").write_text(httpx_raw, encoding="utf-8")
+
+    live_records: list[dict] = []
+    live_urls: list[str] = []
+    seen_urls: set[str] = set()
+    for line in httpx_raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+            u = str(obj.get("url") or "").strip()
+            if u and u not in seen_urls:
+                seen_urls.add(u)
+                live_urls.append(u)
+                live_records.append(obj)
+        except Exception:
+            continue
+    if not live_urls:
+        live_urls = [seed_url]
+    (out_dir / "03_live_urls.txt").write_text("\n".join(live_urls) + "\n", encoding="utf-8")
+
+    tlsx_raw = ""
+    if rem_timeout(20) >= 4 and not is_ip:
+        tlsx_raw = run_cmd(
+            ["tlsx", "-silent", "-san", "-cn", "-tls-version", "-cipher", "-expired", "-self-signed", "-json", "-duc"],
+            stdin_text="\n".join(in_scope_subs[:40]) + "\n",
+            timeout=rem_timeout(20),
+        )
+    (out_dir / "03_tls_posture.jsonl").write_text(tlsx_raw, encoding="utf-8")
+
+    # 4. Automatic SPA Soft-200 & 404 Canary Fingerprinting (up to 40 in-scope live hosts)
+    canary_results: dict[str, dict] = {}
+    if rem_timeout(20) >= 4:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, concurrent_n + 2)) as ex:
+            futs = {u: ex.submit(probe_canary, u) for u in live_urls[:40]}
+            for u, fut in futs.items():
+                try:
+                    canary_results[u] = fut.result(timeout=max(5, rem_timeout(15)))
+                except Exception as exc:
+                    canary_results[u] = {"base_url": u, "error": str(exc)[:120], "spa_soft_200": False}
+    (out_dir / "04_canary_baselines.json").write_text(json.dumps(canary_results, indent=2) + "\n", encoding="utf-8")
+
+    # 5. Bounded Web/JS Crawling & Historical URL Discovery
+    top_urls_blob = "\n".join(live_urls[:10]) + "\n"
+    raw_urls: set[str] = set(live_urls)
+    if rem_timeout(25) >= 5:
+        c_to = rem_timeout(25)
+        crawl_tasks = {
+            "katana": (["katana", "-silent", "-d", "2", "-fs", "fqdn", "-jc", "-rl", str(rate_limit), "-c", str(concurrent_n), "-timeout", "8", "-ct", str(min(15, c_to)), "-duc"], top_urls_blob, c_to),
+            "gau": (["gau", "--threads", "2", "--subs", root_domain], None, min(18, c_to)) if not is_ip else ([], None, 5),
+            "wayback": (["waybackurls", root_domain], None, min(15, c_to)) if not is_ip else ([], None, 5),
+        }
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+            futs = {n: ex.submit(run_cmd, c, si, to) for n, (c, si, to) in crawl_tasks.items() if c}
+            for fut in futs.values():
+                for line in (fut.result() or "").splitlines():
+                    u = line.strip()
+                    if u.startswith(("http://", "https://")):
+                        uh = (urllib.parse.urlparse(u).hostname or "").lower()
+                        if _host_allowed_for_active(uh, host, scope):
+                            raw_urls.add(u)
+
+    dedup_in = "\n".join(sorted(raw_urls)) + "\n"
+    uro_out = run_cmd(["uro"], stdin_text=dedup_in, timeout=rem_timeout(12)) if rem_timeout(12) >= 3 else ""
+    final_urls = [u.strip() for u in (uro_out or dedup_in).splitlines() if u.strip()]
+    (out_dir / "05_urls.txt").write_text("\n".join(final_urls) + "\n", encoding="utf-8")
+
+    # 6. JS Bundle Extraction & Live .js.map Sourcemap Audit
+    js_urls = sorted({u for u in final_urls if re.search(r"\.m?js(\?|$)", u, re.I)})[:60]
+    exposed_maps: list[str] = []
+    js_lines = [f"# Discovered JS Bundles ({len(js_urls)} checked)"]
+    if js_urls and rem_timeout(15) >= 3:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, concurrent_n + 2)) as ex:
+            for map_url, sc, length, status in ex.map(check_sourcemap, js_urls):
+                js_lines.append(f"{status}\t{sc}\t{length}B\t{map_url}")
+                if status == "EXPOSED_SOURCEMAP":
+                    exposed_maps.append(map_url)
+    (out_dir / "06_js_and_sourcemaps.txt").write_text("\n".join(js_lines) + "\n", encoding="utf-8")
+
+    # 7. Synthesize 00_INTEL_SUMMARY.md & structured JSON output
+    spa_hosts = [u for u, c in canary_results.items() if c.get("spa_soft_200") or c.get("api_soft_200")]
+    staging_hosts = [h for h in sorted_subs if re.search(r"(^|[.-])(qa|dev|stag|staging|beta|test|uat|admin|internal|sandbox)([.-]|$)", h)]
+    api_hosts = [h for h in sorted_subs if re.search(r"(^|[.-])(api|graphql|gw|gateway|backend|auth|sso|lms|portal)([.-]|$)", h)]
+    techs: set[str] = set()
+    for rec in live_records:
+        for t in (rec.get("tech") or []):
+            techs.add(str(t))
+
+    summary_json = {
+        "target": target_raw,
+        "seed_url": seed_url,
+        "root_domain": root_domain,
+        "out_dir": str(out_dir),
+        "subdomains_discovered": sorted_subs,
+        "subdomains_in_scope": in_scope_subs,
+        "subdomain_sources": {k: sorted(v) for k, v in sub_sources.items()},
+        "live_urls": live_urls,
+        "urls_count": len(final_urls),
+        "js_bundles_count": len(js_urls),
+        "exposed_sourcemaps": exposed_maps,
+        "spa_soft_200_hosts": spa_hosts,
+        "technologies": sorted(techs),
+        "elapsed_sec": round(total_budget - max(0.0, deadline - time.monotonic()), 2),
+    }
+    (out_dir / "recon_summary.json").write_text(json.dumps(summary_json, indent=2) + "\n", encoding="utf-8")
+    if output_json_file is not None:
+        output_json_file.write_text(json.dumps(summary_json, indent=2) + "\n", encoding="utf-8")
+
+    summary = [
+        f"# Strix Recon Intelligence Brief — `{root_domain}`",
+        "",
+        f"- **Primary Target:** `{target_raw}` (`{seed_url}`)",
+        f"- **Subdomains Discovered:** `{len(sorted_subs)}` (`{len(in_scope_subs)}` in-scope, `01_subdomains.txt`)",
+        f"- **Live HTTP/HTTPS Hosts:** `{len(live_urls)}` (`03_live_hosts.jsonl`)",
+        f"- **Deduplicated URLs / Endpoints:** `{len(final_urls)}` (`05_urls.txt`)",
+        f"- **JS Bundles Checked:** `{len(js_urls)}` | **Exposed `.js.map` Sourcemaps:** `{len(exposed_maps)}` (`06_js_and_sourcemaps.txt`)",
+        f"- **Detected Technologies:** {', '.join(f'`{t}`' for t in sorted(techs)[:25]) or '_none detected_'}",
+        "",
+        "## CRITICAL ANTI-FALSE-POSITIVE WARNING (Pre-Computed Canary Baselines)",
+        f"- **SPA Soft-200 Catch-All Hosts Detected:** `{len(spa_hosts)}` (see `04_canary_baselines.json`)",
+    ]
+    for sh in spa_hosts[:15]:
+        summary.append(f"  - `{sh}` — returns `HTTP 200 text/html` for nonexistent canary paths! NEVER report HTML fallback responses as unauthenticated API/BFLA bypasses.")
+    if not spa_hosts:
+        summary.append("  - None detected (hosts return non-200 or non-HTML on nonexistent canary paths).")
+
+    summary.extend([
+        "",
+        "## High-Value Target Segments (Prioritize in Stage B–I)",
+        f"- **Staging / QA / Dev / Admin Hosts ({len(staging_hosts)}):** " + (", ".join(f"`{h}`" for h in staging_hosts[:20]) or "_none_"),
+        f"- **API / Auth / Portal Hosts ({len(api_hosts)}):** " + (", ".join(f"`{h}`" for h in api_hosts[:20]) or "_none_"),
+        f"- **Exposed `.js.map` Sourcemaps ({len(exposed_maps)}):** " + (", ".join(f"`{m}`" for m in exposed_maps[:10]) or "_none_"),
+        "",
+        "## Live Hosts Overview (Top 25)",
+        "| Status | Length | Content-Type | Server | URL | Title |",
+        "| :---: | :---: | :--- | :--- | :--- | :--- |",
+    ])
+    for rec in live_records[:25]:
+        sc = rec.get("status_code", "")
+        cl = rec.get("content_length", "")
+        ct = str(rec.get("content_type") or "")[:30]
+        srv = str(rec.get("webserver") or "")[:24]
+        u = str(rec.get("url") or "")
+        ttl = str(rec.get("title") or "").replace("|", "\\|")[:45]
+        summary.append(f"| `{sc}` | `{cl}` | `{ct}` | `{srv}` | `{u}` | {ttl} |")
+
+    (out_dir / "00_INTEL_SUMMARY.md").write_text("\n".join(summary) + "\n", encoding="utf-8")
+    print(f"OK: Recon pipeline finished -> {out_dir}/00_INTEL_SUMMARY.md (subs={len(sorted_subs)}, in_scope={len(in_scope_subs)}, live={len(live_urls)}, urls={len(final_urls)}, spa_soft200={len(spa_hosts)}, exposed_maps={len(exposed_maps)})", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

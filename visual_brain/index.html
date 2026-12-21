@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STRIX Visual Brain — Real-Time Autonomous Security Intelligence</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2309090F'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%238B5CF6'%3E%E2%97%88%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/visual-brain/brain.css?v=4.8.17" />
+</head>
+<body>
+  <div id="app" class="shell">
+    <!-- NON-INTRUSIVE 2PX NEURAL REAL-TIME SYNC HAIRLINE -->
+    <div id="neural-sync-bar" class="neural-sync-bar" aria-hidden="true"></div>
+
+    <!-- TOP NEURAL VIOLET WORKSTATION BAR -->
+    <header class="topbar">
+      <div class="brand-group">
+        <button id="btn-toggle-sidebar" class="btn-icon" title="Toggle Navigation Sidebar" aria-label="Toggle Sidebar">☰</button>
+        <div class="brand">
+          <div class="brand-glyph" aria-hidden="true">◈</div>
+          <div>
+            <div class="brand-title">STRIX BRAIN <span class="ver-pill">v4.7</span></div>
+            <div class="brand-sub">REAL-TIME SECURITY INTELLIGENCE · LIVE TELEMETRY</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- GLOBAL SEARCH BAR -->
+      <div class="global-search-wrap">
+        <span class="search-icon" aria-hidden="true">⌕</span>
+        <input id="global-search-input" type="search" class="global-search" autocomplete="off"
+               placeholder="Search decisions, agents, findings, hypotheses, endpoints... (/)" />
+        <div id="global-search-results" class="search-dropdown hidden"></div>
+      </div>
+
+      <div class="topbar-meta">
+        <div class="meta-pill project-picker-pill" id="project-picker-wrap">
+          <span class="meta-label">PROJECT</span>
+          <button type="button" id="project-picker-btn" class="project-picker-btn" aria-haspopup="listbox" aria-expanded="false" title="Select Assessment Project">
+            <span id="project-picker-dot" class="live-dot-pulse hidden" aria-hidden="true"></span>
+            <span id="project-picker-label" class="mono">ACTIVE ENGAGEMENT</span>
+            <span class="picker-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="project-picker-menu" class="project-picker-menu hidden" role="listbox" aria-label="Assessment Projects"></div>
+          <select id="project-select" class="sr-only-select" aria-label="Select Assessment"></select>
+        </div>
+        <div class="meta-pill hide-md">
+          <span class="meta-label">TARGET</span>
+          <span id="hdr-target" class="meta-val mono" title="Authorized CLI target">—</span>
+        </div>
+        <div class="meta-pill hide-xl">
+          <span class="meta-label">AG-12</span>
+          <span id="hdr-reserve" class="meta-val accent-amber mono">25% RES</span>
+        </div>
+        <div class="meta-pill">
+          <span class="meta-label">STREAM</span>
+          <span id="hdr-sse" class="sse-badge sse-live">REAL-TIME</span>
+        </div>
+        <div class="meta-pill hide-lg">
+          <span class="meta-label">FPS</span>
+          <span id="hdr-fps" class="meta-val accent-cyan mono">60 FPS</span>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-refresh" class="btn-icon" title="Force Real-Time Intelligence Sync" aria-label="Sync">↻</button>
+          <button id="btn-toggle-timeline" class="btn-icon" title="Toggle Live Event Timeline" aria-label="Toggle Timeline">▤</button>
+          <button id="btn-toggle-inspector" class="btn-icon" title="Toggle Inspector Drawer" aria-label="Toggle Inspector">◧</button>
+          <button id="btn-fullscreen" class="btn-icon" title="Fullscreen Graph Mode (F)" aria-label="Fullscreen">⛶</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- NON-INTRUSIVE GLOBAL ERROR BANNER (ONLY SHOWN ON REAL API FAILURE) -->
+    <div id="global-error-banner" class="error-banner hidden" role="alert">
+      <span id="global-error-text">Unable to reach Visual Brain API.</span>
+      <div class="toolbar-group">
+        <button id="btn-error-retry" class="btn-accent">Retry</button>
+        <button id="btn-error-dismiss" class="btn-ghost">Dismiss</button>
+      </div>
+    </div>
+
+    <div class="workspace" id="workspace">
+      <!-- COLLAPSIBLE LEFT SIDEBAR -->
+      <nav id="sidebar" class="sidebar" aria-label="Primary Navigation">
+        <div class="nav-section-label">INTELLIGENCE GRAPH</div>
+        <button class="nav-item active" data-view="graph-global" data-graph-mode="global"><span class="nav-dot dot-cyan"></span><span>Global Graph</span></button>
+        <button class="nav-item" data-view="graph-architecture" data-graph-mode="architecture"><span class="nav-dot dot-sky"></span><span>Architecture</span></button>
+        <button class="nav-item" data-view="graph-knowledge" data-graph-mode="knowledge"><span class="nav-dot dot-violet"></span><span>Knowledge</span></button>
+        <button class="nav-item" data-view="graph-live" data-graph-mode="live"><span class="nav-dot dot-emerald"></span><span>Live Execution</span></button>
+        <button class="nav-item" data-view="graph-ctf" data-graph-mode="ctf"><span class="nav-dot dot-rose"></span><span>CTF Brain</span></button>
+
+        <div class="nav-section-label">INVESTIGATION VIEWS</div>
+        <button class="nav-item" data-view="overview"><span class="nav-dot"></span><span>Overview</span></button>
+        <button class="nav-item" data-view="ctf"><span class="nav-dot dot-gold"></span><span>CTF &amp; Flags</span></button>
+        <button class="nav-item" data-view="decisions"><span class="nav-dot dot-gold"></span><span>Decisions &amp; Reasoning</span></button>
+        <button class="nav-item" data-view="agents"><span class="nav-dot"></span><span>Agents (62)</span></button>
+        <button class="nav-item" data-view="mcp"><span class="nav-dot"></span><span>MCP Tools (24)</span></button>
+        <button class="nav-item" data-view="methodologies"><span class="nav-dot"></span><span>Methodologies (180)</span></button>
+        <button class="nav-item" data-view="endpoints"><span class="nav-dot"></span><span>Endpoints</span></button>
+        <button class="nav-item" data-view="findings"><span class="nav-dot dot-rose"></span><span>Findings &amp; AG-12</span></button>
+        <button class="nav-item" data-view="attack-chains"><span class="nav-dot"></span><span>Attack Chains</span></button>
+        <button class="nav-item" data-view="learning-history"><span class="nav-dot dot-amber"></span><span>Learning History</span></button>
+
+        <div class="sidebar-footer">
+          <details class="legend-details" open>
+            <summary class="legend-title">SEMANTIC TAXONOMY (5 GROUPS)</summary>
+            <div class="legend-grid" id="node-type-legend"></div>
+          </details>
+        </div>
+      </nav>
+
+      <!-- MAIN STAGE + BOTTOM LIVE EVENT TIMELINE -->
+      <div class="center-column">
+        <main class="main-stage">
+          <!-- SHARED OBSIDIAN GRAPH CANVAS VIEW -->
+          <section id="view-graph" class="view active">
+            <div class="graph-toolbar">
+              <div class="toolbar-group">
+                <div class="mode-tabs" role="tablist" aria-label="Graph Mode">
+                  <button class="mode-tab active" data-mode="global">Global</button>
+                  <button class="mode-tab" data-mode="architecture">Architecture</button>
+                  <button class="mode-tab" data-mode="knowledge">Knowledge</button>
+                  <button class="mode-tab" data-mode="live">Live Execution</button>
+                  <button class="mode-tab" data-mode="ctf">CTF Brain</button>
+                </div>
+                <select id="layout-mode" class="project-select layout-select" title="Graph Architecture Design" aria-label="Graph Layout">
+                  <option value="cortex" selected>◈ Neural Brain Cortex</option>
+                  <option value="anatomical_brain">🧠 Anatomical Brain Connectome</option>
+                  <option value="radial_sunburst">☀ Radial Sunburst Chord</option>
+                  <option value="honeycomb_hex">⬡ Hexagonal Honeycomb Fortress</option>
+                  <option value="isometric_layers">◈ 3D Isometric Glass Stack</option>
+                  <option value="prism">✧ Singularity Silk Fan</option>
+                  <option value="dendrite">⑂ Biological Neuron Tree</option>
+                  <option value="hologram">⚡ Deep-Blue AI Hologram</option>
+                  <option value="blueprint">⬒ System Architecture Blueprint</option>
+                  <option value="killchain">⚔ SOC Threat Pipeline</option>
+                  <option value="command_pods">⬢ Modular Command Pods</option>
+                  <option value="threat_radar">◎ Executive Threat Orbit</option>
+                  <option value="obsidian">✦ Obsidian Constellation</option>
+                  <option value="synapse">▥ Neural Swimlanes</option>
+                  <option value="circuit">⊞ Cyber PCB Circuit</option>
+                  <option value="hierarchy">⌥ Command Hierarchy</option>
+                  <option value="radial">◎ Cyber Radar Orbit</option>
+                  <option value="matrix">▦ Tactical Bento Grid</option>
+                </select>
+                <select id="color-theme-select" class="project-select theme-select" title="Color &amp; Semantic Classification Theme" aria-label="Color Theme">
+                  <option value="soc_cortex" selected>◐ SOC Cyber Cortex</option>
+                  <option value="okabe_carbon">◑ Carbon Okabe-Ito (Accessible)</option>
+                  <option value="neural_violet">◈ Neural Violet Obsidian</option>
+                  <option value="midnight_blueprint">❖ Midnight Cyber Blueprint</option>
+                </select>
+                <button id="btn-toggle-pulses" class="btn-pulse-toggle active" title="Toggle Electric Shock-Signal Pulses on Live Branches">⚡ Signals</button>
+                <button id="btn-toggle-controls" class="btn-ghost" title="Filters &amp; Display Controls">⚙ Filters</button>
+              </div>
+
+              <!-- OBSIDIAN LOCAL GRAPH BAR -->
+              <div class="toolbar-group local-bar" id="local-graph-bar">
+                <span id="local-pill" class="local-pill hidden">LOCAL: <strong id="local-center-name"></strong></span>
+                <label id="local-depth-wrap" class="inline-lbl hidden">Depth
+                  <select id="local-depth" class="project-select compact-select" aria-label="Local Graph Depth">
+                    <option value="1" selected>1 Hop</option>
+                    <option value="2">2 Hops</option>
+                    <option value="3">3 Hops</option>
+                    <option value="full">Full</option>
+                  </select>
+                </label>
+                <button id="btn-expand-hop" class="btn-ghost hidden" title="Expand Local Neighborhood by +1 Hop">+1 Hop</button>
+                <button id="btn-reset-global" class="btn-accent hidden" title="Return to Full Global Graph">Exit Local</button>
+              </div>
+
+              <div class="toolbar-group">
+                <span id="graph-stats" class="mono muted stats-chip">0 nodes · 0 edges</span>
+                <div class="zoom-group">
+                  <button id="btn-zoom-out" class="btn-ghost" title="Zoom Out (−)">−</button>
+                  <button id="btn-fit" class="btn-ghost" title="Fit Graph to Screen (0)">Fit</button>
+                  <button id="btn-zoom-in" class="btn-ghost" title="Zoom In (+)">+</button>
+                </div>
+                <button id="btn-reset-layout" class="btn-ghost" title="Reset Deterministic Layout">Reset</button>
+              </div>
+            </div>
+
+            <div class="canvas-wrap" id="canvas-wrap">
+              <canvas id="brain-canvas"></canvas>
+              <div id="canvas-tooltip" class="canvas-tooltip hidden"></div>
+
+              <!-- FLOATING GLASSMORPHIC LIVE SIGNAL HUD -->
+              <div id="canvas-hud" class="canvas-hud" aria-label="Live Signal Telemetry">
+                <div class="hud-chip">
+                  <span id="hud-live-dot" class="hud-pulse-dot idle" aria-hidden="true"></span>
+                  <span id="hud-mode-badge" class="hud-lbl">REAL-TIME</span>
+                </div>
+                <div class="hud-sep"></div>
+                <div class="hud-chip">
+                  <span class="hud-lbl">LIVE SIGNALS</span>
+                  <span id="hud-signals" class="hud-val mono accent-cyan">0</span>
+                </div>
+                <div class="hud-sep"></div>
+                <div class="hud-chip">
+                  <span class="hud-lbl">BRANCHES</span>
+                  <span id="hud-active-edges" class="hud-val mono accent-emerald">0</span>
+                </div>
+                <div class="hud-sep"></div>
+                <div class="hud-chip">
+                  <span class="hud-lbl">ACTIVE</span>
+                  <span id="hud-active-nodes" class="hud-val mono">0</span>
+                </div>
+              </div>
+
+              <!-- EMPTY FILTER OVERLAY (NO FULL-SCREEN LOADING FLASH) -->
+              <div id="canvas-loading" class="canvas-sync-pill hidden" aria-live="polite">
+                <span class="sync-dot-mini"></span>
+                <span>SYNCING LIVE DELTA</span>
+              </div>
+              <div id="canvas-empty" class="canvas-overlay hidden">
+                <div class="empty-icon">◈</div>
+                <div class="empty-title">No Nodes Matching Current Filter</div>
+                <div class="empty-sub">Adjust active filters or switch graph mode to inspect available assessment entities.</div>
+                <button id="btn-clear-graph-filters" class="btn-accent">Reset Filters</button>
+              </div>
+
+              <!-- FLOATING GRAPH CONTROLS PANEL (COLLAPSIBLE) -->
+              <div id="graph-controls-panel" class="controls-panel hidden">
+                <div class="panel-hdr">
+                  <span>GRAPH FILTERS &amp; DISPLAY</span>
+                  <button id="btn-close-controls" class="btn-ghost" aria-label="Close Controls">✕</button>
+                </div>
+                <div class="panel-body">
+                  <div class="ctrl-section">
+                    <div class="ctrl-title">VISUAL DENSITY</div>
+                    <label class="slider-row"><span>Node Scale</span><input type="range" id="ctrl-node-size" min="0.5" max="2.0" step="0.1" value="1.0" /><span id="val-node-size" class="mono">1.0×</span></label>
+                    <label class="slider-row"><span>Edge Weight</span><input type="range" id="ctrl-edge-width" min="0.5" max="2.5" step="0.1" value="1.0" /><span id="val-edge-width" class="mono">1.0×</span></label>
+                    <label class="slider-row"><span>Labels</span>
+                      <select id="ctrl-labels" class="project-select compact-select">
+                        <option value="auto" selected>Smart (Collision-Free)</option>
+                        <option value="always">Dense</option>
+                        <option value="selected">Selected Only</option>
+                        <option value="off">Hidden</option>
+                      </select>
+                    </label>
+                    <div class="chk-grid">
+                      <label class="toggle-chip"><input type="checkbox" id="chk-hide-isolated" /> Hide Isolated</label>
+                      <label class="toggle-chip"><input type="checkbox" id="chk-hide-inactive" /> Active Only</label>
+                      <label class="toggle-chip"><input type="checkbox" id="chk-subagents" checked /> Subagents</label>
+                      <label class="toggle-chip"><input type="checkbox" id="chk-particles" checked /> Live Pulses</label>
+                      <label class="toggle-chip"><input type="checkbox" id="chk-clusters" checked /> Cluster Halos</label>
+                      <label class="toggle-chip"><input type="checkbox" id="chk-all-meth" /> All 180 Meths</label>
+                    </div>
+                  </div>
+
+                  <div class="ctrl-section">
+                    <div class="ctrl-title">KNOWLEDGE BOUNDARY</div>
+                    <select id="ctrl-kscope" class="project-select full-w">
+                      <option value="">All Knowledge Scopes</option>
+                      <option value="global_reusable_knowledge">Global Reusable Knowledge</option>
+                      <option value="engagement_specific_evidence">Engagement-Specific Evidence</option>
+                      <option value="unverified_hypothesis">Unverified Hypotheses</option>
+                      <option value="independently_verified_finding">Independently Verified Findings</option>
+                      <option value="system_architecture">System Architecture</option>
+                    </select>
+                  </div>
+
+                  <div class="ctrl-section">
+                    <div class="ctrl-title">RELATIONSHIP TYPE</div>
+                    <select id="ctrl-rel" class="project-select full-w">
+                      <option value="">All Relationship Types</option>
+                    </select>
+                  </div>
+
+                  <div class="ctrl-section">
+                    <div class="ctrl-title">CLUSTERS</div>
+                    <div id="ctrl-cluster-chips" class="chk-grid"></div>
+                  </div>
+
+                  <div class="ctrl-section">
+                    <div class="ctrl-title">SAVED VIEWS</div>
+                    <div class="saved-view-row">
+                      <input id="saved-view-name" class="input-dark" placeholder="Save current view..." />
+                      <button id="btn-save-view" class="btn-accent">Save</button>
+                    </div>
+                    <div id="saved-views-list" class="saved-views-list"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- FLOATING MODE STATUS RIBBON -->
+              <div id="mode-ribbon" class="mode-ribbon">
+                <span id="mode-ribbon-text">Global Unified Graph · Click node or edge to inspect · Double-click node for Local Neighborhood</span>
+              </div>
+            </div>
+          </section>
+
+          <!-- VIEW: OVERVIEW -->
+          <section id="view-overview" class="view">
+            <div class="view-header">
+              <div>
+                <h2>Investigation Overview &amp; Brain Telemetry</h2>
+                <div class="view-subtitle">Real-time read-only assessment telemetry, progress, and graph topology</div>
+              </div>
+              <span class="mono status-chip" id="ov-run-meta">LIVE TELEMETRY</span>
+            </div>
+            <div id="ov-investigation-banner" class="inv-banner"></div>
+            <div id="overview-kpis" class="kpi-grid"></div>
+            <div class="split-grid">
+              <div class="card">
+                <div class="card-title">Knowledge Boundary Distribution</div>
+                <div id="ov-truth-bars" class="bar-stack"></div>
+              </div>
+              <div class="card">
+                <div class="card-title">Top Connected Entities (Click to Explore Local Graph)</div>
+                <div id="ov-top-hubs" class="compact-feed"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- VIEW: UNIFIED BRAIN DECISIONS & HYPOTHESES -->
+          <section id="view-decisions" class="view">
+            <div class="view-header">
+              <div>
+                <h2>UnifiedBrain Decisions, Hypotheses &amp; Negative Knowledge</h2>
+                <div class="view-subtitle">Auditable reasoning trail: why actions were selected, hypotheses evaluated, and ruled-out paths</div>
+              </div>
+              <div class="toolbar-group">
+                <input id="decision-filter" class="input-dark" placeholder="Filter decisions, stage, agent..." />
+                <span id="decisions-summary" class="mono status-chip">0 decisions</span>
+              </div>
+            </div>
+            <div id="decisions-kpis" class="kpi-grid"></div>
+            <div class="split-grid decisions-split">
+              <div class="card card-flex">
+                <div class="card-title">Auditable Decision Log (Click Row to Open Decision Inspector)</div>
+                <div id="decisions-table-wrap" class="table-wrap"></div>
+              </div>
+              <div class="decisions-right-col">
+                <div class="card card-flex">
+                  <div class="card-title">Investigation Hypotheses</div>
+                  <div id="hypotheses-list-wrap" class="compact-feed tall-feed"></div>
+                </div>
+                <div class="card card-flex">
+                  <div class="card-title">Negative Knowledge (Ruled-Out / Disproved)</div>
+                  <div id="neg-knowledge-wrap" class="compact-feed"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- VIEW: AGENTS -->
+          <section id="view-agents" class="view">
+            <div class="view-header">
+              <div>
+                <h2>Specialist Agents (16 Team Leads · 46 Subagents)</h2>
+                <div class="view-subtitle">Click any specialist to open the Agent Inspector with assigned tasks, tools used &amp; blockers</div>
+              </div>
+              <input id="agent-filter" class="input-dark" placeholder="Filter by ID, name, specialty, state..." />
+            </div>
+            <div id="agents-table-wrap" class="table-wrap"></div>
+          </section>
+
+          <!-- VIEW: MCP TOOLS -->
+          <section id="view-mcp" class="view">
+            <div class="view-header">
+              <div>
+                <h2>MCP Infrastructure (4 Servers · 24 Tools)</h2>
+                <div class="view-subtitle">Live stdio MCP server mounts, invocation counts, and calling specialists</div>
+              </div>
+              <span id="mcp-summary-pill" class="mono status-chip"></span>
+            </div>
+            <div id="mcp-servers-grid" class="kpi-grid"></div>
+            <div id="mcp-tools-table" class="table-wrap"></div>
+          </section>
+
+          <!-- VIEW: METHODOLOGIES -->
+          <section id="view-methodologies" class="view">
+            <div class="view-header">
+              <div>
+                <h2>Methodology Registry &amp; Execution Funnel (180)</h2>
+                <div class="view-subtitle">Real progression from registered catalog to dispatched, executed, and validated coverage</div>
+              </div>
+              <input id="meth-filter" class="input-dark" placeholder="Filter methodology, category, status..." />
+            </div>
+            <div id="meth-funnel" class="kpi-grid"></div>
+            <div id="meth-table" class="table-wrap"></div>
+          </section>
+
+          <!-- VIEW: ENDPOINTS -->
+          <section id="view-endpoints" class="view">
+            <div class="view-header">
+              <div>
+                <h2>Discovered Endpoints &amp; Attack Surface</h2>
+                <div class="view-subtitle">Live endpoint inventory mapped to auth classes, testing state, and associated findings</div>
+              </div>
+              <input id="ep-filter" class="input-dark" placeholder="Filter path, method, auth..." />
+            </div>
+            <div id="endpoints-table-wrap" class="table-wrap"></div>
+          </section>
+
+          <!-- VIEW: FINDINGS -->
+          <section id="view-findings" class="view">
+            <div class="view-header">
+              <div>
+                <h2>Findings, AG-12 Independent Verification &amp; SHA-256 Seals</h2>
+                <div class="view-subtitle">Click any finding to inspect evidence, reproduction steps, verification verdict &amp; remediation</div>
+              </div>
+              <span id="findings-summary" class="mono status-chip"></span>
+            </div>
+            <div id="findings-table" class="table-wrap"></div>
+          </section>
+
+          <!-- VIEW: ATTACK CHAINS -->
+          <section id="view-attack-chains" class="view">
+            <div class="view-header">
+              <div>
+                <h2>Attack-Chain 6-State Lifecycle</h2>
+                <div class="view-subtitle">Multi-step exploitability progression guarded by AG-12 independent verification</div>
+              </div>
+              <span id="chains-summary" class="mono status-chip"></span>
+            </div>
+            <div id="chains-kpis" class="kpi-grid"></div>
+            <div id="chains-list" class="table-wrap"></div>
+          </section>
+
+          <!-- VIEW: LEARNING HISTORY -->
+          <section id="view-learning-history" class="view">
+            <div class="view-header">
+              <div>
+                <h2>Cross-Run Knowledge &amp; Learning History (Layer C)</h2>
+                <div class="view-subtitle">Time-decayed methodology priors and anonymized lessons with strict client evidence isolation</div>
+              </div>
+              <span id="learn-policy-badge" class="badge badge-ok">ZERO CROSS-CLIENT EVIDENCE REUSE</span>
+            </div>
+            <div id="learn-boundaries-kpis" class="kpi-grid"></div>
+            <div class="split-grid">
+              <div class="card">
+                <div class="card-title">Validated Strategies &amp; Methodology Priors</div>
+                <div id="learn-strategies-wrap" class="table-wrap compact-tbl"></div>
+              </div>
+              <div class="card">
+                <div class="card-title">False-Positive Feedback &amp; Unsuccessful Approaches</div>
+                <div id="learn-fp-wrap" class="table-wrap compact-tbl"></div>
+              </div>
+            </div>
+            <div class="split-grid" style="margin-top:12px;">
+              <div class="card">
+                <div class="card-title">Reusable Technical Lessons (Anonymized Layer C)</div>
+                <div id="learn-lessons-list" class="compact-feed"></div>
+              </div>
+              <div class="card">
+                <div class="card-title">Historical Assessments (Isolated Read-Only Metadata)</div>
+                <div id="learn-history-wrap" class="table-wrap compact-tbl"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- VIEW: CTF INTELLIGENCE & FLAG VALIDATION -->
+          <section id="view-ctf" class="view">
+            <div class="view-header">
+              <div>
+                <h2>CTF Intelligence Brain, 12 Specialists &amp; Blind Flag Validation</h2>
+                <div class="view-subtitle">Isolated read-only CTF telemetry: CTF-00..11 specialists, 11 challenge categories, redacted flag verification &amp; shared playbooks</div>
+              </div>
+              <div class="toolbar-group">
+                <input id="ctf-filter" class="input-dark" placeholder="Filter specialists, categories, challenges, lessons..." />
+                <span id="ctf-mode-badge" class="badge badge-info">CTF ISOLATED</span>
+                <button id="btn-open-ctf-graph" class="btn-accent">Open CTF Graph</button>
+              </div>
+            </div>
+            <div id="ctf-kpis" class="kpi-grid"></div>
+            <div class="split-grid">
+              <div class="card">
+                <div class="card-title">Dedicated CTF Specialists (CTF-00..11 · Click Row to Focus in CTF Graph)</div>
+                <div id="ctf-specialists-wrap" class="table-wrap compact-tbl"></div>
+              </div>
+              <div class="card">
+                <div class="card-title">11 Canonical CTF Categories &amp; Runtime Support Tiers</div>
+                <div id="ctf-categories-wrap" class="table-wrap compact-tbl"></div>
+              </div>
+            </div>
+            <div class="split-grid" style="margin-top:12px;">
+              <div class="card">
+                <div class="card-title">Challenges &amp; Redacted Flag Validation Ledger</div>
+                <div id="ctf-flags-wrap" class="table-wrap compact-tbl"></div>
+              </div>
+              <div class="card">
+                <div class="card-title">Sanitized Cross-Challenge CTF Playbooks (_shared_ctf_knowledge.db)</div>
+                <div id="ctf-lessons-wrap" class="compact-feed tall-feed"></div>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <!-- COLLAPSIBLE BOTTOM LIVE EVENT TIMELINE -->
+        <section id="event-timeline" class="event-timeline">
+          <div class="timeline-hdr">
+            <div class="timeline-left">
+              <span class="timeline-title">LIVE TIMELINE</span>
+              <span id="timeline-count" class="mono muted">0 events</span>
+              <span id="timeline-latency" class="mono muted hide-xl"></span>
+            </div>
+            <div id="timeline-stage-pills" class="stage-pills" role="group" aria-label="Filter Timeline Stage"></div>
+            <div class="timeline-right">
+              <button id="btn-reconnect-sse" class="btn-ghost compact-btn">Reconnect</button>
+              <button id="btn-collapse-timeline" class="btn-ghost compact-btn" title="Collapse Timeline">▾</button>
+            </div>
+          </div>
+          <div id="timeline-rows" class="timeline-rows"></div>
+        </section>
+      </div>
+
+      <!-- COLLAPSIBLE RIGHT DETAIL DRAWER (DEDICATED INSPECTORS) -->
+      <aside id="inspector" class="inspector">
+        <div class="inspector-header">
+          <div class="insp-hdr-text">
+            <div id="insp-kind" class="insp-kind">INTELLIGENCE INSPECTOR</div>
+            <div id="insp-title" class="insp-title">Select an entity to inspect</div>
+          </div>
+          <button id="insp-close" class="btn-ghost" title="Clear Selection &amp; Close">✕</button>
+        </div>
+        <div id="insp-body" class="inspector-body">
+          <div class="empty-insp">
+            <div class="empty-insp-icon">◈</div>
+            <p>Click any <strong>node</strong> on the graph — or any row in <strong>Decisions</strong>, <strong>Agents</strong>, or <strong>Findings</strong> — to open its dedicated structured inspector.</p>
+            <p class="muted">Double-click any node to isolate its <strong>Local Neighborhood</strong>, or click an <strong>edge</strong> to audit provenance &amp; supporting evidence.</p>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <script src="/visual-brain/brain.js?v=4.8.23"></script>
+</body>
+</html>

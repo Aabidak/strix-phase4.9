@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""
+strix-posture-audit — Automated HTTP Security Posture Inspector & Gate 1/2 Canary Differential Verifier
+
+Usage:
+  1. Full Posture Audit across live URLs:
+       strix-posture-audit [recon_dir_or_url]
+     Writes /workspace/recon/08_posture_audit.json & /workspace/recon/08_posture_audit.md
+
+  2. Gate 1 + Gate 2 Canary Differential Check on a specific candidate URL:
+       strix-posture-audit --diff <candidate_url> [--method GET]
+     Performs 2x deterministic reproduction + Canary 404/SPA Soft-200 comparison and outputs
+     an objective verdict (PASS_CANDIDATE_DIFFERENTIAL vs REJECT_SPA_SOFT_200 / REJECT_SAME_AS_CANARY).
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import re
+import sys
+import urllib.parse
+from pathlib import Path
+
+
+def audit_csp(csp: str) -> list[str]:
+    if not csp:
+        return ["missing_csp"]
+    low = csp.lower()
+    issues = []
+    if "'unsafe-inline'" in low:
+        issues.append("unsafe-inline")
+    if "'unsafe-eval'" in low:
+        issues.append("unsafe-eval")
+    if re.search(r"(?:script-src|default-src)[^;]*\*", low):
+        issues.append("wildcard_source")
+    if "frame-ancestors" not in low:
+        issues.append("missing_frame-ancestors")
+    if "object-src" not in low and "default-src 'none'" not in low:
+        issues.append("missing_object-src")
+    if "base-uri" not in low:
+        issues.append("missing_base-uri")
+    return issues
+
+
+def audit_cookies(set_cookies: list[str]) -> list[dict]:
+    findings = []
+    for raw in set_cookies:
+        parts = [p.strip() for p in raw.split(";") if p.strip()]
+        if not parts:
+            continue
+        name = parts[0].split("=", 1)[0].strip()
+        attrs_low = {p.lower().split("=", 1)[0]: (p.split("=", 1)[1] if "=" in p else "") for p in parts[1:]}
+        missing = []
+        if "httponly" not in attrs_low:
+            missing.append("HttpOnly")
+        if "secure" not in attrs_low:
+            missing.append("Secure")
+        samesite = attrs_low.get("samesite", "").lower()
+        if not samesite:
+            missing.append("SameSite")
+        elif samesite == "none" and "secure" not in attrs_low:
+            missing.append("SameSite=None_without_Secure")
+        domain = attrs_low.get("domain", "")
+        findings.append({
+            "name": name,
+            "missing_flags": missing,
+            "samesite": samesite or "missing",
+            "domain": domain,
+        })
+    return findings
+
+
+def audit_single_host(url: str) -> dict:
+    import httpx
+
+    rec: dict = {
+        "url": url,
+        "status": 0,
+        "server": "",
+        "powered_by": "",
+        "missing_headers": [],
+        "csp_issues": [],
+        "cookies": [],
+        "cors": {"reflected_evil_origin": False, "evil_with_credentials": False, "null_with_credentials": False, "wildcard": False},
+        "error": "",
+    }
+    try:
+        with httpx.Client(verify=False, follow_redirects=True, timeout=12.0) as client:
+            r = client.get(url)
+            rec["status"] = r.status_code
+            hdrs = {k.lower(): v for k, v in r.headers.items()}
+            rec["server"] = hdrs.get("server", "")
+            rec["powered_by"] = hdrs.get("x-powered-by", "")
+
+            required = {
+                "strict-transport-security": "HSTS",
+                "content-security-policy": "CSP",
+                "x-content-type-options": "X-Content-Type-Options",
+                "x-frame-options": "X-Frame-Options",
+                "referrer-policy": "Referrer-Policy",
+                "permissions-policy": "Permissions-Policy",
+            }
+            for hk, label in required.items():
+                if hk not in hdrs:
+                    if hk == "x-frame-options" and "frame-ancestors" in hdrs.get("content-security-policy", "").lower():
+                        continue
+                    rec["missing_headers"].append(label)
+
+            rec["csp_issues"] = audit_csp(hdrs.get("content-security-policy", ""))
+            set_cookies = r.headers.get_list("set-cookie") if hasattr(r.headers, "get_list") else []
+            rec["cookies"] = audit_cookies(set_cookies)
+
+            # Safe non-destructive CORS checks
+            evil_origin = "https://strix-cors-check.invalid"
+            r_evil = client.get(url, headers={"Origin": evil_origin})
+            acao = r_evil.headers.get("access-control-allow-origin", "")
+            acac = r_evil.headers.get("access-control-allow-credentials", "").lower() == "true"
+            if acao == "*":
+                rec["cors"]["wildcard"] = True
+            if acao.lower() == evil_origin:
+                rec["cors"]["reflected_evil_origin"] = True
+                rec["cors"]["evil_with_credentials"] = acac
+
+            r_null = client.get(url, headers={"Origin": "null"})
+            acao_n = r_null.headers.get("access-control-allow-origin", "")
+            acac_n = r_null.headers.get("access-control-allow-credentials", "").lower() == "true"
+            if acao_n.lower() == "null" and acac_n:
+                rec["cors"]["null_with_credentials"] = True
+    except Exception as e:
+        rec["error"] = str(e)[:140]
+    return rec
+
+
+def run_diff_check(candidate_url: str, method: str = "GET") -> int:
+    """Gate 1 (2x Reproducibility) + Gate 2 (Canary / SPA Soft-200 Differential) check."""
+    import httpx
+
+    p = urllib.parse.urlparse(candidate_url)
+    base = f"{p.scheme}://{p.netloc}"
+    canary_urls = [f"{base}/strix-canary-404-check-98765", f"{base}/api/strix-canary-404-check-98765"]
+
+    def probe(u: str, m: str) -> dict:
+        with httpx.Client(verify=False, follow_redirects=False, timeout=12.0) as client:
+            r = client.request(m, u, headers={"Accept": "application/json, text/html;q=0.9"})
+            ct = (r.headers.get("content-type") or "").lower()
+            body = r.text[:800]
+            body_low = body.lower()
+            is_json = False
+            try:
+                json.loads(r.text)
+                is_json = True
+            except Exception:
+                pass
+            is_html = "text/html" in ct or "<!doctype html" in body_low or "<html" in body_low
+            return {
+                "url": u,
+                "method": m,
+                "status": r.status_code,
+                "content_type": ct,
+                "length": len(r.content),
+                "is_json": is_json,
+                "is_html": is_html,
+                "snippet": re.sub(r"\s+", " ", body)[:180],
+            }
+
+    try:
+        run1 = probe(candidate_url, method)
+        run2 = probe(candidate_url, method)
+        canaries = [probe(cu, "GET") for cu in canary_urls]
+    except Exception as e:
+        print(json.dumps({"verdict": "ERROR", "error": str(e)}, indent=2))
+        return 1
+
+    deterministic = run1["status"] == run2["status"] and run1["content_type"] == run2["content_type"]
+    matches_canary = False
+    spa_soft_200 = False
+    for c in canaries:
+        len_close = abs(run1["length"] - c["length"]) <= max(64, int(max(run1["length"], c["length"]) * 0.05))
+        if run1["status"] == c["status"] and run1["is_html"] == c["is_html"] and len_close:
+            matches_canary = True
+            if run1["status"] == 200 and run1["is_html"] and not run1["is_json"]:
+                spa_soft_200 = True
+
+    if not deterministic:
+        verdict = "REJECT_NON_DETERMINISTIC"
+        reason = f"Gate 1 failed: run1={run1['status']} vs run2={run2['status']}"
+    elif spa_soft_200:
+        verdict = "REJECT_SPA_SOFT_200"
+        reason = "Gate 2 failed: Candidate returned HTTP 200 HTML shell matching nonexistent canary path (SPA catch-all false positive)."
+    elif matches_canary:
+        verdict = "REJECT_SAME_AS_CANARY"
+        reason = "Gate 2 failed: Candidate status, content-type, and length match nonexistent canary baseline."
+    else:
+        verdict = "PASS_CANDIDATE_DIFFERENTIAL"
+        reason = "Passed Gate 1 (2x deterministic) & Gate 2 (distinct from nonexistent canary baselines). Proceed to Gate 3 & 4 (server-side impact & counterevidence)."
+
+    print(json.dumps({
+        "verdict": verdict,
+        "reason": reason,
+        "candidate_run1": run1,
+        "candidate_run2": run2,
+        "canaries": canaries,
+    }, indent=2))
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="strix-posture-audit",
+        description="Automated HTTP Security Posture Inspector & Gate 1/2 Canary Differential Verifier",
+    )
+    ap.add_argument("target", nargs="?", default="/workspace/recon", help="Target URL or recon directory")
+    ap.add_argument("--diff", default="", help="Run Gate 1+2 Canary differential check on a specific candidate URL")
+    ap.add_argument("--method", default="GET", help="HTTP method for --diff check")
+    ap.add_argument("-o", "--output", default="", help="Optional JSON output file path or output directory")
+    ap.add_argument("--out-dir", default="", help="Optional output directory (default: /workspace/recon)")
+    ap.add_argument("--rate-limit", type=int, default=5, help="Max requests per second")
+    ap.add_argument("--concurrent", type=int, default=5, help="Max concurrent workers")
+    ap.add_argument("--timeout", type=int, default=60, help="Overall timeout hint in seconds")
+    args = ap.parse_args()
+
+    if args.diff:
+        return run_diff_check(args.diff, args.method.upper())
+
+    output_json_file: Path | None = None
+    out_dir_override = Path(args.out_dir) if args.out_dir else None
+    if args.output:
+        cand_o = Path(args.output)
+        if cand_o.suffix.lower() == ".json":
+            output_json_file = cand_o
+            if out_dir_override is None:
+                out_dir_override = cand_o.parent
+        elif out_dir_override is None:
+            out_dir_override = cand_o
+
+    t = args.target.strip()
+    if re.match(r"^https?://", t, re.I):
+        recon_dir = out_dir_override or Path("/workspace/recon")
+        recon_dir.mkdir(parents=True, exist_ok=True)
+        urls = [t]
+    else:
+        recon_dir = Path(t)
+        recon_dir.mkdir(parents=True, exist_ok=True)
+        live_file = recon_dir / "03_live_urls.txt"
+        urls = [u.strip() for u in live_file.read_text(encoding="utf-8", errors="ignore").splitlines() if u.strip()] if live_file.is_file() else []
+        if out_dir_override is not None:
+            recon_dir = out_dir_override
+            recon_dir.mkdir(parents=True, exist_ok=True)
+
+    urls = sorted(set(urls))[:35]
+    results: list[dict] = []
+    max_w = max(1, min(10, int(args.concurrent or 5)))
+    if urls:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as ex:
+            results = list(ex.map(audit_single_host, urls))
+
+    (recon_dir / "08_posture_audit.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    if output_json_file is not None:
+        output_json_file.parent.mkdir(parents=True, exist_ok=True)
+        output_json_file.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+
+    high_cors = [r for r in results if r["cors"]["evil_with_credentials"] or r["cors"]["null_with_credentials"]]
+    weak_cookies = [
+        (r["url"], c)
+        for r in results
+        for c in r["cookies"]
+        if c["missing_flags"]
+    ]
+
+    md = [
+        "# HTTP Security Posture, CORS, CSP & Cookie Audit",
+        "",
+        f"- **Hosts Audited:** `{len(results)}`",
+        f"- **High-Signal CORS + Credentials Findings:** `{len(high_cors)}`",
+        f"- **Cookies Missing Security Flags:** `{len(weak_cookies)}`",
+        "",
+        "## Host Security Headers & CORS Matrix",
+        "| Status | URL | Missing Security Headers | CSP Weaknesses | CORS Risk | Server / Stack |",
+        "| :---: | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for r in results:
+        cors_txt = "OK"
+        if r["cors"]["evil_with_credentials"]:
+            cors_txt = "**HIGH: Arbitrary Origin + Creds**"
+        elif r["cors"]["null_with_credentials"]:
+            cors_txt = "**HIGH: null Origin + Creds**"
+        elif r["cors"]["reflected_evil_origin"]:
+            cors_txt = "Reflected Origin (no creds)"
+        elif r["cors"]["wildcard"]:
+            cors_txt = "Wildcard `*` (no creds)"
+        srv = " / ".join(x for x in (r["server"], r["powered_by"]) if x) or "—"
+        md.append(
+            f"| `{r['status']}` | `{r['url']}` | {', '.join(r['missing_headers']) or 'None'} | "
+            f"{', '.join(r['csp_issues'][:4]) or 'Strong'} | {cors_txt} | `{srv[:35]}` |"
+        )
+
+    if weak_cookies:
+        md.extend([
+            "",
+            "## Cookie Security Flags Audit",
+            "| Host | Cookie Name | Missing Flags | SameSite | Domain |",
+            "| :--- | :--- | :--- | :---: | :--- |",
+        ])
+        for u, c in weak_cookies[:40]:
+            md.append(f"| `{u}` | `{c['name']}` | {', '.join(c['missing_flags'])} | `{c['samesite']}` | `{c['domain'] or 'host-only'}` |")
+
+    (recon_dir / "08_posture_audit.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    print(f"OK: Posture audit complete -> {recon_dir}/08_posture_audit.md (hosts={len(results)}, high_cors={len(high_cors)}, weak_cookies={len(weak_cookies)})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

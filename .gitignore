@@ -1,0 +1,32 @@
+# Virtual environments & Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Local secrets & user API keys (NEVER commit!)
+config/api_keys.env
+config/cli-config.json
+config/mcp-config.json
+router_keys.env
+cli-config.json
+mcp-config.json
+*.env
+!*.env.example
+*.pem
+*.key
+
+# Runtime state, logs & user CTF projects
+logs/
+*.log
+*.pid
+ctf_projects/*
+!ctf_projects/.gitkeep
+strix_ctf_practice/
+*.db-shm
+*.db-wal
+bugbounty/programs/*
+!bugbounty/programs/.gitkeep
+.DS_Store

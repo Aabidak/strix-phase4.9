@@ -1,0 +1,10 @@
+# STRIX Phase 4.9 — Portable CTF Student Edition Dependencies
+# Lightweight, fast-installing core stack (works on Kali, Ubuntu, Debian, WSL2, macOS)
+fastapi>=0.111.0,<1.0.0
+uvicorn>=0.30.0,<1.0.0
+pydantic>=2.7.0,<3.0.0
+Pillow>=10.3.0
+PyYAML>=6.0.1
+markdown>=3.6
+openpyxl>=3.1.2
+pytest>=8.0.0
