@@ -123,9 +123,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "dashboard_port": 9095,
     "visual_brain_port": 9096,
     "budget_max_time_sec": 60.0,
-    "budget_max_tool_calls": 20,
-    "budget_max_http_requests": 20,
-    "budget_max_rounds": 3,
+    "budget_max_tool_calls": 36,
+    "budget_max_http_requests": 80,
+    "budget_max_rounds": 4,
     "auto_export_writeup": True,
 }
 
@@ -619,9 +619,9 @@ class CTFWorkspaceEngine:
         if eff_profile not in ("quick", "standard", "deep"):
             eff_profile = "standard"
         prof_cfg = {
-            "quick": {"max_time_sec": 25.0, "max_tool_calls": 14, "max_http_requests": 12, "max_hypotheses": 6, "max_rounds": 2},
-            "standard": {"max_time_sec": 60.0, "max_tool_calls": 25, "max_http_requests": 24, "max_hypotheses": 12, "max_rounds": 4},
-            "deep": {"max_time_sec": 120.0, "max_tool_calls": 48, "max_http_requests": 40, "max_hypotheses": 20, "max_rounds": 6},
+            "quick": {"max_time_sec": 25.0, "max_tool_calls": 14, "max_http_requests": 30, "max_hypotheses": 6, "max_rounds": 2},
+            "standard": {"max_time_sec": 60.0, "max_tool_calls": 30, "max_http_requests": 80, "max_hypotheses": 12, "max_rounds": 4},
+            "deep": {"max_time_sec": 120.0, "max_tool_calls": 48, "max_http_requests": 140, "max_hypotheses": 20, "max_rounds": 6},
         }[eff_profile]
         mode_info = detect_operating_mode(cfg)
         ws_id = f"CTF-WS-{uuid.uuid4().hex[:8].upper()}"
@@ -796,11 +796,11 @@ class CTFWorkspaceEngine:
                 session_cookie=session_cookie.strip(),
             ),
             budget=CTFBudget(
-                max_time_sec=float(cfg.get("budget_max_time_sec", prof_cfg["max_time_sec"])),
-                max_tool_calls=int(cfg.get("budget_max_tool_calls", prof_cfg["max_tool_calls"])),
-                max_http_requests=int(cfg.get("budget_max_http_requests", prof_cfg["max_http_requests"])),
+                max_time_sec=float(prof_cfg["max_time_sec"]),
+                max_tool_calls=max(int(cfg.get("budget_max_tool_calls", 0)), int(prof_cfg["max_tool_calls"])),
+                max_http_requests=int(prof_cfg["max_http_requests"]),
                 max_hypotheses=int(prof_cfg["max_hypotheses"]),
-                max_rounds=int(cfg.get("budget_max_rounds", prof_cfg["max_rounds"])),
+                max_rounds=int(prof_cfg["max_rounds"]),
             ),
         )
         ws["challenge_id"] = spec.challenge_id
@@ -849,7 +849,7 @@ class CTFWorkspaceEngine:
 
         # Step 4: Plan specialist analysis TODO items from CTFStrategyPlanner
         planner = CTFStrategyPlanner()
-        ke = CTFKnowledgeEngine()
+        ke = CTFKnowledgeEngine(base_root=self.base_root)
         plan = planner.build_initial_plan(spec, classification, inspection, ke)
         planned_hyps = list(plan.get("hypotheses") or [])
 

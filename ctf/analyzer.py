@@ -495,6 +495,14 @@ class CTFStrategyPlanner:
             )
 
         if cat == "web_exploitation" or (spec.target_url and "web_api_spec" in indicators):
+            if spec.target_url:
+                _add(
+                    "Interactive Web CTF Investigator (Forms, APIs, GraphQL, JWT, WS, Race & Control Audit)",
+                    "web_interactive_ctf_investigator",
+                    "CTF-01",
+                    99,
+                    "Runs path-prefix-aware interactive form/JSON/header/method/GraphQL/WS/JWT/IDOR/TOCTOU/audit-verify investigation strictly within scope.",
+                )
             _add("Inspect authorized HTTP root, response headers, cookies & HTML comments", "web_http_header_cookie_audit", "CTF-01", 97, "Web flags frequently appear in custom headers, Base64/JWT cookies, CORS/cache metadata, or HTML comments.")
             _add("Inspect robots.txt, linked JS/JSON routes & hidden endpoints within allowed origin", "web_robots_js_endpoint_audit", "CTF-01", 96, "Crawl linked scripts, source maps, and secondary routes first so deep auditors examine complete app responses.")
             _add(
@@ -596,6 +604,8 @@ class CTFStrategyPlanner:
             if strat in failed_strategies:
                 continue
             if strat.startswith("web_") and not spec.target_url and not spec.artifact_paths:
+                continue
+            if strat in ("stego_advanced_extract", "forensics_deep_artifact_audit", "re_script_bytecode_audit", "osint_metadata_intel") and not spec.artifact_paths:
                 continue
             revised.append({
                 "challenge_id": spec.challenge_id,

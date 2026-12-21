@@ -489,6 +489,19 @@ class CTFIntelligenceNode:
         used_tools: list[str] = []
         ev_ids: list[str] = []
 
+        if strategy == "web_interactive_ctf_investigator":
+            from .web_ctf_investigator import investigate_web_ctf
+            return investigate_web_ctf(
+                spec=spec,
+                store=store,
+                http_opener=self._active_http_opener,
+                cookie_jar=getattr(self, "_active_cookie_jar", None),
+                counters=counters,
+                prior_blobs=prior_blobs,
+                flag_detector=self.flag_detector,
+                flag_validator=self.flag_validator,
+                timeout=4.0,
+            )
         if strategy == "web_http_header_cookie_audit":
             return self._strat_web_headers_cookies(spec, store, task_id, specialist_id, counters)
         if strategy == "web_ctf_deep_surface_audit":
@@ -594,20 +607,22 @@ class CTFIntelligenceNode:
     def _strat_web_robots_js(self, spec: CTFChallengeSpec, store: CTFMemoryStore, task_id: str, sid: str, counters: dict[str, int]):
         if not spec.target_url:
             return [], [], [], "No target_url supplied."
-        p = urllib.parse.urlparse(spec.target_url)
-        origin = f"{p.scheme}://{p.netloc}"
+        from .web_ctf_investigator import _compute_origin_and_prefix, _resolve_challenge_url
+        origin, base_prefix = _compute_origin_and_prefix(spec.target_url)
         blobs: list[tuple[str, str, str]] = []
         ev_ids: list[str] = []
         paths_to_check: list[str] = ["/robots.txt"]
-        # Discover links/scripts from root first
+        # Discover links/scripts from root first (prefix-aware & skipping _instance/ portal controls)
         r0 = self._safe_ctf_http_get(spec.target_url, spec, store, counters)
         if r0.get("ok"):
-            for m in re.findall(r"""(?:href|src|action)\s*=\s*['"](/[^'"#?]{1,80})['"]""", r0["body"], re.I):
+            for m in re.findall(r"""(?:href|src|action)\s*=\s*['"](/[^'"#?]{1,96})['"]""", r0["body"], re.I):
+                if "/_instance/" in m or m.startswith(("/target-static/", "/labs/")):
+                    continue
                 if m not in paths_to_check:
                     paths_to_check.append(m)
             for cm in re.findall(r"<!--([\s\S]*?)-->", r0["body"]):
                 for pm in re.findall(r"(/[a-zA-Z0-9_./\-]{2,60})", cm):
-                    if pm not in paths_to_check:
+                    if "/_instance/" not in pm and pm not in paths_to_check:
                         paths_to_check.append(pm)
 
         probed: list[str] = []
@@ -617,7 +632,9 @@ class CTFIntelligenceNode:
             idx += 1
             if rel in probed:
                 continue
-            full_u = f"{origin}{rel}"
+            full_u = _resolve_challenge_url(rel, spec.target_url, origin, base_prefix)
+            if not full_u:
+                continue
             r = self._safe_ctf_http_get(full_u, spec, store, counters)
             probed.append(rel)
             if r.get("ok") and r.get("status") == 200 and r.get("body"):
@@ -1082,24 +1099,27 @@ class CTFIntelligenceNode:
         used_tools = ["ctf_web_jwt_auditor"]
         ev_ids: list[str] = []
 
-        # Audit authorized common web CTF endpoints if target_url is supplied
+        # Audit authorized common web CTF endpoints if target_url is supplied (path-prefix aware)
         if spec.target_url:
-            p = urllib.parse.urlparse(spec.target_url)
-            origin = f"{p.scheme}://{p.netloc}"
+            from .web_ctf_investigator import _compute_origin_and_prefix, _resolve_challenge_url
+            origin, base_prefix = _compute_origin_and_prefix(spec.target_url)
             probe_paths = ("/sitemap.xml", "/.well-known/security.txt", "/flag", "/secret", "/api", "/.env")
             for ep in probe_paths:
                 if counters["http_requests"] >= int(spec.budget.max_http_requests):
                     break
-                r = self._safe_ctf_http_get(origin + ep, spec, store, counters)
+                full_ep = _resolve_challenge_url(ep, spec.target_url, origin, base_prefix)
+                if not full_ep:
+                    continue
+                r = self._safe_ctf_http_get(full_ep, spec, store, counters)
                 if r.get("ok") and r.get("status", 0) in (200, 206):
                     body = str(r.get("body") or "")
                     if body.strip():
-                        ev = store.store_evidence(spec.challenge_id, f"web_probe_{ep.strip('/').replace('/','_') or 'root'}", origin + ep, body[:4000])
+                        ev = store.store_evidence(spec.challenge_id, f"web_probe_{ep.strip('/').replace('/','_') or 'root'}", full_ep, body[:4000])
                         ev_ids.append(ev["evidence_id"])
                         blobs.append((f"HTTP {ep}", "web_jwt_source_api_audit", body[:8000]))
 
         # Harvest HTML comments, JS comments, endpoints, and JWTs across all prior blobs & text artifacts
-        texts = [spec.description] + [b[2] for b in prior_blobs[:20]]
+        texts = [spec.description] + [b[2] for b in (prior_blobs[:10] + prior_blobs[-25:])]
         for ap in spec.artifact_paths:
             p = Path(ap)
             if p.is_file() and p.stat().st_size <= 512000:
@@ -1127,7 +1147,7 @@ class CTFIntelligenceNode:
         # Collect companion secret words from prior blobs / artifact files for JWT weak-secret verification
         extra_secs: list[str] = []
         texts: list[tuple[str, str]] = [("description", spec.description)]
-        for src, _, content in prior_blobs[:25]:
+        for src, _, content in (prior_blobs[:10] + prior_blobs[-25:]):
             if content:
                 texts.append((src, content))
         for ap in spec.artifact_paths:
@@ -1142,23 +1162,26 @@ class CTFIntelligenceNode:
         # Safe bounded HTTP surface discovery (OpenAPI, GraphQL schema, JS source maps, debug headers)
         discovered_eps: list[str] = []
         if spec.target_url:
-            p = urllib.parse.urlparse(spec.target_url)
-            origin = f"{p.scheme}://{p.netloc}"
+            from .web_ctf_investigator import _compute_origin_and_prefix, _resolve_challenge_url
+            origin, base_prefix = _compute_origin_and_prefix(spec.target_url)
             surface_paths = ["/openapi.json", "/swagger.json", "/graphql", "/api/debug", "/api/config", "/app.js.map", "/main.js.map"]
             for ep in surface_paths:
                 if counters["http_requests"] >= int(spec.budget.max_http_requests):
                     break
-                r = self._safe_ctf_http_get(origin + ep, spec, store, counters)
+                full_ep = _resolve_challenge_url(ep, spec.target_url, origin, base_prefix)
+                if not full_ep:
+                    continue
+                r = self._safe_ctf_http_get(full_ep, spec, store, counters)
                 if r.get("ok") and r.get("status", 0) in (200, 206):
                     body = str(r.get("body") or "")
                     hdr_txt = "\n".join(f"{k}: {v}" for k, v in (r.get("headers") or {}).items())
-                    ev = store.store_evidence(spec.challenge_id, "web_surface_probe", origin + ep, f"{hdr_txt}\n\n{body[:3000]}")
+                    ev = store.store_evidence(spec.challenge_id, "web_surface_probe", full_ep, f"{hdr_txt}\n\n{body[:3000]}")
                     ev_ids.append(ev["evidence_id"])
-                    blobs.append((f"{origin}{ep}", "web_ctf_deep_surface_audit", f"{hdr_txt}\n{body[:8000]}"))
-                    texts.append((origin + ep, f"{hdr_txt}\n{body[:8000]}"))
+                    blobs.append((full_ep, "web_ctf_deep_surface_audit", f"{hdr_txt}\n{body[:8000]}"))
+                    texts.append((full_ep, f"{hdr_txt}\n{body[:8000]}"))
                 elif ep == "/graphql" and counters["http_requests"] < int(spec.budget.max_http_requests) and self._active_http_opener is not None:
                     # Bounded POST introspection check on local/authorized GraphQL endpoint when enabled in scope
-                    g_url = origin + "/graphql"
+                    g_url = full_ep
                     ok_sc, _ = spec.scope.is_url_authorized(g_url)
                     if ok_sc:
                         counters["http_requests"] += 1
@@ -1179,7 +1202,7 @@ class CTFIntelligenceNode:
                         except Exception:
                             pass
 
-        for src, txt in texts[:30]:
+        for src, txt in list(dict.fromkeys(texts[:10] + texts[-35:])):
             if not txt:
                 continue
             audit = audit_web_ctf_artifacts(txt, extra_secrets=tuple(extra_secs[:15]))
@@ -1204,17 +1227,25 @@ class CTFIntelligenceNode:
 
         # Follow newly uncovered OpenAPI/JS endpoints within remaining HTTP budget
         if spec.target_url and discovered_eps:
-            p = urllib.parse.urlparse(spec.target_url)
-            origin = f"{p.scheme}://{p.netloc}"
+            from .web_ctf_investigator import _compute_origin_and_prefix, _resolve_challenge_url
+            origin, base_prefix = _compute_origin_and_prefix(spec.target_url)
             for ep in discovered_eps[:6]:
                 if counters["http_requests"] >= int(spec.budget.max_http_requests):
                     break
-                r = self._safe_ctf_http_get(origin + ep, spec, store, counters)
+                full_ep = _resolve_challenge_url(ep, spec.target_url, origin, base_prefix)
+                if not full_ep:
+                    continue
+                r = self._safe_ctf_http_get(full_ep, spec, store, counters)
                 if r.get("ok") and r.get("status", 0) in (200, 206) and r.get("body"):
                     body = str(r["body"])
-                    ev = store.store_evidence(spec.challenge_id, "web_discovered_api_route", origin + ep, body[:3000])
+                    ev = store.store_evidence(spec.challenge_id, "web_discovered_api_route", full_ep, body[:3000])
                     ev_ids.append(ev["evidence_id"])
-                    blobs.append((origin + ep, "web_openapi_route_probe", body[:8000]))
+                    blobs.append((full_ep, "web_openapi_route_probe", body[:8000]))
+                    sub_audit = audit_web_ctf_artifacts(body, extra_secrets=tuple(extra_secs[:15]))
+                    for j in sub_audit.get("jwts") or []:
+                        blobs.append((f"{full_ep} [jwt]", "web_openapi_jwt_decode", j["raw_decoded"]))
+                    for lbl, sec_val in sub_audit.get("decoded_secrets") or []:
+                        blobs.append((f"{full_ep} [{lbl}]", f"web_openapi:{lbl}", sec_val))
 
         return blobs, used_tools, ev_ids, f"Deep Web CTF surface audit checked OpenAPI/GraphQL/JWT/sourcemap ({len(blobs)} outputs, findings={sorted(set(findings_summary))[:5]})."
 
@@ -1238,7 +1269,7 @@ class CTFIntelligenceNode:
         text_sources: list[tuple[str, str]] = []
         if spec.description:
             text_sources.append(("description", spec.description))
-        for src, _, content in prior_blobs[:25]:
+        for src, _, content in (prior_blobs[:10] + prior_blobs[-25:]):
             if content:
                 text_sources.append((src, content))
         raw_sources: list[tuple[str, bytes]] = []
@@ -1252,7 +1283,7 @@ class CTFIntelligenceNode:
                     text_sources.append((p.name, txt))
 
         # 1. Recursive multi-layer decode (Base64/32/16/85/Hex/Binary/Decimal/Octal/Morse/ROT/Atbash/Rail-Fence)
-        for src, txt in text_sources[:15]:
+        for src, txt in list(dict.fromkeys(text_sources[:8] + text_sources[-15:])):
             for item in recursive_decode_text(txt, max_depth=6, max_nodes=80)[:16]:
                 method_tag = f"crypto_chain[{item['chain']}]"
                 blobs.append((f"{src} ({item['chain']})", method_tag, item["decoded"]))

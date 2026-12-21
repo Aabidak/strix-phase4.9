@@ -57,6 +57,8 @@ class CTFFlagDetector:
                 val = m.group(0).strip()
                 if not val or val in seen:
                     continue
+                if "&lt;" in val or "&gt;" in val or "<theme>" in val.lower() or val.endswith("_...}") or val.endswith("_... }"):
+                    continue
                 seen.add(val)
                 start = max(0, m.start() - 100)
                 end = min(len(text), m.end() + 100)
