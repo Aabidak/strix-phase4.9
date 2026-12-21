@@ -35,6 +35,39 @@ CTF_CATEGORIES: tuple[str, ...] = (
     "miscellaneous",
 )
 
+# Learning modes, investigation profiles, difficulties & Web CTF ontology (Phase 4.9.2 Advanced Upgrade)
+LEARNING_MODES: tuple[str, ...] = ("guided", "practice", "analysis")
+INVESTIGATION_PROFILES: dict[str, dict[str, Any]] = {
+    "quick": {"max_time_sec": 25.0, "max_tool_calls": 14, "max_http_requests": 12, "max_hypotheses": 6, "max_rounds": 2, "deep_lsb": False},
+    "standard": {"max_time_sec": 60.0, "max_tool_calls": 25, "max_http_requests": 24, "max_hypotheses": 12, "max_rounds": 4, "deep_lsb": True},
+    "deep": {"max_time_sec": 120.0, "max_tool_calls": 48, "max_http_requests": 40, "max_hypotheses": 20, "max_rounds": 6, "deep_lsb": True},
+}
+DIFFICULTY_LEVELS: tuple[str, ...] = ("Beginner", "Intermediate", "Advanced", "Expert", "Insane", "Titan")
+
+WEB_SECURITY_DOMAINS: tuple[str, ...] = (
+    "injection",
+    "authentication",
+    "authorization",
+    "session_management",
+    "business_logic",
+    "browser_security",
+    "file_processing",
+    "http_behavior",
+    "rest_api",
+    "graphql",
+    "jwt",
+    "federated_identity",
+    "websockets",
+    "race_conditions",
+    "cache_behavior",
+    "information_disclosure",
+    "security_misconfiguration",
+    "cryptographic_weakness",
+    "cloud_emulation",
+    "ai_security",
+    "multi_stage_web",
+)
+
 # Explicit runtime capability tier per declared CTF category (Phase 4.9 Enhanced CTF Student Edition)
 CTF_CATEGORY_SUPPORT_TIERS: dict[str, str] = {
     "web_exploitation": "supported_automated",
@@ -291,6 +324,10 @@ class CTFChallengeSpec:
     validation_callback: Any | None = None  # Optional in-process authorized checker callable(candidate_val) -> bool
     expected_flag_sha256: str = ""  # Optional blind SHA-256 hash oracle (zero plaintext flag in spec!)
     deep_artifact_analysis: bool = True  # Phase 4.8/4.8.1 Kaitai-informed deterministic artifact comprehension
+    learning_mode: str = "guided"  # guided | practice | analysis
+    investigation_profile: str = "standard"  # quick | standard | deep
+    difficulty_hint: str = ""  # Optional Beginner..Titan hint
+    multi_stage_expected: bool = False  # True when challenge requires dependent multi-step correlation
 
     def to_serializable(self) -> dict[str, Any]:
         d = {
@@ -307,5 +344,9 @@ class CTFChallengeSpec:
             "has_validation_callback": callable(self.validation_callback),
             "has_blind_sha256_oracle": bool(self.expected_flag_sha256),
             "deep_artifact_analysis": bool(self.deep_artifact_analysis),
+            "learning_mode": self.learning_mode,
+            "investigation_profile": self.investigation_profile,
+            "difficulty_hint": self.difficulty_hint,
+            "multi_stage_expected": bool(self.multi_stage_expected),
         }
         return d

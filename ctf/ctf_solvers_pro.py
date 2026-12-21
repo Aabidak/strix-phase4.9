@@ -278,7 +278,9 @@ def _try_single_decoders(text: str) -> list[tuple[str, str]]:
     if r47 != s and _has_flag_hint(r47):
         results.append(("rot47", r47))
     rev = s[::-1]
-    if rev != s and _has_flag_hint(rev):
+    rev_c = re.sub(r"\s+", "", rev)
+    is_rev_encoded = len(rev_c) >= 12 and bool(re.fullmatch(r"[A-Za-z0-9+/=_-]+", rev_c))
+    if rev != s and (_has_flag_hint(rev) or is_rev_encoded):
         results.append(("reverse_string", rev))
     # Caesar 1..25 & Rail-Fence 2..7 if short enough
     if len(s) <= 512:
@@ -301,11 +303,18 @@ def recursive_decode_text(text: str, max_depth: int = 6, max_nodes: int = 80) ->
     """
     seen: set[str] = {text.strip()}
     queue: list[tuple[str, list[str]]] = [(text.strip(), [])]
-    # Also seed individual long tokens inside multi-line text
-    for tok in re.findall(r"[A-Za-z0-9+/=_%-]{12,1024}", text)[:12]:
-        if tok not in seen:
-            seen.add(tok)
-            queue.append((tok, ["extract_token"]))
+    # Also seed individual tokens inside multi-line text, key=VALUE pairs, and DNS/URL labels
+    for tok in re.findall(r"[A-Za-z0-9+/=_%-]{10,1024}", text)[:24]:
+        for sub_tok in (tok, tok.split("=", 1)[1] if "=" in tok and not tok.endswith("=") else ""):
+            st = sub_tok.strip()
+            if st and len(st) >= 8 and st not in seen:
+                seen.add(st)
+                queue.append((st, ["extract_token"]))
+    for m_kv in re.finditer(r"(?:^|[\s=:,;'\"])([A-Za-z0-9+/]{10,}={0,6})", text):
+        st = m_kv.group(1).strip()
+        if st and st not in seen:
+            seen.add(st)
+            queue.append((st, ["extract_token"]))
 
     findings: list[dict[str, Any]] = []
     expanded = 0
@@ -327,8 +336,12 @@ def recursive_decode_text(text: str, max_depth: int = 6, max_nodes: int = 80) ->
                 "has_flag_hint": _has_flag_hint(dec_s),
             })
             queue.append((dec_s, new_chain))
-    # Sort flag hits first
-    findings.sort(key=lambda x: (not x["has_flag_hint"], len(x["steps"])))
+    # Sort real clean flag hits (alphanumeric inside braces, fewer steps) first
+    def _rank_finding(x: dict[str, Any]) -> tuple[int, int, int]:
+        d = x["decoded"]
+        exact_clean = int(bool(re.search(r"(?:CTF|FLAG|flag|picoCTF|HTB|THM|ACADEMY|UNI|SEC)\{[A-Za-z0-9_.\-]{3,96}\}", d)))
+        return (not exact_clean, not x["has_flag_hint"], len(x["steps"]))
+    findings.sort(key=_rank_finding)
     return findings
 
 
@@ -368,18 +381,28 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
             })
 
     # 2. Repeating-key XOR crib-drag + memoized per-column English/CTF frequency scoring (keylen 2..16)
-    # Skip repeating-key crib-dragging on plain readable English prose (prevents hallucinated XOR keys over decoy text)
-    ascii_probe = data.decode("ascii", errors="ignore") if all(32 <= b <= 126 or b in (9, 10, 13) for b in data[:512]) else ""
-    if ascii_probe and ascii_probe.count(" ") >= 3 and len(re.findall(r"\b[a-z]{3,12}\b", ascii_probe)) >= 4:
-        return hits
+    # Skip repeating-key crib-dragging on plain readable ASCII/code/decoy text (>= 85% readable with words/identifiers)
+    ascii_probe = "".join(chr(b) for b in data[:512] if 32 <= b <= 126 or b in (9, 10, 13))
+    ascii_ratio = len(ascii_probe) / max(1, len(data[:512]))
+    if ascii_ratio >= 0.85:
+        low_probe = ascii_probe.lower()
+        looks_like_prose_or_code = (
+            (" " in ascii_probe and len(re.findall(r"[A-Za-z]{2,}", ascii_probe)) >= 3)
+            or any(w in low_probe for w in ("decoy", "placeholder", "fake", "not the", "function ", "return ", "header", "corrupt", "warning"))
+            or any(c in ascii_probe for c in COMMON_CTF_CRIBS)
+        )
+        if looks_like_prose_or_code:
+            return hits
+    is_ascii_input = ascii_ratio >= 0.99
 
     sample = data[:1024]
     _common_flag_bytes = set(b"abcdefghijklmnopqrstuvwxyz0123456789_-")
-    _english_high = set(b"etaoinshrdlcumwfgypbvk_")
+    _english_high = set(b"etaoinshrdlu_")
+    _english_med = set(b"cmwfgypbv_")
     _ctf_charset = set(b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_{}-!?.:@/+ ")
     col_cache: dict[tuple[int, int], list[int]] = {}
 
-    def _top_col_keys(klen: int, col: int, top_n: int = 5) -> list[int]:
+    def _top_col_keys(klen: int, col: int, top_n: int = 8) -> list[int]:
         ck = (klen, col)
         if ck in col_cache:
             return col_cache[ck][:top_n]
@@ -392,13 +415,15 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
             pts = 0.0
             for b in dec_col:
                 if b in _english_high:
-                    pts += 3.0
+                    pts += 3.5
+                elif b in _english_med:
+                    pts += 2.6
                 elif b in _common_flag_bytes:
-                    pts += 2.2
+                    pts += 2.0
                 elif b in _ctf_charset:
-                    pts += 0.8
+                    pts += 0.6
                 else:
-                    pts -= 1.0
+                    pts -= 1.2
             score = pts / max(1, len(dec_col))
             is_end_col = (col == (len(sample) - 1) % klen)
             if dec_col and dec_col[-1] == ord("}"):
@@ -411,7 +436,7 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
                 score += 0.15
             scored.append((score, cand_k))
         scored.sort(reverse=True)
-        res = [k for _, k in scored[:12]]
+        res = [k for _, k in scored[:20]]
         col_cache[ck] = res
         return res[:top_n]
 
@@ -456,8 +481,8 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
                         candidate_keys.append(bytes(v for v in ka if v is not None))
                 elif len(unknown_cols) == 2:
                     c0, c1 = unknown_cols[0], unknown_cols[1]
-                    for bk0 in _top_col_keys(klen, c0, top_n=8):
-                        for bk1 in _top_col_keys(klen, c1, top_n=8):
+                    for bk0 in _top_col_keys(klen, c0, top_n=18):
+                        for bk1 in _top_col_keys(klen, c1, top_n=18):
                             ka = list(key_arr)
                             ka[c0] = bk0
                             ka[c1] = bk1
@@ -474,6 +499,10 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
                     if col_ok and all(v is not None for v in ka):
                         candidate_keys.append(bytes(v for v in ka if v is not None))
                 for key in candidate_keys:
+                    if any(kb == 0 for kb in key):
+                        continue
+                    if is_ascii_input and not all(32 <= kb <= 126 for kb in key):
+                        continue
                     dec = xor_bytes(sample, key)
                     try:
                         txt = dec.decode("utf-8", errors="strict")
@@ -530,26 +559,31 @@ def vigenere_decrypt(ciphertext: str, key: str) -> str:
 
 
 def vigenere_crib_solve(ciphertext: str, extra_cribs: tuple[str, ...] = ()) -> list[dict[str, Any]]:
-    """Recover short alphabetic Vigenere keys using known CTF prefix cribs."""
+    """Recover alphabetic Vigenere keys using known CTF prefix cribs + column ETAOIN scoring."""
     hits: list[dict[str, Any]] = []
     seen: set[str] = set()
     # Skip if input already contains explicit decoy/example context or clean plaintext flag format
     if re.search(r"(?:decoy|red\s*herring|fake\s*flag|not\s+the\s+(?:real\s+)?flag|example\s+format|placeholder)", ciphertext, re.I):
         return hits
     cribs = [c.rstrip("{") for c in (*COMMON_CTF_CRIBS, *extra_cribs) if len(c.rstrip("{")) >= 3]
-    letters_only = [c for c in ciphertext if c.isalpha()]
+    letters_only = [c for c in ciphertext if c.isascii() and c.isalpha()]
     if len(letters_only) < 6:
         return hits
+
+    # Do not run Vigenere shifts if text already starts cleanly with a plaintext prefix crib
+    if any(re.search(rf"\b{re.escape(c)}\{{", ciphertext) for c in cribs):
+        return hits
+
+    _etaoin_set = set("etaoinshrdlu")
 
     for crib in cribs:
         m = re.search(r"([A-Za-z]{" + str(len(crib)) + r"})\{", ciphertext)
         if not m:
             continue
         ct_prefix = m.group(1)
-        # Count alpha index of match start
         alpha_offset = sum(1 for c in ciphertext[: m.start()] if c.isalpha())
         shifts = [(ord(ct_prefix[i].lower()) - ord(crib[i].lower())) % 26 for i in range(len(crib))]
-        for klen in range(2, len(shifts) + 1):
+        for klen in range(2, min(10, len(letters_only) // 2) + 1):
             key_arr: list[int | None] = [None] * klen
             ok = True
             for i, sh in enumerate(shifts):
@@ -559,17 +593,60 @@ def vigenere_crib_solve(ciphertext: str, extra_cribs: tuple[str, ...] = ()) -> l
                 elif key_arr[slot] != sh:
                     ok = False
                     break
-            if not ok or any(v is None for v in key_arr):
+            if not ok:
                 continue
-            key_str = "".join(chr(97 + v) for v in key_arr if v is not None)
-            dec = vigenere_decrypt(ciphertext, key_str)
-            if _has_flag_hint(dec) and dec not in seen:
-                seen.add(dec)
-                hits.append({
-                    "method": f"vigenere_crib(key='{key_str}')",
-                    "key": key_str,
-                    "decoded": dec[:2048],
-                })
+            unknown_cols = [idx for idx, v in enumerate(key_arr) if v is None]
+            if len(unknown_cols) > max(0, klen - len(shifts)):
+                continue
+            if not unknown_cols:
+                cand_key_arrs = [[int(v) for v in key_arr if v is not None]]
+            elif len(unknown_cols) <= 5 and len(letters_only) >= klen + 2:
+                # Score each unknown alpha column by ETAOIN letter frequency
+                cand_lists: list[list[int]] = []
+                for col in unknown_cols:
+                    col_chars = [c.lower() for idx_c, c in enumerate(letters_only) if idx_c % klen == col]
+                    scored_sh = []
+                    for sh in range(26):
+                        dec_col = [chr((ord(c) - 97 - sh) % 26 + 97) for c in col_chars]
+                        sc = sum(1 for dc in dec_col if dc in _etaoin_set)
+                        scored_sh.append((sc, sh))
+                    scored_sh.sort(reverse=True)
+                    top_k = 3 if len(unknown_cols) <= 2 else (2 if len(unknown_cols) <= 3 else 1)
+                    cand_lists.append([s for _, s in scored_sh[:top_k]])
+                import itertools
+                cand_key_arrs = []
+                for combo in itertools.islice(itertools.product(*cand_lists), 16):
+                    ka = list(key_arr)
+                    for col, shv in zip(unknown_cols, combo):
+                        ka[col] = shv
+                    cand_key_arrs.append([int(v) for v in ka if v is not None])
+            else:
+                continue
+
+            for ka in cand_key_arrs:
+                key_str = "".join(chr(97 + v) for v in ka)
+                dec = vigenere_decrypt(ciphertext, key_str)
+                if _has_flag_hint(dec) and dec not in seen:
+                    seen.add(dec)
+                    hits.append({
+                        "method": f"vigenere_crib(key='{key_str}')",
+                        "key": key_str,
+                        "decoded": dec[:2048],
+                    })
+    # Also test common educational Vigenere keywords if cribs only recovered partial length
+    for wkey in ("strix", "cyberlab", "cyber", "secret", "crypto", "portal", "agent", "vigenere", "cipher", "academy", "security"):
+        dec = vigenere_decrypt(ciphertext, wkey)
+        if any(re.search(rf"{re.escape(c)}\{{[A-Za-z0-9_.\-]{{3,64}}\}}", dec) for c in cribs) and dec not in seen:
+            seen.add(dec)
+            hits.append({"method": f"vigenere_dict(key='{wkey}')", "key": wkey, "decoded": dec[:2048]})
+    hits.sort(
+        key=lambda h: (
+            int(str(h.get("method", "")).startswith("vigenere_dict")),
+            int(any(h["decoded"].startswith(f"{c}{{") for c in cribs)),
+            sum(1 for ch in h["decoded"].lower() if ch in _etaoin_set),
+        ),
+        reverse=True,
+    )
     return hits
 
 
@@ -610,7 +687,7 @@ def _int_to_text(m: int) -> str:
         return raw.decode("utf-8", errors="ignore")
 
 
-def _fermat_factor(n: int, max_steps: int = 50000) -> tuple[int, int] | None:
+def _fermat_factor(n: int, max_steps: int = 100000) -> tuple[int, int] | None:
     if n % 2 == 0:
         return 2, n // 2
     a = math.isqrt(n)
@@ -766,9 +843,59 @@ def solve_weak_rsa(
     return {"solved": False, "error": "Modulus did not yield to small-e, Wiener, Fermat, or bounded Pollard rho."}
 
 
-def parse_rsa_params_from_text(text: str) -> dict[str, int]:
-    params: dict[str, int] = {}
-    for key in ("n", "e", "c", "p", "q", "e1", "e2", "c1", "c2"):
+def extract_pem_rsa_pubkey(text: str) -> dict[str, int]:
+    """Pure-Python ASN.1 DER SubjectPublicKeyInfo / PKCS#1 RSA (n, e) extractor."""
+    m = re.search(r"-----BEGIN (?:RSA )?PUBLIC KEY-----(.*?)-----END (?:RSA )?PUBLIC KEY-----", text, re.S)
+    if not m:
+        return {}
+    try:
+        der = base64.b64decode(re.sub(r"\s+", "", m.group(1)))
+    except Exception:
+        return {}
+
+    def _read_len(buf: bytes, idx: int) -> tuple[int, int]:
+        b = buf[idx]
+        idx += 1
+        if b < 0x80:
+            return b, idx
+        cnt = b & 0x7F
+        return int.from_bytes(buf[idx : idx + cnt], "big"), idx + cnt
+
+    def _extract_ints(buf: bytes) -> list[int]:
+        ints: list[int] = []
+        i = 0
+        while i < len(buf) - 2:
+            tag = buf[i]
+            ln, nxt = _read_len(buf, i + 1)
+            if nxt + ln > len(buf):
+                break
+            if tag == 0x02:  # INTEGER
+                ints.append(int.from_bytes(buf[nxt : nxt + ln], "big"))
+                i = nxt + ln
+            elif tag == 0x30:  # SEQUENCE
+                ints.extend(_extract_ints(buf[nxt : nxt + ln]))
+                i = nxt + ln
+            elif tag == 0x03 and ln > 1:  # BIT STRING (skip unused-bits byte)
+                ints.extend(_extract_ints(buf[nxt + 1 : nxt + ln]))
+                i = nxt + ln
+            else:
+                i = nxt + ln
+        return ints
+
+    big_ints = [x for x in _extract_ints(der) if x > 1]
+    if len(big_ints) >= 2:
+        n_cand = max(big_ints)
+        e_cands = [x for x in big_ints if x != n_cand and 3 <= x <= 1048576]
+        if n_cand.bit_length() >= 16 and e_cands:
+            return {"n": n_cand, "e": e_cands[-1]}
+    return {}
+
+
+def parse_rsa_params_from_text(text: str) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    if "PUBLIC KEY" in text:
+        params.update(extract_pem_rsa_pubkey(text))
+    for key in ("n", "e", "c", "p", "q", "d", "dp", "dq", "e1", "e2", "c1", "c2", "c3", "n1", "n2", "n3"):
         m = re.search(rf"(?<![A-Za-z0-9_]){key}\s*[:=]\s*(0x[0-9a-fA-F]+|\d+)", text, re.I)
         if m:
             raw = m.group(1)
@@ -777,6 +904,8 @@ def parse_rsa_params_from_text(text: str) -> dict[str, int]:
         params["e"] = params["e1"]
     if "c1" in params and "c" not in params:
         params["c"] = params["c1"]
+    if "n1" in params and "n" not in params:
+        params["n"] = params["n1"]
     return params
 
 
@@ -1070,26 +1199,43 @@ def extract_forensics_deep(path: Path) -> dict[str, Any]:
     magic_info = detect_magic_type(raw, path.suffix)
     out["magic"] = magic_info
 
-    # 1. Embedded or native ZIP / DOCX / XLSX
-    zip_offsets = [m.start() for m in re.finditer(b"PK\x03\x04", raw)][:3]
-    for idx, off in enumerate(zip_offsets):
+    # 1. Nested embedded or native ZIP / GZIP / DOCX / XLSX (depth=2)
+    def _extract_zip_buf(raw_z: bytes, prefix_lbl: str, depth: int = 0) -> None:
+        if depth > 2:
+            return
         try:
-            with zipfile.ZipFile(io.BytesIO(raw[off:])) as zf:
+            with zipfile.ZipFile(io.BytesIO(raw_z)) as zf:
                 names = zf.namelist()[:40]
-                out["findings"].append(f"zip_at_offset_{off}:{len(names)}_entries")
+                out["findings"].append(f"{prefix_lbl}:{len(names)}_entries")
                 for nm in names[:20]:
                     info = zf.getinfo(nm)
                     if info.file_size > 262144 or info.is_dir():
                         continue
                     try:
                         data = zf.read(nm)
-                        txt = data.decode("utf-8", errors="ignore")
+                        if data.startswith(b"\x1f\x8b\x08"):
+                            try:
+                                gtxt = gzip.decompress(data).decode("utf-8", errors="ignore")
+                                out["blobs"].append((f"{prefix_lbl}:{nm}:gzip", gtxt[:8000]))
+                                out["findings"].append(f"nested_gzip:{nm}")
+                            except Exception:
+                                pass
+                        elif data.startswith(b"PK\x03\x04"):
+                            _extract_zip_buf(data, f"{prefix_lbl}:{nm}", depth + 1)
+                        try:
+                            txt = data.decode("utf-8")
+                        except UnicodeDecodeError:
+                            txt = data.decode("latin-1", errors="ignore")
                         if txt.strip():
-                            out["blobs"].append((f"zip[{off}]:{nm}", txt[:8000]))
+                            out["blobs"].append((f"{prefix_lbl}:{nm}", txt[:8000]))
                     except Exception:
                         pass
         except Exception:
             pass
+
+    zip_offsets = [m.start() for m in re.finditer(b"PK\x03\x04", raw)][:3]
+    for off in zip_offsets:
+        _extract_zip_buf(raw[off:], f"zip[{off}]", 0)
 
     # 2. GZIP
     if raw.startswith(b"\x1f\x8b\x08"):
@@ -1434,3 +1580,189 @@ def extract_osint_metadata(path: Path) -> dict[str, Any]:
         "pdf_metadata": pdf_meta,
         "exif_metadata": exif_summary,
     }
+
+
+# ==============================================================================
+# 10. MULTI-FILE CORRELATION, HASTAD RSA, RC4 & ADVANCED WEB CTF AUDITORS
+# ==============================================================================
+
+def arc4_crypt(data: bytes, key: bytes) -> bytes:
+    """Pure-Python ARC4/RC4 stream cipher implementation."""
+    if not key or not data:
+        return b""
+    s = list(range(256))
+    j = 0
+    for i in range(256):
+        j = (j + s[i] + key[i % len(key)]) & 0xFF
+        s[i], s[j] = s[j], s[i]
+    i = j = 0
+    out = bytearray()
+    for byte in data:
+        i = (i + 1) & 0xFF
+        j = (j + s[i]) & 0xFF
+        s[i], s[j] = s[j], s[i]
+        out.append(byte ^ s[(s[i] + s[j]) & 0xFF])
+    return bytes(out)
+
+
+def solve_hastad_broadcast_e3(pairs: list[tuple[int, int]]) -> dict[str, Any]:
+    """Chinese Remainder Theorem + integer cube root for Hastad e=3 broadcast RSA."""
+    if len(pairs) < 3:
+        return {"solved": False}
+    try:
+        (c1, n1), (c2, n2), (c3, n3) = pairs[:3]
+        prod = n1 * n2 * n3
+        m1, m2, m3 = prod // n1, prod // n2, prod // n3
+        t1 = c1 * m1 * pow(m1, -1, n1)
+        t2 = c2 * m2 * pow(m2, -1, n2)
+        t3 = c3 * m3 * pow(m3, -1, n3)
+        c_comb = (t1 + t2 + t3) % prod
+        root, exact = _iroot(3, c_comb)
+        if exact:
+            return {"solved": True, "attack": "hastad_broadcast_e3", "m": root, "plaintext": _int_to_text(root)}
+    except Exception:
+        pass
+    return {"solved": False}
+
+
+def audit_web_ctf_artifacts(text: str, extra_secrets: tuple[str, ...] = ()) -> dict[str, Any]:
+    """
+    Audit Web CTF HTTP bodies, JS bundles, OpenAPI/GraphQL schemas, JWTs,
+    and client source maps for secrets and security weaknesses.
+    """
+    h = harvest_web_artifacts(text)
+    findings: list[str] = []
+    decoded_secrets: list[tuple[str, str]] = []
+
+    # Weak HMAC-HS256 JWT verification check against small educational/companion dictionary
+    import hmac
+    cand_secrets = list(dict.fromkeys([
+        "secret", "password", "123456", "admin", "strix", "ctf", "jwt_secret",
+        "supersecret", "changeme", "devsecret", "key", "test", *extra_secrets,
+    ]))[:40]
+    jwts_raw = list(dict.fromkeys(re.findall(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", text)))[:10]
+    for tok in jwts_raw:
+        parts = tok.split(".")
+        if len(parts) == 3:
+            decoded = decode_jwt_token(tok)
+            if decoded:
+                alg = str(decoded["header"].get("alg", "")).upper()
+                if alg == "NONE":
+                    findings.append("jwt_alg_none_accepted")
+                    decoded_secrets.append(("jwt_alg_none", decoded["raw_decoded"]))
+                elif alg == "HS256":
+                    signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
+                    sig_b64 = parts[2].rstrip("=")
+                    for sec in cand_secrets:
+                        mac = base64.urlsafe_b64encode(hmac.new(sec.encode("utf-8"), signing_input, hashlib.sha256).digest()).decode("ascii").rstrip("=")
+                        if hmac.compare_digest(mac, sig_b64):
+                            findings.append(f"jwt_weak_hs256_secret:{sec}")
+                            decoded_secrets.append((f"jwt_cracked({sec})", decoded["raw_decoded"]))
+                            break
+
+    # GraphQL / OpenAPI / Source-map / CORS / Cache disclosures
+    if re.search(r"__schema|GraphQL|IntrospectionQuery", text, re.I):
+        findings.append("graphql_schema_present")
+    if re.search(r'"openapi"\s*:|"swagger"\s*:|"paths"\s*:\s*\{', text, re.I):
+        findings.append("openapi_spec_exposed")
+        for ep in re.findall(r'"(/[^"\s]{2,80})"\s*:\s*\{', text)[:25]:
+            if ep not in h["endpoints"]:
+                h["endpoints"].append(ep)
+    if '"sourcesContent"' in text or '"mappings"' in text:
+        findings.append("js_sourcemap_exposed")
+        for sm in re.findall(r'"sourcesContent"\s*:\s*\[(.*?)\]', text, re.S)[:3]:
+            decoded_secrets.append(("sourcemap_src", sm[:4000]))
+    if re.search(r"Access-Control-Allow-Origin\s*:\s*\*", text, re.I) and re.search(r"Access-Control-Allow-Credentials\s*:\s*true", text, re.I):
+        findings.append("cors_wildcard_credentials_misconfig")
+    if re.search(r"X-Cache\s*:|Surrogate-Key\s*:|X-Debug|X-Flag", text, re.I):
+        findings.append("cache_or_debug_header_clue")
+
+    h["security_findings"] = sorted(set(findings))
+    h["decoded_secrets"] = decoded_secrets
+    return h
+
+
+def correlate_multi_file_secrets(artifact_paths: list[str]) -> list[tuple[str, str, str]]:
+    """
+    Correlate companion challenge files (e.g., key + ciphertext, PEM pubkey + RSA ciphertext,
+    passwords/hints + ZIP/XOR/RC4/Vigenere/JWT payloads).
+    """
+    out_blobs: list[tuple[str, str, str]] = []
+    if len(artifact_paths) < 2:
+        return out_blobs
+    loaded: list[tuple[Path, bytes, str]] = []
+    for ap in artifact_paths[:10]:
+        p = Path(ap)
+        if p.is_file() and 0 < p.stat().st_size <= 262144:
+            raw = p.read_bytes()
+            txt = raw.decode("utf-8", errors="ignore")
+            loaded.append((p, raw, txt))
+    if len(loaded) < 2:
+        return out_blobs
+
+    # Collect candidate keys/secrets & RSA params across all companion files
+    cand_keys: list[tuple[str, bytes]] = []
+    rsa_combined_txt = "\n".join(txt for _, _, txt in loaded if txt)
+    hastad_pairs: list[tuple[int, int]] = []
+    for p, raw, txt in loaded:
+        if "PUBLIC KEY" in txt or ("n" in txt and "e" in txt):
+            rp = parse_rsa_params_from_text(txt)
+            if "n" in rp and "c" in rp:
+                hastad_pairs.append((rp["c"], rp["n"]))
+        for m in re.finditer(r"(?:key|secret|password|pass|rc4_key|xor_key)\s*[:=]\s*['\"]?([A-Za-z0-9_!@#$%^&*\-.+/=]{3,64})['\"]?", txt, re.I):
+            val = m.group(1).strip()
+            cand_keys.append((f"{p.name}:{val}", val.encode("utf-8")))
+            if len(val) >= 4 and len(val) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", val):
+                cand_keys.append((f"{p.name}:hex({val[:12]})", bytes.fromhex(val)))
+        if len(raw) <= 64 and ("key" in p.name.lower() or "pass" in p.name.lower() or "secret" in p.name.lower()):
+            stripped = txt.strip()
+            if 3 <= len(stripped) <= 64:
+                cand_keys.append((p.name, stripped.encode("utf-8")))
+                if len(stripped) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", stripped):
+                    cand_keys.append((f"{p.name}:hex", bytes.fromhex(stripped)))
+
+    # Try combined RSA params (e.g. key.pub + cipher.txt)
+    if rsa_combined_txt:
+        rp = parse_rsa_params_from_text(rsa_combined_txt)
+        if "c" in rp and "e" in rp and ("n" in rp or ("p" in rp and "q" in rp)):
+            rres = solve_weak_rsa(n=rp.get("n"), e=rp.get("e"), c=rp.get("c"), p=rp.get("p"), q=rp.get("q"), e2=rp.get("e2"), c2=rp.get("c2"))
+            if rres.get("solved") and rres.get("plaintext"):
+                out_blobs.append(("multi_file_rsa", f"multifile_{rres['attack']}", str(rres["plaintext"])))
+    if len(hastad_pairs) >= 3:
+        hres = solve_hastad_broadcast_e3(hastad_pairs)
+        if hres.get("solved") and hres.get("plaintext"):
+            out_blobs.append(("multi_file_hastad_e3", "hastad_broadcast_e3", str(hres["plaintext"])))
+
+    # Try companion keys on encrypted binary/hex payloads AND password-protected ZIPs
+    for kname, kbytes in cand_keys[:12]:
+        for p, raw, txt in loaded:
+            if kname.startswith(p.name + ":") or kname == p.name:
+                continue
+            targets: list[tuple[str, bytes]] = [(p.name, raw)]
+            if txt:
+                for hx in re.findall(r"\b[0-9a-fA-F]{16,1024}\b", txt)[:3]:
+                    if len(hx) % 2 == 0:
+                        targets.append((f"{p.name}:hex", bytes.fromhex(hx)))
+            for tname, tbytes in targets:
+                if len(tbytes) <= 4096:
+                    for alg_name, dec_b in (("xor", xor_bytes(tbytes, kbytes)), ("rc4", arc4_crypt(tbytes, kbytes))):
+                        try:
+                            s = dec_b.decode("utf-8", errors="strict")
+                        except Exception:
+                            continue
+                        if _has_flag_hint(s) and is_printable_text(s, 0.90):
+                            out_blobs.append((f"{tname}+{kname}[{alg_name}]", f"multifile_{alg_name}", s))
+            if raw.startswith(b"PK\x03\x04"):
+                try:
+                    pw = kbytes
+                    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+                        for nm in zf.namelist()[:10]:
+                            try:
+                                dec_z = zf.read(nm, pwd=pw).decode("utf-8", errors="ignore")
+                                if _has_flag_hint(dec_z):
+                                    out_blobs.append((f"{p.name}:{nm}[pwd={kname}]", "multifile_zip_pwd", dec_z))
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+    return out_blobs

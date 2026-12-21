@@ -423,6 +423,21 @@ class CTFIntelligenceNode:
             )
 
         elapsed = round(time.monotonic() - t0, 3)
+        multi_stage_trace = {
+            "estimated_difficulty": classification.get("estimated_difficulty", "Intermediate"),
+            "stages_expected": int(classification.get("stages_expected") or 1),
+            "completed_prerequisites": list(succeeded_strategies),
+            "intermediate_findings_count": len(discovered_blobs),
+            "unresolved_questions": (
+                [] if valid_flags else [
+                    f"No authoritative oracle matched among {len(evidence_cands)} candidate(s)." if evidence_cands
+                    else f"Strategies completed without finding matching {spec.category_hint or cat} flag payload."
+                ]
+            ),
+            "missing_evidence": list(classification.get("stage_prerequisites") or []) if not valid_flags else [],
+            "alternative_explanations": list(classification.get("alternative_explanations") or []) if not valid_flags else [],
+            "rounds_executed": int(counters.get("rounds") or 1),
+        }
         summary = (
             f"category={cat} ({classification['confidence']}) | status={final_status} | "
             f"valid={len(valid_flags)} candidate={len(evidence_cands)} invalid_rejected={len(invalid_flags)} | "
@@ -441,6 +456,7 @@ class CTFIntelligenceNode:
             counters=counters,
             note=summary,
         )
+        report["multi_stage_trace"] = multi_stage_trace
         _record_challenge(
             final_stage,
             final_status,
@@ -475,10 +491,14 @@ class CTFIntelligenceNode:
 
         if strategy == "web_http_header_cookie_audit":
             return self._strat_web_headers_cookies(spec, store, task_id, specialist_id, counters)
+        if strategy == "web_ctf_deep_surface_audit":
+            return self._strat_web_ctf_deep_surface_audit(spec, inspection, prior_blobs, store, counters)
         if strategy == "web_jwt_source_api_audit":
             return self._strat_web_jwt_source_api(spec, inspection, prior_blobs, store, task_id, specialist_id, counters)
         if strategy == "web_robots_js_endpoint_audit":
             return self._strat_web_robots_js(spec, store, task_id, specialist_id, counters)
+        if strategy == "multifile_cross_correlate":
+            return self._strat_multifile_cross_correlate(spec, inspection, store)
         if strategy == "crypto_classical_modern_suite":
             return self._strat_crypto_pro_suite(spec, inspection, prior_blobs, store)
         if strategy == "crypto_multi_layer_decode":
@@ -562,10 +582,13 @@ class CTFIntelligenceNode:
         blobs.append((f"{spec.target_url} [body]", "http_body_inspection", res["body"]))
         # Decode Base64 / URL-encoded values inside custom headers and cookies
         for k, v in list(res["headers"].items()) + [("set-cookie", c) for c in (res.get("cookies") or [])]:
-            for tok in re.findall(r"[A-Za-z0-9+/=_-]{12,160}", str(v)):
-                dec = self._try_b64_or_hex(tok)
-                if dec:
-                    blobs.append((f"{spec.target_url} [header/cookie:{k}]", "http_cookie_header_decode", dec))
+            raw_v = urllib.parse.unquote(str(v))
+            for tok in re.findall(r"[A-Za-z0-9+/=_-]{12,240}", raw_v):
+                sub = tok.split("=", 1)[1] if ("=" in tok and not re.fullmatch(r"[A-Za-z0-9+/]+={1,2}", tok)) else tok
+                for cand_t in (tok, sub):
+                    dec = self._try_b64_or_hex(cand_t)
+                    if dec:
+                        blobs.append((f"{spec.target_url} [header/cookie:{k}]", "http_cookie_header_decode", dec))
         return blobs, ["python3:urllib"], [ev["evidence_id"]], f"Fetched {spec.target_url} (HTTP {res['status']}, {len(res['headers'])} headers)."
 
     def _strat_web_robots_js(self, spec: CTFChallengeSpec, store: CTFMemoryStore, task_id: str, sid: str, counters: dict[str, int]):
@@ -1094,6 +1117,117 @@ class CTFIntelligenceNode:
                         blobs.append((f"web_comment_decoded:{dec['chain']}", "web_jwt_source_api_audit", dec["decoded"]))
         return blobs, used_tools, ev_ids, f"Pro Web CTF audit inspected endpoints, comments & JWTs ({len(blobs)} outputs)."
 
+    def _strat_web_ctf_deep_surface_audit(self, spec: CTFChallengeSpec, inspection: dict[str, Any], prior_blobs: list[tuple[str, str, str]], store: CTFMemoryStore, counters: dict[str, int]):
+        from .ctf_solvers_pro import audit_web_ctf_artifacts, recursive_decode_text
+        blobs: list[tuple[str, str, str]] = []
+        used_tools = ["ctf_web_deep_surface_auditor"]
+        ev_ids: list[str] = []
+        findings_summary: list[str] = []
+
+        # Collect companion secret words from prior blobs / artifact files for JWT weak-secret verification
+        extra_secs: list[str] = []
+        texts: list[tuple[str, str]] = [("description", spec.description)]
+        for src, _, content in prior_blobs[:25]:
+            if content:
+                texts.append((src, content))
+        for ap in spec.artifact_paths:
+            p = Path(ap)
+            if p.is_file() and p.stat().st_size <= 512000:
+                txt = p.read_text(encoding="utf-8", errors="ignore")
+                if txt.strip():
+                    texts.append((p.name, txt))
+                    for m in re.finditer(r"(?:secret|jwt_key|key|password)\s*[:=]\s*['\"]?([A-Za-z0-9_!@#$%^&*\-.]{3,48})", txt, re.I):
+                        extra_secs.append(m.group(1))
+
+        # Safe bounded HTTP surface discovery (OpenAPI, GraphQL schema, JS source maps, debug headers)
+        discovered_eps: list[str] = []
+        if spec.target_url:
+            p = urllib.parse.urlparse(spec.target_url)
+            origin = f"{p.scheme}://{p.netloc}"
+            surface_paths = ["/openapi.json", "/swagger.json", "/graphql", "/api/debug", "/api/config", "/app.js.map", "/main.js.map"]
+            for ep in surface_paths:
+                if counters["http_requests"] >= int(spec.budget.max_http_requests):
+                    break
+                r = self._safe_ctf_http_get(origin + ep, spec, store, counters)
+                if r.get("ok") and r.get("status", 0) in (200, 206):
+                    body = str(r.get("body") or "")
+                    hdr_txt = "\n".join(f"{k}: {v}" for k, v in (r.get("headers") or {}).items())
+                    ev = store.store_evidence(spec.challenge_id, "web_surface_probe", origin + ep, f"{hdr_txt}\n\n{body[:3000]}")
+                    ev_ids.append(ev["evidence_id"])
+                    blobs.append((f"{origin}{ep}", "web_ctf_deep_surface_audit", f"{hdr_txt}\n{body[:8000]}"))
+                    texts.append((origin + ep, f"{hdr_txt}\n{body[:8000]}"))
+                elif ep == "/graphql" and counters["http_requests"] < int(spec.budget.max_http_requests) and self._active_http_opener is not None:
+                    # Bounded POST introspection check on local/authorized GraphQL endpoint when enabled in scope
+                    g_url = origin + "/graphql"
+                    ok_sc, _ = spec.scope.is_url_authorized(g_url)
+                    if ok_sc:
+                        counters["http_requests"] += 1
+                        try:
+                            g_req = urllib.request.Request(
+                                g_url,
+                                data=json.dumps({"query": "{__schema{types{name}}}"}).encode("utf-8"),
+                                headers={"Content-Type": "application/json", "Connection": "close"},
+                                method="POST",
+                            )
+                            with self._active_http_opener.open(g_req, timeout=5) as gr:
+                                g_body = gr.read(32768).decode("utf-8", errors="ignore")
+                                if g_body.strip():
+                                    ev = store.store_evidence(spec.challenge_id, "web_graphql_introspection", g_url, g_body[:3000])
+                                    ev_ids.append(ev["evidence_id"])
+                                    blobs.append((f"{g_url} [graphql]", "web_graphql_introspection", g_body[:8000]))
+                                    texts.append((g_url, g_body[:8000]))
+                        except Exception:
+                            pass
+
+        for src, txt in texts[:30]:
+            if not txt:
+                continue
+            audit = audit_web_ctf_artifacts(txt, extra_secrets=tuple(extra_secs[:15]))
+            for sf in audit.get("security_findings") or []:
+                findings_summary.append(sf)
+            for lbl, sec_val in audit.get("decoded_secrets") or []:
+                ev = store.store_evidence(spec.challenge_id, "web_surface_secret", src, f"{lbl}: {sec_val[:600]}")
+                ev_ids.append(ev["evidence_id"])
+                blobs.append((f"{src} [{lbl}]", f"web_surface:{lbl}", sec_val))
+                for dec in recursive_decode_text(sec_val, max_depth=4, max_nodes=40)[:8]:
+                    if dec["has_flag_hint"]:
+                        blobs.append((f"{src} [{lbl}->{dec['chain']}]", "web_surface_decode", dec["decoded"]))
+            for js_m in re.finditer(r"""atob\(\s*["']([A-Za-z0-9+/=]+)["']\s*\)""", txt):
+                try:
+                    jdec = base64.b64decode(js_m.group(1)).decode("utf-8", errors="ignore")
+                    blobs.append((f"{src} [js_atob]", "web_js_atob_decode", jdec))
+                except Exception:
+                    pass
+            for ep in audit.get("endpoints") or []:
+                if ep not in discovered_eps and ep.startswith("/"):
+                    discovered_eps.append(ep)
+
+        # Follow newly uncovered OpenAPI/JS endpoints within remaining HTTP budget
+        if spec.target_url and discovered_eps:
+            p = urllib.parse.urlparse(spec.target_url)
+            origin = f"{p.scheme}://{p.netloc}"
+            for ep in discovered_eps[:6]:
+                if counters["http_requests"] >= int(spec.budget.max_http_requests):
+                    break
+                r = self._safe_ctf_http_get(origin + ep, spec, store, counters)
+                if r.get("ok") and r.get("status", 0) in (200, 206) and r.get("body"):
+                    body = str(r["body"])
+                    ev = store.store_evidence(spec.challenge_id, "web_discovered_api_route", origin + ep, body[:3000])
+                    ev_ids.append(ev["evidence_id"])
+                    blobs.append((origin + ep, "web_openapi_route_probe", body[:8000]))
+
+        return blobs, used_tools, ev_ids, f"Deep Web CTF surface audit checked OpenAPI/GraphQL/JWT/sourcemap ({len(blobs)} outputs, findings={sorted(set(findings_summary))[:5]})."
+
+    def _strat_multifile_cross_correlate(self, spec: CTFChallengeSpec, inspection: dict[str, Any], store: CTFMemoryStore):
+        from .ctf_solvers_pro import correlate_multi_file_secrets
+        used_tools = ["ctf_multifile_correlator"]
+        ev_ids: list[str] = []
+        blobs = correlate_multi_file_secrets(spec.artifact_paths)
+        for src, meth, content in blobs:
+            ev = store.store_evidence(spec.challenge_id, meth, src, content[:2000])
+            ev_ids.append(ev["evidence_id"])
+        return blobs, used_tools, ev_ids, f"Multi-file cross-correlation evaluated {len(spec.artifact_paths)} artifact(s) ({len(blobs)} match(es))."
+
     def _strat_crypto_pro_suite(self, spec: CTFChallengeSpec, inspection: dict[str, Any], prior_blobs: list[tuple[str, str, str]], store: CTFMemoryStore):
         from .ctf_solvers_pro import parse_rsa_params_from_text, recursive_decode_text, solve_weak_rsa, vigenere_crib_solve, xor_crib_solve
         blobs: list[tuple[str, str, str]] = []
@@ -1119,7 +1253,7 @@ class CTFIntelligenceNode:
 
         # 1. Recursive multi-layer decode (Base64/32/16/85/Hex/Binary/Decimal/Octal/Morse/ROT/Atbash/Rail-Fence)
         for src, txt in text_sources[:15]:
-            for item in recursive_decode_text(txt, max_depth=6, max_nodes=80)[:8]:
+            for item in recursive_decode_text(txt, max_depth=6, max_nodes=80)[:16]:
                 method_tag = f"crypto_chain[{item['chain']}]"
                 blobs.append((f"{src} ({item['chain']})", method_tag, item["decoded"]))
                 if item["has_flag_hint"]:
@@ -1143,8 +1277,19 @@ class CTFIntelligenceNode:
                     except Exception:
                         pass
 
-            # 4. Weak RSA parameter solver (small-e, Fermat, Pollard rho, Wiener, common modulus)
+            # 4. Weak RSA parameter solver (small-e, Hastad broadcast, Fermat, Pollard rho, Wiener, common modulus)
             rsa_params = parse_rsa_params_from_text(txt)
+            if all(k in rsa_params for k in ("c1", "n1", "c2", "n2", "c3", "n3")) and rsa_params.get("e", 3) == 3:
+                from .ctf_solvers_pro import solve_hastad_broadcast_e3
+                hres = solve_hastad_broadcast_e3([
+                    (rsa_params["c1"], rsa_params["n1"]),
+                    (rsa_params["c2"], rsa_params["n2"]),
+                    (rsa_params["c3"], rsa_params["n3"]),
+                ])
+                if hres.get("solved") and hres.get("plaintext"):
+                    ev = store.store_evidence(spec.challenge_id, "crypto_hastad_rsa", src, str(hres["plaintext"])[:400])
+                    ev_ids.append(ev["evidence_id"])
+                    blobs.append((f"{src} [RSA:hastad_e3]", "rsa_hastad_broadcast_e3", str(hres["plaintext"])))
             if ("c" in rsa_params and "e" in rsa_params) and ("n" in rsa_params or ("p" in rsa_params and "q" in rsa_params)):
                 rsa_res = solve_weak_rsa(
                     n=rsa_params.get("n"),

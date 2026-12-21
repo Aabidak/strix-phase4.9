@@ -18,6 +18,30 @@ from .memory_store import CTFKnowledgeEngine, CTFMemoryStore
 from .models import CATEGORY_TO_SPECIALIST, CTF_CATEGORIES, CTFChallengeSpec
 from .tool_selector import CTFToolSelector
 
+_WEB_DOMAIN_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("injection", r"\b(sql|sqli|union select|nosql|ssti|template injection|ldap|xpath|xxe|command injection)\b"),
+    ("authentication", r"\b(login|password reset|brute|mfa|2fa|otp|credential|authn)\b"),
+    ("authorization", r"\b(idor|access control|privilege|admin|rbac|role|bypass|forbidden)\b"),
+    ("session_management", r"\b(session|cookie|set-cookie|csrf|fixation|logout)\b"),
+    ("business_logic", r"\b(price|discount|coupon|cart|checkout|workflow|negative quantity|refund)\b"),
+    ("browser_security", r"\b(xss|csp|cors|postmessage|clickjack|same-site|dom|iframe)\b"),
+    ("file_processing", r"\b(upload|path traversal|\.\./|zip slip|exif|svg|filename|mime)\b"),
+    ("http_behavior", r"\b(smuggl|request header|host header|crlf|redirect|method override|http/)\b"),
+    ("rest_api", r"\b(/api|openapi|swagger|rest|endpoint|json|patch|put)\b"),
+    ("graphql", r"\b(graphql|__schema|introspection|mutation|query\s*\{)\b"),
+    ("jwt", r"\b(jwt|json web token|alg[\"':=\s]+none|hs256|rs256|bearer\s+eyJ|eyJ[A-Za-z0-9_-]{8,})\b"),
+    ("federated_identity", r"\b(oauth|oidc|openid|saml|assertion|state=|redirect_uri|jwks)\b"),
+    ("websockets", r"\b(websocket|ws://|wss://|socket\.io|upgrade:\s*websocket)\b"),
+    ("race_conditions", r"\b(race|concurrent|toctou|parallel|double spend)\b"),
+    ("cache_behavior", r"\b(cache|x-cache|vary|cache-control|etag|surrogate|poisoning)\b"),
+    ("information_disclosure", r"\b(robots\.txt|sitemap|\.git|\.env|backup|\.map|source map|stack trace|debug|comment)\b"),
+    ("security_misconfiguration", r"\b(default creds|directory listing|cors \*|verbose error|misconfig)\b"),
+    ("cryptographic_weakness", r"\b(ecb|cbc|padding oracle|weak random|md5|sha1|hardcoded secret|mac)\b"),
+    ("cloud_emulation", r"\b(s3|bucket|presigned|metadata|169\.254|iam|cloud storage)\b"),
+    ("ai_security", r"\b(prompt injection|system prompt|llm|chatbot|ai assistant|tool call)\b"),
+    ("multi_stage_web", r"\b(chain|pivot|multi-stage|stage 2|then decrypt|decode token)\b"),
+)
+
 _MAGIC_SIGNATURES: tuple[tuple[bytes, str, str], ...] = (
     (b"\x7fELF", "elf_binary", "reverse_engineering"),
     (b"MZ", "pe_binary", "reverse_engineering"),
@@ -41,6 +65,8 @@ _MAGIC_SIGNATURES: tuple[tuple[bytes, str, str], ...] = (
 class CTFChallengeAnalyzer:
     """Inspects supplied artifacts and environment to build multi-signal classification and clue map."""
 
+    _INSPECTION_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+
     def inspect_artifacts(
         self,
         spec: CTFChallengeSpec,
@@ -59,11 +85,30 @@ class CTFChallengeAnalyzer:
             if not p.is_file():
                 missing_or_invalid.append({"path": str(raw_p), "reason": "not_a_regular_file"})
                 continue
-            size = p.stat().st_size
+            st = p.stat()
+            size = st.st_size
             if size == 0:
                 missing_or_invalid.append({"path": str(raw_p), "reason": "empty_zero_byte_file"})
                 continue
 
+            cache_key = (str(p.resolve()), size, int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9))))
+            cached_art = self._INSPECTION_CACHE.get(cache_key)
+            if cached_art is not None:
+                info = dict(cached_art["info"])
+                info["path"] = str(p)
+                indicators.extend(cached_art.get("local_indicators") or [])
+                artifacts_info.append(info)
+                store.kg_upsert_node(
+                    spec.challenge_id,
+                    f"art:{p.name}",
+                    "Artifact",
+                    f"{p.name} ({info['signature_kind']}, {size}B)",
+                    {k: v for k, v in info.items() if k != "text_preview"},
+                )
+                store.kg_add_edge(spec.challenge_id, f"chal:{spec.challenge_id}", "CONTAINS_ARTIFACT", f"art:{p.name}")
+                continue
+
+            local_inds: list[str] = []
             raw_bytes = p.read_bytes()[:262144]
             full_size = size
             sig_kind = "unknown_binary"
@@ -72,7 +117,7 @@ class CTFChallengeAnalyzer:
                 if raw_bytes.startswith(magic):
                     sig_kind = kind
                     sig_cat_hint = cat_h
-                    indicators.append(kind)
+                    local_inds.append(kind)
                     break
 
             # Detect trailing EOF data on PNG / JPEG images (strong forensics/stego clue!)
@@ -83,13 +128,13 @@ class CTFChallengeAnalyzer:
                 if iend != -1 and iend + 8 < len(raw_bytes):
                     has_eof_trailer = True
                     eof_offset = iend + 8
-                    indicators.append("appended_data")
+                    local_inds.append("appended_data")
             elif sig_kind == "jpeg_image":
                 ffd9 = raw_bytes.find(b"\xff\xd9")
                 if ffd9 != -1 and ffd9 + 2 < len(raw_bytes):
                     has_eof_trailer = True
                     eof_offset = ffd9 + 2
-                    indicators.append("appended_data")
+                    local_inds.append("appended_data")
 
             # Check if file is UTF-8 zero-width stego text or mostly printable ASCII text
             sample_text = ""
@@ -99,24 +144,28 @@ class CTFChallengeAnalyzer:
                     is_text = True
                     sig_kind = "utf8_zerowidth_text"
                     sample_text = raw_bytes[:32768].decode("utf-8", errors="ignore")
-                    indicators.append("zero_width_stego")
+                    local_inds.append("zero_width_stego")
                 else:
                     printable = sum(1 for b in raw_bytes[:4096] if b in (9, 10, 13) or 32 <= b <= 126)
                     if raw_bytes and (printable / min(len(raw_bytes), 4096)) >= 0.85:
                         is_text = True
                         sig_kind = "ascii_text"
                         sample_text = raw_bytes[:32768].decode("utf-8", errors="ignore")
-                        indicators.append("text_artifact")
+                        local_inds.append("text_artifact")
                         if re.search(r"^[A-Za-z0-9+/=\s]{16,}$", sample_text.strip()):
-                            indicators.append("base64")
+                            local_inds.append("base64")
                         if re.search(r"^[0-9a-fA-F\s]{16,}$", sample_text.strip()):
-                            indicators.append("hex")
-                        if re.search(r"\b(?:n|modulus)\s*[:=]\s*\d{6,}", sample_text, re.I) and re.search(r"\be\s*[:=]\s*\d+", sample_text, re.I):
-                            indicators.append("rsa")
-                    if re.search(r"\b(?:cipher|xor|rot13|caesar|key|encrypt|decrypt|shift|hash)\b", sample_text, re.I):
-                        indicators.append("ciphertext")
-                    if re.search(r"^\s*(?:def |import |#include|int main|#!/bin/)", sample_text, re.M):
-                        indicators.append("source_code")
+                            local_inds.append("hex")
+                        if (re.search(r"\b(?:n|modulus)\s*[:=]\s*(?:0x[0-9a-fA-F]+|\d{6,})", sample_text, re.I) and re.search(r"\be\s*[:=]\s*\d+", sample_text, re.I)) or "BEGIN PUBLIC KEY" in sample_text:
+                            local_inds.append("rsa")
+                        if "eyJ" in sample_text and re.search(r"eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*", sample_text):
+                            local_inds.append("jwt")
+                        if re.search(r"openapi|swagger|graphql|__schema", sample_text, re.I):
+                            local_inds.append("web_api_spec")
+                    if re.search(r"\b(?:cipher|xor|rot13|caesar|key|encrypt|decrypt|shift|hash|rc4)\b", sample_text, re.I):
+                        local_inds.append("ciphertext")
+                    if re.search(r"^\s*(?:def |import |#include|int main|#!/bin/|function |const |var |let |unsigned char)", sample_text, re.M):
+                        local_inds.append("source_code")
 
             # Run real `file` utility if installed for authoritative magic classification
             file_out = ""
@@ -132,16 +181,16 @@ class CTFChallengeAnalyzer:
                 file_out = f_res["stdout"].strip()
                 if "ELF" in file_out:
                     sig_kind = "elf_binary"
-                    indicators.append("elf")
+                    local_inds.append("elf")
                 elif "PNG image" in file_out:
                     sig_kind = "png_image"
-                    indicators.append("png")
+                    local_inds.append("png")
                 elif "PCAP" in file_out or "capture file" in file_out.lower():
                     sig_kind = "pcap_le"
-                    indicators.append("pcap")
+                    local_inds.append("pcap")
                 elif "Zip archive" in file_out:
                     sig_kind = "zip_archive"
-                    indicators.append("zip")
+                    local_inds.append("zip")
 
             # Detect corrupt image/archive header mismatches (e.g. .png extension without PNG magic!)
             ext = p.suffix.lower()
@@ -151,7 +200,7 @@ class CTFChallengeAnalyzer:
                 or (ext in (".pcap", ".pcapng") and sig_kind not in ("pcap_le", "pcap_be", "pcapng"))
             )
             if is_corrupt_header:
-                indicators.append("header_mismatch_or_corrupt")
+                local_inds.append("header_mismatch_or_corrupt")
 
             info = {
                 "path": str(p),
@@ -165,8 +214,12 @@ class CTFChallengeAnalyzer:
                 "has_eof_trailer": has_eof_trailer,
                 "eof_offset": eof_offset,
                 "is_corrupt_header": is_corrupt_header,
-                "text_preview": sample_text[:600] if is_text else "",
+                "text_preview": sample_text[:1200] if is_text else "",
             }
+            if len(self._INSPECTION_CACHE) > 256:
+                self._INSPECTION_CACHE.clear()
+            self._INSPECTION_CACHE[cache_key] = {"info": dict(info), "local_indicators": list(local_inds)}
+            indicators.extend(local_inds)
             artifacts_info.append(info)
             store.kg_upsert_node(
                 spec.challenge_id,
@@ -177,10 +230,24 @@ class CTFChallengeAnalyzer:
             )
             store.kg_add_edge(spec.challenge_id, f"chal:{spec.challenge_id}", "CONTAINS_ARTIFACT", f"art:{p.name}")
 
+        # Cross-file relationship detection (Section 06 / 09 / 15)
+        relationships: list[dict[str, Any]] = []
+        if len(artifacts_info) >= 2:
+            indicators.append("multi_file")
+            names_low = [a["name"].lower() for a in artifacts_info]
+            has_key = any(any(k in n for k in ("key", "secret", "pass", "wordlist", "iv", "hint", "pub")) for n in names_low)
+            has_cipher = any(any(k in n for k in ("ciph", "enc", "xor", "ct", "msg", "data", "payload", "flag")) or a["signature_kind"] in ("unknown_binary", "zip_archive") for a, n in zip(artifacts_info, names_low))
+            if has_key and has_cipher:
+                relationships.append({"type": "key_cipher_pair", "files": [a["name"] for a in artifacts_info[:6]]})
+                indicators.append("key_cipher_pair")
+            if any(a["signature_kind"] in ("png_image", "jpeg_image", "wav", "zip_archive", "pcap_le") for a in artifacts_info) and any(a["is_text"] for a in artifacts_info):
+                relationships.append({"type": "binary_plus_context", "files": [a["name"] for a in artifacts_info[:6]]})
+
         return {
             "artifacts": artifacts_info,
             "missing_or_invalid": missing_or_invalid,
             "indicators": sorted(set(indicators)),
+            "multi_file_relationships": relationships,
             "has_valid_inputs": bool(artifacts_info or spec.target_url),
         }
 
@@ -307,17 +374,71 @@ class CTFChallengeAnalyzer:
             conf = round(min(0.98, max(0.50, top_score / max(top_score + 2.0, total_s * 0.75))), 2)
 
         secondary = [cat for cat, sc in ranked[1:3] if sc >= 2.0]
+
+        # Extract fine-grained Web/CTF weakness domains (Section 04)
+        combined_probe = " ".join([
+            desc_low,
+            title_low,
+            str(spec.target_url or "").lower(),
+            " ".join(str(a.get("text_preview") or "").lower() for a in artifacts[:6]),
+            " ".join(indicators),
+        ])
+        weakness_domains: list[str] = []
+        for dom, pat in _WEB_DOMAIN_PATTERNS:
+            if re.search(pat, combined_probe, re.I):
+                weakness_domains.append(dom)
+
+        # Estimate difficulty & multi-stage prerequisites (Section 06)
+        multi_rel = list(inspection.get("multi_file_relationships") or [])
+        stages_expected = 1
+        prerequisites: list[str] = []
+        if spec.multi_stage_expected or len(secondary) >= 1 or multi_rel or "multi_stage_web" in weakness_domains:
+            stages_expected = 2
+            prerequisites.append("Extract/decode intermediate artifact or web surface before final verification")
+        if any(a.get("has_eof_trailer") for a in artifacts) and any(k in indicators for k in ("ciphertext", "xor", "rsa", "base64", "hex")):
+            stages_expected = max(stages_expected, 3)
+            prerequisites.append("Carve EOF/archive payload -> extract inner artifact -> break encoding/cipher layer")
+        if spec.difficulty_hint in ("Beginner", "Intermediate", "Advanced", "Expert", "Insane", "Titan"):
+            est_diff = spec.difficulty_hint
+        elif stages_expected >= 3 or (len(artifacts) >= 3 and len(secondary) >= 2):
+            est_diff = "Insane"
+        elif stages_expected >= 2 or len(weakness_domains) >= 3:
+            est_diff = "Advanced"
+        elif top_score >= 6.0 and not secondary:
+            est_diff = "Beginner"
+        else:
+            est_diff = "Intermediate"
+
+        alt_explanations = [
+            f"Secondary hypothesis domain '{sc_cat}' could hold a nested or companion stage."
+            for sc_cat in secondary
+        ]
+        if not spec.expected_flag_sha256 and not spec.scope.validation_endpoint and not callable(spec.validation_callback):
+            alt_explanations.append("No authoritative oracle supplied; discovered flags remain CANDIDATE unless validated.")
+
+        obj_summary = (
+            spec.description.strip()[:260]
+            or (f"Investigate authorized target {spec.target_url} for {top_cat} weaknesses." if spec.target_url
+                else f"Inspect {len(artifacts)} supplied artifact(s) for {top_cat} evidence and verifiable flags.")
+        )
+
         return {
             "category": top_cat,
             "confidence": conf,
             "secondary_categories": secondary,
             "scores": {k: round(v, 2) for k, v in ranked if v > 0},
             "reasons": reasons[:10],
+            "weakness_domains": weakness_domains,
+            "objective_summary": obj_summary,
+            "estimated_difficulty": est_diff,
+            "stages_expected": stages_expected,
+            "stage_prerequisites": prerequisites,
+            "alternative_explanations": alt_explanations,
         }
 
 
 class CTFStrategyPlanner:
-    """Generates and revises bounded solving hypotheses informed by CTFKnowledgeEngine."""
+    """Generates and revises bounded solving hypotheses informed by CTFKnowledgeEngine & observed evidence."""
 
     def build_initial_plan(
         self,
@@ -328,12 +449,27 @@ class CTFStrategyPlanner:
     ) -> dict[str, Any]:
         cat = classification["category"]
         indicators = list(inspection.get("indicators") or [])
+        weakness_domains = list(classification.get("weakness_domains") or [])
+        multi_rel = list(inspection.get("multi_file_relationships") or [])
         prior_lessons = knowledge.retrieve_relevant_knowledge(cat, indicators, limit=4)
         primary_spec = CATEGORY_TO_SPECIALIST.get(cat, "CTF-10")
+        profile = str(getattr(spec, "investigation_profile", "standard") or "standard").lower()
 
         hyps: list[dict[str, Any]] = []
+        seen_strats: set[str] = set()
 
-        def _add(title: str, strategy: str, spec_id: str, priority: int, rationale: str, round_num: int = 1) -> None:
+        def _add(
+            title: str,
+            strategy: str,
+            spec_id: str,
+            priority: int,
+            rationale: str,
+            round_num: int = 1,
+            depends_on: str = "",
+        ) -> None:
+            if strategy in seen_strats:
+                return
+            seen_strats.add(strategy)
             hyps.append({
                 "challenge_id": spec.challenge_id,
                 "category": cat,
@@ -344,58 +480,96 @@ class CTFStrategyPlanner:
                 "round_num": round_num,
                 "status": "pending",
                 "rationale": rationale,
+                "selection_reason": rationale,
+                "depends_on_strategy": depends_on,
             })
 
-        if cat == "web_exploitation":
-            _add("Inspect authorized HTTP root, response headers, cookies & HTML comments", "web_http_header_cookie_audit", "CTF-01", 96, "Web flags frequently appear in custom headers, Base64/JWT cookies, or HTML comments.")
+        # Multi-file key/ciphertext cross-correlation first whenever companion files exist
+        if multi_rel or len(spec.artifact_paths) >= 2:
+            _add(
+                "Cross-correlate multi-file artifacts (companion keys/wordlists/ciphertexts/public keys)",
+                "multifile_cross_correlate",
+                primary_spec,
+                98,
+                f"Detected {len(spec.artifact_paths)} related artifacts ({', '.join(r['type'] for r in multi_rel) or 'multi_file'}); correlate companion keys, wordlists, and payloads before isolated brute force.",
+            )
+
+        if cat == "web_exploitation" or (spec.target_url and "web_api_spec" in indicators):
+            _add("Inspect authorized HTTP root, response headers, cookies & HTML comments", "web_http_header_cookie_audit", "CTF-01", 97, "Web flags frequently appear in custom headers, Base64/JWT cookies, CORS/cache metadata, or HTML comments.")
+            _add("Inspect robots.txt, linked JS/JSON routes & hidden endpoints within allowed origin", "web_robots_js_endpoint_audit", "CTF-01", 96, "Crawl linked scripts, source maps, and secondary routes first so deep auditors examine complete app responses.")
+            _add(
+                f"Deep Web CTF surface & API audit ({', '.join(weakness_domains[:4]) or 'REST/GraphQL/JWT/SourceMap'})",
+                "web_ctf_deep_surface_audit",
+                "CTF-01",
+                95,
+                f"Evidence-driven probe for GraphQL introspection, OpenAPI/Swagger, JWT alg:none/weak HMAC, source maps, CORS/cache & disclosure clues within scope.",
+            )
             _add("Pro Web CTF audit: JWT decode, JS/HTML comments, hidden endpoints & cookie decoding", "web_jwt_source_api_audit", "CTF-01", 93, "Automatically decodes JWTs/cookies and audits authorized endpoints (/robots.txt, /sitemap.xml, /.well-known, JS routes).")
-            _add("Inspect robots.txt, linked JS/JSON routes & hidden endpoints within allowed origin", "web_robots_js_endpoint_audit", "CTF-01", 89, "Secondary routes disclosed via robots.txt or client JS often expose flag data.")
-            _add("Decode discovered web cookies/tokens/encoded API fields", "crypto_classical_modern_suite", "CTF-02", 84, "Cross-specialist multi-layer decode of web artifacts.", round_num=2)
+            _add("Decode discovered web cookies/tokens/encoded API fields (Stage 2 correlation)", "crypto_classical_modern_suite", "CTF-02", 84, "Cross-specialist multi-layer decode of extracted web tokens, JWT payloads, and API responses.", round_num=2, depends_on="web_ctf_deep_surface_audit")
         elif cat == "cryptography":
-            _add("Pro Crypto Suite: Recursive multi-layer decode, repeating-key XOR crib, Vigenere & weak RSA", "crypto_classical_modern_suite", "CTF-02", 97, "Solves layered encodings (Base64/32/85/Hex/Binary/Morse/ROT/Atbash/Rail-Fence), XOR cribs, Vigenere, and weak RSA (small-e/Fermat/Wiener/Pollard).")
-            _add("Multi-layer encoding decode (Base64/Base32/Base85/Hex/Binary/URL)", "crypto_multi_layer_decode", "CTF-02", 92, "Layered encodings are common first steps in crypto challenges.")
-            _add("Classical cipher analysis (ROT13/Caesar 25-shift sweep & Atbash)", "crypto_caesar_rot_sweep", "CTF-02", 89, "Test all Caesar shifts and score outputs against flag/English patterns.")
-            _add("Single-byte & repeating-key XOR recovery + small-parameter RSA check", "crypto_xor_and_rsa_analysis", "CTF-02", 86, "Recover XOR-masked flags or small-e/factorable RSA ciphertexts.", round_num=2)
+            _add("Pro Crypto Suite: Recursive multi-layer decode, repeating-key XOR crib, Vigenere & weak/PEM RSA", "crypto_classical_modern_suite", "CTF-02", 97, "Solves layered encodings, XOR cribs, Vigenere, PEM public-key RSA, Hastad broadcast, Fermat, Wiener, and Pollard rho.")
+            _add("Multi-layer encoding decode (Base64/Base32/Base85/Hex/Binary/URL)", "crypto_multi_layer_decode", "CTF-02", 92, "Layered encodings are common fast first steps in crypto challenges.")
+            if profile != "quick" or any(k in indicators for k in ("ciphertext", "text_artifact")):
+                _add("Classical cipher analysis (ROT13/Caesar 25-shift sweep & Atbash)", "crypto_caesar_rot_sweep", "CTF-02", 89, "Test all Caesar shifts and score outputs against flag/English patterns.")
+            _add("Single-byte & repeating-key XOR recovery + small-parameter RSA check", "crypto_xor_and_rsa_analysis", "CTF-02", 86, "Recover XOR-masked flags or small-e/factorable RSA ciphertexts.", round_num=2, depends_on="crypto_classical_modern_suite")
         elif cat == "digital_forensics":
-            _add("Pro Deep Forensics: Magic-byte mismatch, ZIP/GZIP/TAR/PDF/SQLite/Git & pure-Python PCAP", "forensics_deep_artifact_audit", "CTF-03", 97, "Handles disguised extensions, embedded archives, PDF FlateDecode streams, SQLite tables, Git logs, and PCAPs without external tools.")
+            _add("Pro Deep Forensics: Magic-byte mismatch, nested ZIP/GZIP/TAR/PDF/SQLite/Git & pure-Python PCAP", "forensics_deep_artifact_audit", "CTF-03", 97, "Handles disguised extensions, nested archives, PDF FlateDecode streams, SQLite all-table dumps, Git refs, and PCAPs.")
             _add("Static file signature, strings, exiftool & EOF trailer extraction", "forensics_strings_meta_eof", "CTF-03", 93, "Extract appended payloads after PNG IEND / JPEG FFD9 and readable strings.")
             _add("Embedded archive carving & binwalk/ZIP/zlib decompression", "forensics_carve_and_decompress", "CTF-03", 89, "Inspect embedded ZIP/gzip/zlib streams safely inside isolated temp dir.")
-            _add("Decode recovered forensic blobs via Pro Crypto Suite", "crypto_classical_modern_suite", "CTF-02", 83, "Extracted forensic fragments are often Base64/Hex/XOR encoded.", round_num=2)
+            _add("Decode recovered forensic blobs via Pro Crypto & Web/JWT Suite (Stage 2)", "crypto_classical_modern_suite", "CTF-02", 83, "Extracted forensic fragments are often Base64/Hex/XOR/RSA encoded.", round_num=2, depends_on="forensics_deep_artifact_audit")
         elif cat == "steganography":
-            _add("Pro Stego Suite: Zero-width Unicode, whitespace, PNG zTXt/tEXt/iTXt, multi-channel LSB & WAV LSB", "stego_advanced_extract", "CTF-08", 97, "Checks invisible Unicode, whitespace stego, compressed PNG chunks, R/G/B/RGB/BGR LSBs, and WAV audio LSBs.")
+            _add("Pro Stego Suite: Zero-width Unicode, whitespace, PNG zTXt/tEXt/iTXt, multi-channel/MSB LSB & WAV 1/2-bit LSB", "stego_advanced_extract", "CTF-08", 97, "Checks invisible Unicode, whitespace stego, compressed PNG chunks, R/G/B/A/RGB/BGR LSBs (LSB/MSB), and WAV audio LSBs.")
             _add("Inspect image EXIF metadata, PNG text chunks (tEXt/zTXt/iTXt) & EOF trailers", "stego_metadata_chunks_eof", "CTF-08", 92, "Check metadata and trailing bytes before pixel-level extraction.")
-            _add("Extract RGB least-significant-bit (LSB) bitstream from PNG/BMP image", "stego_lsb_extract", "CTF-08", 89, "Recover ASCII/flag payloads hidden in RGB pixel LSBs.")
-            _add("Run deep forensic & crypto fallback on extracted stego data", "crypto_classical_modern_suite", "CTF-02", 81, "Decode encoded payloads discovered inside stego channels.", round_num=2)
+            if profile != "quick":
+                _add("Extract RGB least-significant-bit (LSB) bitstream from PNG/BMP image", "stego_lsb_extract", "CTF-08", 89, "Recover ASCII/flag payloads hidden in RGB pixel LSBs.")
+            _add("Decode extracted stego payloads via Pro Crypto & Forensics (Stage 2)", "crypto_classical_modern_suite", "CTF-02", 81, "Decode encoded payloads discovered inside stego channels.", round_num=2, depends_on="stego_advanced_extract")
         elif cat == "reverse_engineering":
-            _add("Pro RE Deobfuscator: Python .pyc static disasm, JS fromCharCode/atob & byte-array XOR/shift", "re_script_bytecode_audit", "CTF-04", 97, "Safely disassembles .pyc bytecode and statically deobfuscates JS/Python/C flag arrays without execution.")
+            _add("Pro RE Deobfuscator: Python .pyc disasm/list-comp, JS fromCharCode/atob, C byte arrays & XOR/shift", "re_script_bytecode_audit", "CTF-04", 97, "Safely disassembles .pyc bytecode and statically deobfuscates JS/Python/C flag arrays without host execution.")
             _add("Static ELF/binary inspection (file, readelf, nm, strings, objdump — zero host exec)", "re_static_binary_inspect", "CTF-04", 93, "Safely inspect symbols, sections, strings, and disassembly without host execution.")
             _add("Static .rodata / source XOR & shift deobfuscation", "re_static_deobfuscate", "CTF-04", 89, "Recover obfuscated/XORed flag arrays from .rodata or challenge script.")
-            _add("Fallback layered encoding decode on extracted binary strings", "crypto_classical_modern_suite", "CTF-02", 81, "Decode Base64/Hex blobs embedded in binary sections.", round_num=2)
+            _add("Fallback layered encoding decode on extracted binary strings", "crypto_classical_modern_suite", "CTF-02", 81, "Decode Base64/Hex blobs embedded in binary sections.", round_num=2, depends_on="re_script_bytecode_audit")
         elif cat == "binary_exploitation":
             _add("Pro Binary/Pwn Static Triage: ELF mitigations (NX/PIE/Canary/RELRO), unsafe imports & win symbols", "pwn_binary_triage_helper", "CTF-05", 97, "Profiles binary security mitigations and win/flag function addresses safely without host execution.")
             _add("Static binary mitigation & symbol profile (checksec, readelf, nm, strings)", "re_static_binary_inspect", "CTF-05", 92, "Profile NX/PIE/Canary/RELRO and unsafe functions safely via static tools.")
             _add("Static .rodata / disassembly logic inspection", "re_static_deobfuscate", "CTF-04", 86, "Check for hardcoded or lightly obfuscated verification logic.")
         elif cat == "network_analysis":
-            _add("Pro Pure-Python PCAP/PCAPNG payload & HTTP/DNS stream extractor", "forensics_deep_artifact_audit", "CTF-07", 97, "Parses PCAP/PCAPNG packets directly in Python even when tshark is unavailable.")
+            _add("Pro Pure-Python PCAP/PCAPNG packet, HTTP, DNS & TCP reassembly extractor", "forensics_deep_artifact_audit", "CTF-07", 97, "Parses PCAP/PCAPNG packets directly in Python even when tshark is unavailable.")
             _add("tshark protocol hierarchy, HTTP/DNS field extraction & payload strings", "net_tshark_extract", "CTF-07", 93, "Extract HTTP URIs/bodies, DNS labels, and TCP payloads via tshark.")
-            _add("Decode captured network payloads (Base64/Hex/XOR)", "crypto_classical_modern_suite", "CTF-02", 85, "Exfiltrated traffic payloads are frequently encoded.", round_num=2)
+            _add("Decode captured network payloads (Base64/Hex/XOR/JWT)", "crypto_classical_modern_suite", "CTF-02", 85, "Exfiltrated traffic payloads are frequently encoded.", round_num=2, depends_on="forensics_deep_artifact_audit")
         elif cat == "osint":
             _add("Pro OSINT Metadata Intel: EXIF/GPS, PDF properties, emails, URLs & hashes", "osint_metadata_intel", "CTF-09", 96, "Extracts metadata and OSINT clues strictly from authorized challenge artifacts.")
             _add("General static artifact & string inspection", "forensics_strings_meta_eof", "CTF-03", 88, "Extract readable strings and hidden text.")
-            _add("Decode recovered metadata strings", "crypto_classical_modern_suite", "CTF-02", 82, "Decode Base64/Hex/ROT metadata clues.", round_num=2)
+            _add("Decode recovered metadata strings", "crypto_classical_modern_suite", "CTF-02", 82, "Decode Base64/Hex/ROT metadata clues.", round_num=2, depends_on="osint_metadata_intel")
         else:
             _add("Pro Multi-Layer Crypto & Encoding Sweep", "crypto_classical_modern_suite", "CTF-02", 95, "Check for layered encodings, XOR cribs, Vigenere, or weak RSA.")
-            _add("Pro Deep Forensics & Stego Scan", "forensics_deep_artifact_audit", primary_spec, 91, "Check magic bytes, embedded archives, PCAPs, and scripts.")
+            _add("Pro Deep Forensics & Archive/PCAP Scan", "forensics_deep_artifact_audit", primary_spec, 91, "Check magic bytes, nested archives, SQLite DBs, PDFs, PCAPs, and scripts.")
             _add("Pro Stego (Zero-Width / Whitespace / PNG / WAV)", "stego_advanced_extract", "CTF-08", 88, "Check invisible stego channels in miscellaneous files.")
             _add("Pro RE Script & Bytecode Audit", "re_script_bytecode_audit", "CTF-04", 84, "Check obfuscated JS/Python/C byte arrays.")
 
-        # Cap to budget.max_hypotheses
-        hyps = hyps[: max(1, int(spec.budget.max_hypotheses))]
+        # Secondary-category cross-specialist follow-up for multi-category challenges
+        for sec_cat in (classification.get("secondary_categories") or [])[:1]:
+            if sec_cat == "web_exploitation" and "web_ctf_deep_surface_audit" not in seen_strats:
+                _add("Secondary Web/JWT/API surface audit", "web_ctf_deep_surface_audit", "CTF-01", 80, "Secondary category classification indicates web/API/JWT structures.", round_num=2)
+            elif sec_cat == "digital_forensics":
+                _add("Secondary Deep Forensics inspection", "forensics_deep_artifact_audit", "CTF-03", 80, "Secondary category indicates embedded archive, EOF trailer, or document artifact.", round_num=2)
+            elif sec_cat == "steganography":
+                _add("Secondary Advanced Stego extraction", "stego_advanced_extract", "CTF-08", 79, "Secondary category indicates image/audio/whitespace steganography.", round_num=2)
+            elif sec_cat == "reverse_engineering":
+                _add("Secondary Static RE script/bytecode audit", "re_script_bytecode_audit", "CTF-04", 78, "Secondary category indicates obfuscated script or binary structures.", round_num=2)
+
+        # Cap to profile/budget max_hypotheses
+        cap = int(spec.budget.max_hypotheses)
+        if profile == "quick":
+            cap = min(cap, 6)
+        hyps = hyps[: max(1, cap)]
         return {
             "category": cat,
             "primary_specialist_id": primary_spec,
             "prior_lessons_retrieved": prior_lessons,
             "hypotheses": hyps,
+            "weakness_domains": weakness_domains,
+            "estimated_difficulty": classification.get("estimated_difficulty", "Intermediate"),
+            "stages_expected": classification.get("stages_expected", 1),
         }
 
     def revise_after_failure(
@@ -407,7 +581,9 @@ class CTFStrategyPlanner:
     ) -> list[dict[str, Any]]:
         """Generate non-duplicate follow-up hypotheses when earlier strategies failed."""
         fallback_catalog = [
+            ("Fallback: Cross-correlate companion/intermediate artifacts", "multifile_cross_correlate", "CTF-02", 85),
             ("Fallback: Pro Multi-Layer Crypto, XOR Crib & Weak RSA Suite", "crypto_classical_modern_suite", "CTF-02", 82),
+            ("Fallback: Deep Web CTF Surface, JWT, GraphQL & Source-Map Audit", "web_ctf_deep_surface_audit", "CTF-01", 81),
             ("Fallback: Pro Stego (Zero-Width, Whitespace, PNG Chunks, Multi-LSB, WAV)", "stego_advanced_extract", "CTF-08", 80),
             ("Fallback: Pro Deep Forensics (Archives, PDF, SQLite, Git, PCAP)", "forensics_deep_artifact_audit", "CTF-03", 78),
             ("Fallback: Pro RE Script & Bytecode Deobfuscation", "re_script_bytecode_audit", "CTF-04", 76),
@@ -419,6 +595,8 @@ class CTFStrategyPlanner:
         for title, strat, sid, prio in fallback_catalog:
             if strat in failed_strategies:
                 continue
+            if strat.startswith("web_") and not spec.target_url and not spec.artifact_paths:
+                continue
             revised.append({
                 "challenge_id": spec.challenge_id,
                 "category": spec.category_hint or "miscellaneous",
@@ -429,7 +607,8 @@ class CTFStrategyPlanner:
                 "round_num": round_num,
                 "status": "pending",
                 "rationale": f"Strategy revision round {round_num} after prior strategies yielded no valid flag (clues={len(discovered_clues)}).",
+                "selection_reason": f"Adaptive fallback round {round_num} avoiding already-attempted strategies.",
             })
-            if len(revised) >= 2:
+            if len(revised) >= 3:
                 break
         return revised

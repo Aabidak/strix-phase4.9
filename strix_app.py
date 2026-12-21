@@ -465,6 +465,9 @@ def main(argv: list[str] | None = None) -> int:
     p_ctf.add_argument("--url", default="", help="Optional authorized isolated CTF lab URL")
     p_ctf.add_argument("--flag-prefix", default="")
     p_ctf.add_argument("--expected-sha256", default="")
+    p_ctf.add_argument("--learning-mode", choices=("guided", "practice", "analysis"), default="")
+    p_ctf.add_argument("--profile", choices=("quick", "standard", "deep"), default="")
+    p_ctf.add_argument("--difficulty", default="")
     p_ctf.add_argument("--json", action="store_true")
 
     p_st = sub.add_parser("status", help="Show unified STRIX system health, mode & resource snapshot")
@@ -481,6 +484,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_set = sub.add_parser("settings", help="Inspect or update persistent STRIX settings")
     p_set.add_argument("--mode", choices=("auto", "offline", "ai"), default="")
+    p_set.add_argument("--learning-mode", choices=("guided", "practice", "analysis"), default="")
+    p_set.add_argument("--profile", choices=("quick", "standard", "deep"), default="")
     p_set.add_argument("--flag-prefix", default=None)
 
     p_pr = sub.add_parser("practice", help="Run the 6-challenge offline training pack through CTF Workspaces")
@@ -514,6 +519,9 @@ def main(argv: list[str] | None = None) -> int:
             target_url=args.url,
             flag_prefix=args.flag_prefix,
             expected_flag_sha256=args.expected_sha256,
+            learning_mode=getattr(args, "learning_mode", ""),
+            investigation_profile=getattr(args, "profile", ""),
+            difficulty_hint=getattr(args, "difficulty", ""),
         )
         if args.json:
             print(json.dumps(ws, indent=2, default=str))
@@ -556,6 +564,10 @@ def main(argv: list[str] | None = None) -> int:
         updates: dict[str, Any] = {}
         if args.mode:
             updates["operating_profile"] = args.mode
+        if getattr(args, "learning_mode", ""):
+            updates["learning_mode"] = args.learning_mode
+        if getattr(args, "profile", ""):
+            updates["investigation_profile"] = args.profile
         if args.flag_prefix is not None:
             updates["default_flag_prefix"] = args.flag_prefix
         cfg = save_strix_settings(updates) if updates else load_strix_settings()

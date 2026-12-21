@@ -701,6 +701,11 @@ def _read_ctf_workspaces_ro(limit: int = 12) -> tuple[list[dict[str, Any]], dict
             ],
             "tool_inventory_used": list(raw_ws.get("tool_inventory_used") or []),
             "evidence_count": len(raw_ws.get("evidence_items") or []),
+            "learning_mode": str(raw_ws.get("learning_mode") or "guided"),
+            "investigation_profile": str(raw_ws.get("investigation_profile") or "standard"),
+            "estimated_difficulty": str(raw_ws.get("estimated_difficulty") or "Intermediate"),
+            "weakness_domains": list(raw_ws.get("weakness_domains") or []),
+            "multi_stage_trace": dict(raw_ws.get("multi_stage_trace") or {}),
             "confirmed_flags": masked_confirmed,
             "candidate_flags": masked_cands,
             "updated_at": str(raw_ws.get("updated_at") or ""),
@@ -1275,6 +1280,11 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
                 "category": ws_cat,
                 "status": ws_st,
                 "operating_mode": ws.get("operating_mode", "OFFLINE"),
+                "learning_mode": ws.get("learning_mode", "guided"),
+                "investigation_profile": ws.get("investigation_profile", "standard"),
+                "estimated_difficulty": ws.get("estimated_difficulty", "Intermediate"),
+                "weakness_domains": list(ws.get("weakness_domains") or []),
+                "multi_stage_trace": ws.get("multi_stage_trace") or {},
                 "progress": ws_prog,
                 "confirmed_flags_count": len(ws.get("confirmed_flags") or []),
                 "candidate_flags_count": len(ws.get("candidate_flags") or []),
@@ -1361,6 +1371,24 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
                     meta={"tool": tname, "source": "ctf_workspace"},
                 )
             add_edge(wsnid, tnid, "executes_tool", origin_source="ctf/workspace_engine.py", operational=True, modes=live_ctf)
+
+        # Unresolved objectives / missing evidence (real state only, zero fake nodes!)
+        mtrace = ws.get("multi_stage_trace") or {}
+        for u_idx, uq in enumerate((mtrace.get("unresolved_questions") or [])[:3], start=1):
+            unid = f"ctf_unres:{_slug(wid)}:{u_idx}"
+            add_node(
+                unid,
+                "hypothesis",
+                f"Unresolved: {str(uq)[:38]}",
+                full_name=f"Unresolved Objective ({wid}): {uq}",
+                arch_state="runtime_verified",
+                live_state="awaiting_verification",
+                knowledge_scope="unverified_hypothesis",
+                modes=live_ctf,
+                runtime_activity=1,
+                meta={"workspace_id": wid, "question": uq, "missing_evidence": mtrace.get("missing_evidence") or []},
+            )
+            add_edge(wsnid, unid, "relates_to", origin_source="ctf/node.py (unresolved_objective)", operational=True, modes=live_ctf)
 
     # 7. Isolated CTF Databases (`database` nodes)
     add_node(

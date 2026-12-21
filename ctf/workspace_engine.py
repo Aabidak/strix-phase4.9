@@ -115,6 +115,8 @@ def _settings_path() -> Path:
 DEFAULT_SETTINGS: dict[str, Any] = {
     "version": "4.9.2-ctf",
     "operating_profile": "auto",  # auto | offline | ai
+    "learning_mode": "guided",  # guided | practice | analysis
+    "investigation_profile": "standard",  # quick | standard | deep
     "preferred_model": "auto",
     "default_flag_prefix": "",
     "router_port": 9092,
@@ -451,7 +453,15 @@ def collect_resource_snapshot(settings: dict[str, Any] | None = None) -> dict[st
     }
 
 
+_KB_QUERY_CACHE: dict[tuple[str, tuple[str, ...], str, int], list[dict[str, Any]]] = {}
+
+
 def _query_unified_kb(category: str, indicators: list[str], description: str, limit: int = 5) -> list[dict[str, Any]]:
+    cache_key = (category, tuple(sorted(set(indicators))[:6]), description[:100], int(limit))
+    cached = _KB_QUERY_CACHE.get(cache_key)
+    if cached is not None:
+        return [dict(item) for item in cached]
+
     hits: list[dict[str, Any]] = []
     seen: set[str] = set()
     # 1. Dynamic query into the 9,425-doc strix_kb.db
@@ -493,10 +503,21 @@ def _query_unified_kb(category: str, indicators: list[str], description: str, li
                 })
     except Exception:
         pass
-    return hits[:limit + 3]
+    if len(_KB_QUERY_CACHE) > 256:
+        _KB_QUERY_CACHE.clear()
+    out = hits[:limit + 3]
+    _KB_QUERY_CACHE[cache_key] = [dict(item) for item in out]
+    return out
 
 
-def _progressive_guidance(category: str, status: str, valid_flags: list[dict[str, Any]], cand_flags: list[dict[str, Any]], indicators: list[str]) -> dict[str, Any]:
+def _progressive_guidance(
+    category: str,
+    status: str,
+    valid_flags: list[dict[str, Any]],
+    cand_flags: list[dict[str, Any]],
+    indicators: list[str],
+    learning_mode: str = "guided",
+) -> dict[str, Any]:
     alias = {
         "web_exploitation": "web",
         "cryptography": "crypto",
@@ -527,10 +548,11 @@ def _progressive_guidance(category: str, status: str, valid_flags: list[dict[str
         )
         summary = "Use the progressive hints, Knowledge Base references, and manual starter commands below to continue investigating."
     return {
+        "learning_mode": learning_mode,
         "summary": summary,
         "incomplete_reason": incomplete_reason,
-        "progressive_hints": hints,
-        "suggested_manual_commands": commands,
+        "progressive_hints": hints[:2] if learning_mode == "practice" else ([] if learning_mode == "analysis" else hints),
+        "suggested_manual_commands": commands[:2] if learning_mode == "practice" else commands,
         "observed_indicators": indicators[:12],
     }
 
@@ -580,12 +602,27 @@ class CTFWorkspaceEngine:
         expected_flag_sha256: str = "",
         validation_endpoint: str = "",
         session_cookie: str = "",
+        learning_mode: str = "",
+        investigation_profile: str = "",
+        difficulty_hint: str = "",
+        multi_stage_expected: bool = False,
         authorized: bool = True,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Execute the full 10-step integrated CTF Workspace investigation with live checkpoints."""
         t0 = time.monotonic()
         cfg = load_strix_settings()
+        eff_learning_mode = str(learning_mode or cfg.get("learning_mode") or "guided").lower()
+        if eff_learning_mode not in ("guided", "practice", "analysis"):
+            eff_learning_mode = "guided"
+        eff_profile = str(investigation_profile or cfg.get("investigation_profile") or "standard").lower()
+        if eff_profile not in ("quick", "standard", "deep"):
+            eff_profile = "standard"
+        prof_cfg = {
+            "quick": {"max_time_sec": 25.0, "max_tool_calls": 14, "max_http_requests": 12, "max_hypotheses": 6, "max_rounds": 2},
+            "standard": {"max_time_sec": 60.0, "max_tool_calls": 25, "max_http_requests": 24, "max_hypotheses": 12, "max_rounds": 4},
+            "deep": {"max_time_sec": 120.0, "max_tool_calls": 48, "max_http_requests": 40, "max_hypotheses": 20, "max_rounds": 6},
+        }[eff_profile]
         mode_info = detect_operating_mode(cfg)
         ws_id = f"CTF-WS-{uuid.uuid4().hex[:8].upper()}"
         wdir = self._ws_dir(ws_id)
@@ -607,13 +644,14 @@ class CTFWorkspaceEngine:
             pfx_esc = re.escape(eff_prefix.rstrip("{"))
             eff_formats.insert(0, rf"{pfx_esc}\{{[^}}\r\n]{{3,128}}\}}")
 
-        # Initial TODO skeleton (10-step investigation lifecycle with dependencies)
+        # Initial dynamic challenge-tailored TODO skeleton
+        art_names = ", ".join(Path(a).name for a in resolved_artifacts[:4]) or ("authorized URL target" if target_url else "inline challenge data")
         todos: list[dict[str, Any]] = [
             {
                 "task_id": "T01",
                 "step": 1,
-                "title": "Understand challenge objective & initialize workspace",
-                "description": f"Create isolated persistent workspace '{ws_id}' and lock authorization/scope policy.",
+                "title": f"Understand objective for '{title.strip()[:42] or ws_id}' ({eff_learning_mode} mode)",
+                "description": f"Initialize workspace '{ws_id}' (profile={eff_profile}) for {art_names} and enforce scope.",
                 "specialist_id": "CTF-00",
                 "state": "RUNNING",
                 "depends_on": [],
@@ -626,8 +664,8 @@ class CTFWorkspaceEngine:
             {
                 "task_id": "T02",
                 "step": 2,
-                "title": "Inspect & classify supplied challenge materials",
-                "description": "Identify file magic bytes, text/code/PCAP structure, indicators, and primary CTF category.",
+                "title": f"Inspect & classify materials ({art_names[:48]})",
+                "description": "Identify magic bytes, multi-file pairs, weakness domains, difficulty tier & stage dependencies.",
                 "specialist_id": "CTF-00",
                 "state": "PENDING",
                 "depends_on": ["T01"],
@@ -640,8 +678,8 @@ class CTFWorkspaceEngine:
             {
                 "task_id": "T03",
                 "step": 3,
-                "title": "Query Unified Knowledge Base & select educational capabilities",
-                "description": "Dynamically retrieve matching OWASP/MITRE/CTF guidance from strix_kb.db and shared lessons.",
+                "title": "Select Knowledge Base guidance, specialists & profile capabilities",
+                "description": f"Query cached 9,425-doc strix_kb.db & lessons under '{eff_profile}' profile.",
                 "specialist_id": "CTF-00",
                 "state": "PENDING",
                 "depends_on": ["T02"],
@@ -661,6 +699,12 @@ class CTFWorkspaceEngine:
             "category": category_hint or "pending_classification",
             "category_confidence": 0.0,
             "category_support_tier": "",
+            "estimated_difficulty": difficulty_hint or "Intermediate",
+            "weakness_domains": [],
+            "objective_summary": "",
+            "multi_stage_trace": {},
+            "learning_mode": eff_learning_mode,
+            "investigation_profile": eff_profile,
             "primary_specialist_id": "CTF-00",
             "assigned_specialists": ["CTF-00"],
             "operating_mode": mode_info["mode"],
@@ -737,6 +781,10 @@ class CTFWorkspaceEngine:
             flag_formats=eff_formats,
             category_hint=category_hint if category_hint in CTF_CATEGORIES else "",
             expected_flag_sha256=expected_flag_sha256.strip(),
+            learning_mode=eff_learning_mode,
+            investigation_profile=eff_profile,
+            difficulty_hint=difficulty_hint,
+            multi_stage_expected=bool(multi_stage_expected),
             scope=CTFScopePolicy(
                 authorized=True,
                 authorization_ref=f"STRIX-WS-{ws_id}",
@@ -748,10 +796,11 @@ class CTFWorkspaceEngine:
                 session_cookie=session_cookie.strip(),
             ),
             budget=CTFBudget(
-                max_time_sec=float(cfg.get("budget_max_time_sec", 60.0)),
-                max_tool_calls=int(cfg.get("budget_max_tool_calls", 20)),
-                max_http_requests=int(cfg.get("budget_max_http_requests", 20)),
-                max_rounds=int(cfg.get("budget_max_rounds", 3)),
+                max_time_sec=float(cfg.get("budget_max_time_sec", prof_cfg["max_time_sec"])),
+                max_tool_calls=int(cfg.get("budget_max_tool_calls", prof_cfg["max_tool_calls"])),
+                max_http_requests=int(cfg.get("budget_max_http_requests", prof_cfg["max_http_requests"])),
+                max_hypotheses=int(prof_cfg["max_hypotheses"]),
+                max_rounds=int(cfg.get("budget_max_rounds", prof_cfg["max_rounds"])),
             ),
         )
         ws["challenge_id"] = spec.challenge_id
@@ -768,6 +817,9 @@ class CTFWorkspaceEngine:
         ws["category"] = cat
         ws["category_confidence"] = float(classification.get("confidence") or 0.5)
         ws["category_support_tier"] = CTF_CATEGORY_SUPPORT_TIERS.get(cat, "supported_automated")
+        ws["estimated_difficulty"] = str(classification.get("estimated_difficulty") or difficulty_hint or "Intermediate")
+        ws["weakness_domains"] = list(classification.get("weakness_domains") or [])
+        ws["objective_summary"] = str(classification.get("objective_summary") or "")
         ws["primary_specialist_id"] = primary_spec
         ws["classification"] = classification
         if primary_spec not in ws["assigned_specialists"]:
@@ -921,6 +973,46 @@ class CTFWorkspaceEngine:
                 t["finished_at"] = _utc_now()
                 _emit(t)
 
+        # Append dynamically revised hypotheses (round 2/3 follow-ups) if executed by node
+        strat_to_tid = {
+            next(t["analysis_method"] for t in todos if t["task_id"] == tid): tid
+            for tid in strat_task_ids
+        }
+        ev_idx = next((i for i, t in enumerate(todos) if t["task_id"] == ev_tid), len(todos))
+        for dh in db_hyps:
+            d_strat = str(dh.get("strategy") or "")
+            if not d_strat or d_strat in strat_to_tid:
+                continue
+            d_sid = str(dh.get("specialist_id") or primary_spec)
+            if d_sid not in ws["assigned_specialists"]:
+                ws["assigned_specialists"].append(d_sid)
+            new_tid = f"T{len(todos) + 1:02d}"
+            hst = str(dh.get("status") or "").lower()
+            d_state = "COMPLETED" if hst in ("succeeded", "completed") else ("FAILED" if hst == "failed" else "BLOCKED")
+            obs = str(dh.get("result_summary") or dh.get("rationale") or f"Dynamic follow-up ({hst}).")
+            dyn_task = {
+                "task_id": new_tid,
+                "step": ev_idx + 1,
+                "title": str(dh.get("title") or d_strat),
+                "description": str(dh.get("rationale") or ""),
+                "specialist_id": d_sid,
+                "state": d_state,
+                "depends_on": list(strat_task_ids[-1:]) or ["T03"],
+                "analysis_method": d_strat,
+                "tool_explanation": _TOOL_EXPLANATIONS.get(d_strat, f"Dynamic strategy revision '{d_strat}'."),
+                "observations": [obs[:260]],
+                "started_at": _utc_now(),
+                "finished_at": _utc_now(),
+            }
+            todos.insert(ev_idx, dyn_task)
+            ev_idx += 1
+            strat_task_ids.append(new_tid)
+            for t_ev in todos:
+                if t_ev["task_id"] == ev_tid and new_tid not in t_ev["depends_on"]:
+                    t_ev["depends_on"].append(new_tid)
+        for s_num, t_obj in enumerate(todos, start=1):
+            t_obj["step"] = s_num
+
         # Update Evidence task
         ws["tool_inventory_used"] = sorted({
             str(e.get("tool_name") or "") for e in db_execs if e.get("tool_name")
@@ -977,16 +1069,26 @@ class CTFWorkspaceEngine:
                 t["finished_at"] = _utc_now()
                 _emit(t)
 
-        # Guidance & optional AI explanation
-        guidance = _progressive_guidance(cat, str(solve_result.get("status") or ""), confirmed, candidates, indicators)
+        # Guidance, multi-stage trace & optional AI explanation
+        guidance = _progressive_guidance(
+            cat,
+            str(solve_result.get("status") or ""),
+            confirmed,
+            candidates,
+            indicators,
+            learning_mode=eff_learning_mode,
+        )
         ws["guidance"] = guidance
+        ws["multi_stage_trace"] = dict(solve_result.get("multi_stage_trace") or {})
         if mode_info["mode"] == "AI-ASSISTED":
             ai_prompt = (
-                f"Challenge: {ws['title']}\nCategory: {cat}\nDescription: {ws['description']}\n"
-                f"Observed indicators: {indicators}\nConfirmed flags count: {len(confirmed)}\n"
-                f"Candidate flags count: {len(candidates)}\n"
-                "Explain concisely (4-6 bullets) what security concept this CTF tests, how the evidence connects, "
-                "and the defensive lesson for students."
+                f"Challenge: {ws['title']} (Difficulty: {ws['estimated_difficulty']})\n"
+                f"Category: {cat} | Domains: {ws['weakness_domains']}\n"
+                f"Objective: {ws['objective_summary']}\n"
+                f"Observed indicators: {indicators} | Stage trace: {ws['multi_stage_trace']}\n"
+                f"Confirmed flags count: {len(confirmed)} | Candidate flags count: {len(candidates)}\n"
+                "Explain concisely (4-6 bullets) what security weakness is tested, why selected methods matter, "
+                "what unresolved questions remain (if any), and the defensive remediation for students. Never fabricate flags."
             )
             ai_res = ask_ai_assistant(ai_prompt, settings=cfg)
             if ai_res.get("ok"):
