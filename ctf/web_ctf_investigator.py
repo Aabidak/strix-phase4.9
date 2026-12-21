@@ -30,6 +30,11 @@ from .models import CTFChallengeSpec
 
 _FORBIDDEN_SUBPATHS = ("/_instance/mode", "/_instance/reset", "/_instance/status", "/target-static/", "/static/portal")
 
+MAX_BLOB_CHARS = 16384
+MAX_BLOBS = 96
+MAX_OBSERVED_JSON = 32
+MAX_OBSERVED_TEXT_CHARS = 3000
+
 
 def _compute_origin_and_prefix(target_url: str) -> tuple[str, str]:
     p = urllib.parse.urlparse(target_url)
@@ -469,11 +474,25 @@ def investigate_web_ctf(
             if ("alice", hm2) not in discovered_hashes:
                 discovered_hashes.append(("alice", hm2))
 
+    def _append_bounded_blob(src: str, meth: str, txt: str) -> None:
+        clipped = txt[:MAX_BLOB_CHARS]
+        if len(blobs) >= MAX_BLOBS:
+            evict_idx = next(
+                (i for i, (_s, _m, b) in enumerate(blobs) if "{" not in b or "}" not in b),
+                0,
+            )
+            blobs.pop(evict_idx)
+        blobs.append((src, meth, clipped))
+
+    def _append_observed_text(txt: str) -> None:
+        if txt:
+            observed_texts.append(txt[:MAX_OBSERVED_TEXT_CHARS])
+
     def _check_early_win(src: str, meth: str, txt: str) -> None:
         nonlocal found_valid_flag
         if not txt or found_valid_flag:
             return
-        blobs.append((src, meth, txt))
+        _append_bounded_blob(src, meth, txt)
         _harvest_secrets_from_text(txt)
         if flag_validator is None:
             return
@@ -546,7 +565,7 @@ def investigate_web_ctf(
             observed_cookies.extend(resp_info["cookies"])
         body_txt = resp_info["body"]
         hdr_blob = "\n".join(f"{k}: {v}" for k, v in resp_info["headers"].items())
-        if body_txt.lstrip().startswith("{"):
+        if body_txt.lstrip().startswith("{") and len(observed_json) < MAX_OBSERVED_JSON:
             try:
                 jobj = json.loads(body_txt)
                 if isinstance(jobj, dict):
@@ -583,7 +602,7 @@ def investigate_web_ctf(
         return blobs, used_tools, ev_ids, f"Target unreachable or blocked ({root_resp.get('reason') or root_resp.get('error')})."
 
     root_body = root_resp["body"]
-    observed_texts.append(_strip_tags(root_body))
+    _append_observed_text(_strip_tags(root_body))
     ev0 = store.store_evidence(spec.challenge_id, "web_interactive_root", target_url, root_body[:3000])
     ev_ids.append(ev0["evidence_id"])
 
@@ -592,7 +611,7 @@ def investigate_web_ctf(
         brief_url = f"{origin}/labs/{lab_m.group(1).upper()}"
         br = _do_req("GET", brief_url, label="web_lab_briefing", check_stage2=False)
         if br.get("ok") and br.get("status") == 200:
-            observed_texts.append(_strip_tags(br["body"])[:4000])
+            _append_observed_text(_strip_tags(br["body"]))
 
     full_ctx = "\n".join(observed_texts)
     cwe_m = re.search(r"\b(CWE-\d{1,4})\b", full_ctx, re.I)
@@ -634,7 +653,7 @@ def investigate_web_ctf(
             gr = _do_req("GET", ep_url, label="web_declared_get")
             visited_gets[ep_url] = gr
             if gr.get("ok") and gr.get("body"):
-                observed_texts.append(_strip_tags(gr["body"])[:2000])
+                _append_observed_text(_strip_tags(gr["body"]))
                 for fm in _parse_html_forms(gr["body"], ep_url, origin, base_prefix):
                     if not any(f["action"] == fm["action"] and f["method"] == fm["method"] for f in forms_found):
                         forms_found.append(fm)

@@ -216,8 +216,8 @@ class CTFChallengeAnalyzer:
                 "is_corrupt_header": is_corrupt_header,
                 "text_preview": sample_text[:1200] if is_text else "",
             }
-            if len(self._INSPECTION_CACHE) > 256:
-                self._INSPECTION_CACHE.clear()
+            while len(self._INSPECTION_CACHE) >= 128:
+                self._INSPECTION_CACHE.pop(next(iter(self._INSPECTION_CACHE)))
             self._INSPECTION_CACHE[cache_key] = {"info": dict(info), "local_indicators": list(local_inds)}
             indicators.extend(local_inds)
             artifacts_info.append(info)
