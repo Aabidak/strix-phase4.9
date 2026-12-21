@@ -325,13 +325,17 @@ def test_playbook_and_router_placeholder_safety(monkeypatch):
 def test_portability_no_hardcoded_host_paths():
     bad = []
     needle = "/home/" + "kali"
+    runtime_generated = {"config/mcp-config.json", "config/api_keys.env", "config/cli-config.json", "config/settings.json"}
     for dp, _, fns in os.walk(ROOT):
-        if any(part in dp for part in (".venv", ".git", "__pycache__", "ctf_projects")):
+        if any(part in dp for part in (".venv", ".git", "__pycache__", "ctf_projects", "logs")):
             continue
         for fn in fns:
             if fn.endswith((".db", ".pyc", ".png", ".jpg")):
                 continue
             p = Path(dp) / fn
+            rel = str(p.relative_to(ROOT))
+            if rel in runtime_generated:
+                continue
             if needle in p.read_text(encoding="utf-8", errors="ignore"):
-                bad.append(str(p.relative_to(ROOT)))
+                bad.append(rel)
     assert bad == [], f"Found hardcoded host path in: {bad}"
