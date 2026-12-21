@@ -223,9 +223,25 @@ class CTFResultValidator:
             except urllib.error.HTTPError as exc:
                 err_txt = ""
                 try:
-                    err_txt = exc.read(2048).decode("utf-8", errors="ignore")
+                    err_txt = exc.read(8192).decode("utf-8", errors="ignore")
                 except Exception:
                     pass
+                # FastAPI/validator endpoints (e.g. Render /api/student/flags/validate) may return HTTP 400/422 with JSON {"valid": false, "detail": "..."}
+                try:
+                    err_json = json.loads(err_txt) if err_txt.strip().startswith("{") else None
+                except Exception:
+                    err_json = None
+                if isinstance(err_json, dict) and ("valid" in err_json or "verdict" in err_json or "accepted" in err_json):
+                    is_ok = bool(err_json.get("valid") or err_json.get("correct") or err_json.get("ok"))
+                    detail = str(err_json.get("detail") or err_json.get("verdict") or err_json.get("reason") or "").strip()
+                    out["validation_status"] = "VALID" if is_ok else "INVALID"
+                    out["validation_reason"] = (
+                        f"Confirmed VALID by authorized endpoint {val_url}: {detail}" if is_ok
+                        else (f"Rejected INVALID by authorized endpoint {val_url}: {detail}" if detail else f"Rejected INVALID by authorized endpoint {val_url}.")
+                    )
+                    out["confidence"] = 0.99 if is_ok else 0.05
+                    out["evidence_supported_only"] = False
+                    return out
                 out["validation_status"] = "INCONCLUSIVE"
                 out["validation_reason"] = f"Authorized validation endpoint HTTP {exc.code} ({err_txt[:140] or exc.reason}); preserved as INCONCLUSIVE."
                 out["confidence"] = 0.45

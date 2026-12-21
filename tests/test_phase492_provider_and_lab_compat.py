@@ -244,12 +244,15 @@ def test_anonymous_workspace_cookies_and_flag_validator_boundaries(tmp_path: Pat
                 ck = self.headers.get("Cookie", "")
                 flag = body.get("flag", "")
                 if "gst_session_A" in ck and flag == valid_flag_a:
+                    code = 200
                     resp = {"valid": True, "verdict": "VALID FLAG — Original", "exercise_id": "LAB-001"}
                 elif "gst_session_B" in ck and flag == valid_flag_a:
+                    code = 400
                     resp = {"valid": False, "verdict": "INVALID FLAG", "detail": "Flag belongs to a different or reset anonymous browser workspace."}
                 else:
+                    code = 400
                     resp = {"valid": False, "verdict": "INVALID FLAG", "detail": "Flag is not valid for this anonymous workspace."}
-                self.send_response(200)
+                self.send_response(code)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps(resp).encode("utf-8"))
