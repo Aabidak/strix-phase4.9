@@ -45,6 +45,17 @@ from .models import (
 )
 from .node import CTFIntelligenceNode, get_ctf_dashboard_snapshot
 from .tool_selector import CTFToolSelector
+from .workspace_engine import (
+    DEFAULT_SETTINGS,
+    TODO_STATES,
+    CTFWorkspaceEngine,
+    ask_ai_assistant,
+    collect_resource_snapshot,
+    detect_operating_mode,
+    load_strix_settings,
+    query_router_status,
+    save_strix_settings,
+)
 
 __all__ = [
     "CTF_CATEGORIES",
@@ -55,7 +66,9 @@ __all__ = [
     "CTF_STAGES",
     "CATEGORY_TO_SPECIALIST",
     "DEFAULT_CTF_FLAG_FORMATS",
+    "DEFAULT_SETTINGS",
     "FLAG_STATES",
+    "TODO_STATES",
     "CTFBudget",
     "CTFChallengeAnalyzer",
     "CTFChallengeSpec",
@@ -67,6 +80,13 @@ __all__ = [
     "CTFScopePolicy",
     "CTFStrategyPlanner",
     "CTFToolSelector",
+    "CTFWorkspaceEngine",
+    "ask_ai_assistant",
+    "collect_resource_snapshot",
+    "detect_operating_mode",
+    "load_strix_settings",
+    "query_router_status",
+    "save_strix_settings",
     "analyze_elf_security",
     "cyclic_create",
     "cyclic_find",

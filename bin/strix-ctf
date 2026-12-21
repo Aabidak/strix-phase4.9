@@ -95,7 +95,8 @@ def cmd_mode(args: argparse.Namespace) -> int:
 
 def cmd_tools(args: argparse.Namespace) -> int:
     sel = CTFToolSelector()
-    inv = sel.verify_installed_tools()
+    inv_full = sel.discover_tools()
+    inv = inv_full.get("summary") or inv_full
     if args.json:
         print(json.dumps(inv, indent=2))
         return 0

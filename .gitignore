@@ -10,6 +10,7 @@ __pycache__/
 config/api_keys.env
 config/cli-config.json
 config/mcp-config.json
+config/settings.json
 router_keys.env
 cli-config.json
 mcp-config.json

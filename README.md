@@ -1,8 +1,15 @@
-# STRIX Phase 4.9 — Portable CTF Student Edition
+# STRIX Phase 4.9.2 — Complete Portable CTF Edition
 
-**STRIX Phase 4.9 (CTF Student Edition)** is a portable, lightweight, educational Capture-The-Flag (CTF) workstation built from the **STRIX Phase 4.9.1** architecture (`12` dedicated CTF specialists `CTF-00`–`CTF-11`, `20` automated CTF solving strategies, `9,425`-document offline Security Knowledge Base, Skill/CTF Dashboard, Visual Brain, and Multi-Provider AI Router).
+**STRIX Phase 4.9.2** is a complete, portable, unified **STRIX** application built on the **Phase 4.9 architecture** and tailored for authorized Capture-The-Flag (CTF) competitions and cybersecurity education.
 
-> **Works 100% offline with ZERO API keys required** for every built-in CTF solver, decoder, artifact inspector, RSA solver, cyclic pattern tool, offline 6-challenge Practice Pack, and writeup generator. Adding a free-tier LLM API key (Groq / Gemini / OpenRouter / NVIDIA) is completely optional.
+Instead of disconnected scripts, it delivers one cohesive STRIX workflow combining:
+- **Interactive STRIX Terminal (`strix`)** with natural `"Start CTF challenge"` workspace entry
+- **10-Step Guided CTF Workspace & 6-State TODO Plan** (`PENDING` · `RUNNING` · `COMPLETED` · `BLOCKED` · `FAILED` · `VERIFIED`)
+- **12 Dedicated CTF Specialists** (`CTF-00` Coordinator through `CTF-11` Flag Verifier)
+- **Web Dashboard (`:9095`)** with integrated CTF Workspace launcher, KB search, Tool Intelligence, and Settings
+- **Functional Visual Brain (`:9096/brain`)** rendering real live workspace, category, specialist, TODO DAG + dependency, method, tool, KB, evidence, and flag-verification state (zero decorative fake nodes)
+- **Dual Operating Profiles:** **OFFLINE MODE** (100% deterministic local CTF analysis, zero API keys required) and **AI-ASSISTED MODE** (optional local AI Router `:9092` with model selection & graceful error recovery)
+- **9,425-Document Offline Security Knowledge Base** (`knowledge-base/strix_kb.db`), Tool Registry, 4 Phase 4.9 MCP Servers, and Reproducible Aligned Writeups (`.md` / `.html` / `.json`)
 
 ---
 
@@ -14,112 +21,59 @@ cd strix-phase4.9
 ./install.sh
 ```
 
-Verify your installation & solve the built-in 6-challenge offline Practice Pack:
+Launch STRIX and start your first CTF workspace:
 
 ```bash
-./verify_install.sh
-strix-ctf practice --verify --report ./my_writeups
+strix
+# Inside STRIX, type:
+#   Start CTF challenge
 ```
 
-Optional: Launch the local Web Dashboard (`:9095`), Visual Brain (`:9096/brain`), and AI Router (`:9092`):
+Start the local Web Dashboard (`:9095`), Visual Brain (`:9096/brain`), and AI Router (`:9092`):
 
 ```bash
 ./start_strix.sh
-# Stop anytime with:
+./verify_install.sh
+# Stop cleanly anytime:
 ./stop_strix.sh
 ```
 
 ---
 
-## CTF Capabilities Matrix (All 11 Categories)
+## Operating Profiles: OFFLINE MODE vs. AI-ASSISTED MODE
 
-| Category | Specialist | Built-In Automated Capabilities |
+Both profiles use the **exact same STRIX terminal, CTF workspace, Dashboard, and Visual Brain**:
+
+| Capability | OFFLINE MODE *(Default — Zero API Keys)* | AI-ASSISTED MODE *(Optional API Key in `config/api_keys.env`)* |
 |---|---|---|
-| **Web Exploitation** | `CTF-01` | Authorized HTTP headers/cookies/HTML comments/JS endpoint audit, `/robots.txt`, `/sitemap.xml`, `/.well-known/security.txt`, automatic JWT decoding & claim audit |
-| **Cryptography** | `CTF-02` | Recursive 6-layer auto-decoder (Base64/64URL/32/16/85, Hex, URL, HTML, Binary, Octal, Decimal, Morse, Reverse, Atbash, ROT13/47, Caesar 1–25, Rail-Fence), single-byte & repeating-key XOR crib-drag, Vigenère crib breaker, Weak RSA suite (small-`e` root, Fermat, Wiener, Pollard rho, common modulus) |
-| **Digital Forensics** | `CTF-03` | Magic-byte & disguised-extension detection, strings, EXIF, PNG/JPEG EOF trailer carving, ZIP/GZIP/TAR/DOCX/PDF `FlateDecode` stream extraction, SQLite DB dumps, `.git` history forensics |
-| **Reverse Engineering** | `CTF-04` | Safe static ELF/PE inspection (`file`, `readelf`, `nm`, `strings`, `objdump` — zero host execution), Python `.pyc` bytecode disassembly, JS `String.fromCharCode` / `atob` / `\xNN` & C/Python byte-array XOR/shift deobfuscation |
-| **Binary Exploitation (Pwn)** | `CTF-05` | Static ELF mitigation profiler (NX, PIE, Stack Canary, RELRO), unsafe libc import detection, `win`/`flag` symbol discovery, De Bruijn `cyclic create` & `cyclic find` (ASCII & hex LE/BE) |
-| **Linux System** | `CTF-06` | Static inspection of Linux scripts, logs, configs, and permissions |
-| **Network Analysis** | `CTF-07` | Pure-Python PCAP / PCAPNG packet & HTTP/DNS payload extractor (works even without `tshark`!) + `tshark` integration when installed |
-| **Steganography** | `CTF-08` | Zero-Width Unicode (`U+200B`/`200C`/`200D`), trailing whitespace stego, PNG `tEXt`/`zTXt` (zlib)/`iTXt`/EOF chunks, multi-channel image LSB (`RGB`, `R`, `G`, `B`, `BGR`), and WAV audio PCM LSB |
-| **OSINT & Metadata** | `CTF-09` | EXIF/GPS metadata, PDF author/creator/keywords, embedded emails, URLs, MD5 & SHA-256 indicator harvesting |
-| **Programming / Misc** | `CTF-10` | Multi-layer decoding, artifact classification, and built-in offline CTF Playbook |
-| **Flag Verification** | `CTF-11` | Multi-format flag extraction (`CTF{}`, `flag{}`, `picoCTF{}`, `HTB{}`, `THM{}`, custom `--flag-prefix`), blind SHA-256 verification oracle, decoy rejection, and aligned `.md`/`.html`/`.json` writeup export |
+| Interactive `strix` terminal & `"Start CTF challenge"` workspace | ✅ Full | ✅ Full |
+| Offline challenges without a target URL (files, pasted data, source, PCAP) | ✅ Full | ✅ Full |
+| 10-step investigation, 6-state TODO DAG & persistent sessions (`sessions` / `resume`) | ✅ Full | ✅ Full |
+| 20 integrated deterministic CTF strategies (Crypto/RSA/XOR, Stego, Forensics, PCAP, Static RE, ELF Triage, Authorized Local Web Lab) | ✅ Full | ✅ Full |
+| Dynamic 9,425-doc Knowledge Base (`strix_kb.db`) + Tool Registry + 4 MCP interfaces | ✅ Full | ✅ Full |
+| Flag Intelligence (confirmed vs unverified candidate distinction, blind SHA-256 verification) | ✅ Full | ✅ Full |
+| Live Dashboard (`:9095`), Functional Visual Brain (`:9096/brain`) & aligned `.md`/`.html`/`.json` writeups | ✅ Full | ✅ Full |
+| Natural-language LLM challenge explanation, planning guidance & custom `ask` Q&A via Router (`:9092`) | ❌ Requires API key *(falls back gracefully to structured playbook + KB hints)* | ✅ Full *(with model selection & automatic Offline recovery on error)* |
 
 ---
 
-## Everyday Student Examples
+## Available vs. Unavailable Capabilities (Honest Phase 4.9.2 Scope)
 
-```bash
-# 1. Instant multi-layer decoder (Base64/Hex/ROT/XOR/JWT/Zero-Width/RSA)
-strix-ctf decode "U1RSSVggUGhhc2UgNC45"
-strix-ctf decode mystery_cipher.txt
-
-# 2. Deep static artifact inspection (magic bytes, ELF checksec, PNG chunks, PCAP, EXIF)
-strix-ctf inspect suspicious_file.bin
-
-# 3. Autonomous CTF solver + aligned Markdown/HTML/JSON writeup export
-strix-ctf solve --title "Crypto Challenge" --artifact cipher.txt --report ./writeups
-
-# 4. Authorized local Web CTF challenge (e.g., localhost lab)
-strix-ctf solve --title "Web Lab 1" --url http://127.0.0.1:8080/ --flag-prefix CTF --report ./writeups
-
-# 5. Educational Weak-RSA solver
-strix-ctf rsa --file rsa_params.txt
-
-# 6. Pwn De Bruijn cyclic pattern & offset calculator
-strix-ctf cyclic create 200
-strix-ctf cyclic find 0x6161616b
-
-# 7. Built-in offline CTF Playbook & Kali command cheat sheets
-strix-ctf playbook crypto
-strix-ctf playbook forensics
-
-# 8. Generate & auto-verify the 6-challenge offline CTF Practice Pack
-strix-ctf practice --dir ./ctf_practice --verify --report ./ctf_practice/writeups
-```
+| Domain | ✅ Available in Phase 4.9.2 | ❌ Not Included (Intentionally Excluded or Requires Manual Analysis) |
+|---|---|---|
+| **Cryptography** | Recursive 6-layer decoding (Base64/64URL/32/16/85, Hex, URL, HTML, Binary, Octal, Decimal, Morse, Reverse), ROT13/47, Caesar, Atbash, Rail-Fence, single-byte & repeating-key XOR crib-drag, Vigenère cribs, Weak RSA (small-`e` root, Fermat, Wiener, Pollard rho, common modulus) | Lattice/Coppersmith, AES padding-oracle automation, Elliptic Curve (ECC), custom PRNG attacks |
+| **Steganography** | Zero-Width Unicode (`U+200B/200C/200D`), trailing whitespace, PNG chunks (`tEXt`, zlib `zTXt`, `iTXt`, EOF), multi-channel PNG/BMP LSB (`RGB`/`R`/`G`/`B`/`BGR`), WAV audio LSB, EXIF metadata | Password-cracking `steghide`, visual audio spectrograms, custom JPEG DCT stego |
+| **Forensics & Network** | Magic-byte mismatch detection, EOF carving, ZIP/GZIP/TAR/DOCX/PDF `FlateDecode` streams, SQLite dumps, `.git` commit history, pure-Python PCAP/PCAPNG parser + optional `tshark` | Full Volatility RAM forensics, brute-forcing encrypted archives |
+| **Reverse Engineering & Pwn** | Static `.pyc` bytecode disassembly, JS `String.fromCharCode`/`atob`/byte-array deobfuscation, safe static ELF inspection (`NX`/`PIE`/`Canary`/`RELRO`, unsafe imports, `win`/`flag` symbols), De Bruijn `cyclic` offsets | Arbitrary host binary execution, live GDB exploitation, automated ROP/heap exploit synthesis, symbolic execution (`angr`/`z3`) |
+| **Web CTF (Authorized Local Labs)** | Bounded HTTP header/cookie/HTML/JS/endpoint audit (`/robots.txt`, `/sitemap.xml`, `/.well-known/security.txt`, etc.) + JWT decoding & claim warnings strictly within explicit `allowed_origins` | Autonomous offensive attacks against external systems; multi-step active exploit chaining |
+| **Architecture Scope** | Complete Phase 4.9.2 portable CTF edition (Terminal, Router, Dashboard, Visual Brain, 4 MCP servers, 9,425-doc KB) | Proprietary post-Phase-4.9 enterprise engines (e.g., Phase 8.x multi-agent AG-12 verifier, Mobile-300 iOS/Android, 20-MCP enterprise ecosystem, Enterprise Report Designer) |
 
 ---
 
-## Documentation Guides
+## Documentation
 
-| Guide | What You Will Learn |
+| Guide | Contents |
 |---|---|
-| [BEGINNER_SETUP_GUIDE.md](./BEGINNER_SETUP_GUIDE.md) | Step-by-step installation for Kali, Ubuntu, Debian & WSL2 + optional free API key setup + troubleshooting |
-| [CTF_COMMANDS_A_TO_Z.md](./CTF_COMMANDS_A_TO_Z.md) | Complete A-to-Z reference of every `strix-ctf` command, flag, service script, and real CTF examples |
-| [AUTHORIZED_USE.md](./AUTHORIZED_USE.md) | Ethical rules, authorized lab boundaries, and educational policy |
-
----
-
-## Repository Structure
-
-```text
-strix-phase4.9/
-├── bin/strix-ctf                 # Main Student CTF Workstation CLI
-├── ctf/                          # Phase 4.9 CTF Intelligence Node (20 strategies)
-│   ├── node.py                   # Autonomous 12-stage CTF solver orchestrator
-│   ├── analyzer.py               # Artifact classification & strategy planner
-│   ├── ctf_solvers_pro.py        # Pure-Python Crypto/RSA/Stego/Forensics/PCAP/Pwn/RE/Web/OSINT suite
-│   ├── ctf_writeup_reporter.py   # Aligned Markdown, HTML & JSON CTF writeup exporter
-│   ├── ctf_practice_pack.py      # Built-in 6-challenge offline Practice Pack generator
-│   ├── ctf_playbook.py           # Offline CTF methodology & Kali command cheat sheets
-│   ├── flag_engine.py            # Flag detector & blind SHA-256 validator
-│   └── memory_store.py           # Isolated SQLite CTF memory & knowledge graph
-├── knowledge-base/strix_kb.db    # Offline 9,425-document Security KB (OWASP, MITRE, CWE, Semgrep, Nuclei)
-├── nexus/                        # Phase 4.9 Unified Brain, Dual KB & Visual Brain telemetry
-├── visual_brain/                 # Interactive Visual Brain web UI (:9096/brain)
-├── skill_dashboard.py            # Local Skill, CTF & KB Dashboard (:9095)
-├── strix_router.py               # Optional Multi-Provider Free-Tier AI Router (:9092)
-├── config/                       # Placeholder-only API & MCP configuration templates (zero secrets)
-├── tests/                        # Automated 14-test CTF verification suite (pytest)
-├── install.sh                    # One-command portable installer
-├── start_strix.sh / stop_strix.sh# Localhost service launcher & stopper
-└── verify_install.sh             # Automated installation & CTF health doctor
-```
-
----
-
-## License & Authorized Use
-
-This repository is intended **strictly for authorized educational labs, college cybersecurity courses, and sanctioned Capture-The-Flag competitions**. See [AUTHORIZED_USE.md](./AUTHORIZED_USE.md).
+| [BEGINNER_SETUP_GUIDE.md](./BEGINNER_SETUP_GUIDE.md) | Step-by-step installation, first `"Start CTF challenge"` walkthrough, optional free API keys & troubleshooting |
+| [CTF_COMMANDS_A_TO_Z.md](./CTF_COMMANDS_A_TO_Z.md) | Complete reference for `strix` interactive & CLI commands, Dashboard APIs, Visual Brain, and `strix-ctf` helpers |
+| [AUTHORIZED_USE.md](./AUTHORIZED_USE.md) | Authorized educational labs & ethical CTF competition policy |

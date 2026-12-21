@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -630,6 +631,91 @@ def _collect_all_ctf_bundles_ro(selected_project_id: str = "") -> tuple[list[dic
     return bundles, hybrid_ctx
 
 
+def _read_ctf_workspaces_ro(limit: int = 12) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Read-only loader of persisted Phase 4.9.2 CTF workspaces (`workspace.json`) with flag masking."""
+    root = Path(os.environ.get("STRIX_HOME") or STRIX_HOME) / "ctf_projects"
+    if not root.is_dir():
+        return [], None
+    active_id = ""
+    ap = root / "active_workspace.json"
+    if ap.is_file():
+        try:
+            active_id = str((json.loads(ap.read_text(encoding="utf-8")) or {}).get("active_workspace_id") or "")
+        except Exception:
+            active_id = ""
+    workspaces: list[dict[str, Any]] = []
+    active_ws: dict[str, Any] | None = None
+    for d in sorted(root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        wf = d / "workspace.json"
+        if not (d.is_dir() and wf.is_file()):
+            continue
+        try:
+            raw_ws = json.loads(wf.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        wid = str(raw_ws.get("workspace_id") or d.name)
+        masked_confirmed = [
+            {
+                "masked_flag": mask_flag_value(str(f.get("value") or "")),
+                "state": "VERIFIED",
+                "method": str(f.get("method") or f.get("source") or ""),
+            }
+            for f in (raw_ws.get("confirmed_flags") or [])
+        ]
+        masked_cands = [
+            {
+                "masked_flag": mask_flag_value(str(f.get("value") or "")),
+                "state": "CANDIDATE",
+                "method": str(f.get("method") or f.get("source") or ""),
+            }
+            for f in (raw_ws.get("candidate_flags") or [])
+        ]
+        ws_clean = {
+            "workspace_id": wid,
+            "challenge_id": str(raw_ws.get("challenge_id") or ""),
+            "title": mask_text_flags(str(raw_ws.get("title") or wid)),
+            "category": str(raw_ws.get("category") or "miscellaneous"),
+            "category_confidence": float(raw_ws.get("category_confidence") or 0.0),
+            "category_support_tier": str(raw_ws.get("category_support_tier") or ""),
+            "primary_specialist_id": str(raw_ws.get("primary_specialist_id") or "CTF-00"),
+            "assigned_specialists": list(raw_ws.get("assigned_specialists") or ["CTF-00"]),
+            "operating_mode": str(raw_ws.get("operating_mode") or "OFFLINE"),
+            "offline_challenge": bool(raw_ws.get("offline_challenge", True)),
+            "status": str(raw_ws.get("status") or "UNKNOWN"),
+            "progress": dict(raw_ws.get("progress") or {}),
+            "todo_list": [
+                {
+                    "task_id": str(t.get("task_id") or ""),
+                    "title": mask_text_flags(str(t.get("title") or "")),
+                    "specialist_id": str(t.get("specialist_id") or "CTF-00"),
+                    "state": str(t.get("state") or "PENDING"),
+                    "depends_on": list(t.get("depends_on") or []),
+                    "analysis_method": str(t.get("analysis_method") or ""),
+                    "observations": [mask_text_flags(str(o))[:180] for o in (t.get("observations") or [])[:3]],
+                }
+                for t in (raw_ws.get("todo_list") or [])
+            ],
+            "knowledge_matches": [
+                {"title": str(k.get("title") or "")[:100], "repo": str(k.get("repo") or ""), "domain": str(k.get("domain") or "")}
+                for k in (raw_ws.get("knowledge_matches") or [])[:8]
+            ],
+            "tool_inventory_used": list(raw_ws.get("tool_inventory_used") or []),
+            "evidence_count": len(raw_ws.get("evidence_items") or []),
+            "confirmed_flags": masked_confirmed,
+            "candidate_flags": masked_cands,
+            "updated_at": str(raw_ws.get("updated_at") or ""),
+            "elapsed_sec": float(raw_ws.get("elapsed_sec") or 0.0),
+        }
+        workspaces.append(ws_clean)
+        if wid == active_id:
+            active_ws = ws_clean
+        if len(workspaces) >= limit:
+            break
+    if active_ws is None and workspaces:
+        active_ws = workspaces[0]
+    return workspaces, active_ws
+
+
 def build_ctf_brain_view(project_id: str = "") -> dict[str, Any]:
     """Read-only `/api/brain/ctf` endpoint payload covering CTF Specialists, Categories, Challenges, Flags & Playbooks."""
     tools_info = _discover_ctf_tools_ro()
@@ -742,10 +828,11 @@ def build_ctf_brain_view(project_id: str = "") -> dict[str, Any]:
 
     valid_flags = [f for f in flag_candidates if str(f.get("validation_status") or "").upper() == "VALID"]
     cand_flags = [f for f in flag_candidates if str(f.get("validation_status") or "").upper() != "VALID"]
+    workspaces_list, active_ws = _read_ctf_workspaces_ro(limit=12)
 
     return redact_deep({
         "generated_at": _utc_now(),
-        "selected_project_id": project_id or (hybrid_summary["project_id"] if hybrid_summary else "CTF-GLOBAL"),
+        "selected_project_id": project_id or (active_ws["workspace_id"] if active_ws else (hybrid_summary["project_id"] if hybrid_summary else "CTF-GLOBAL")),
         "ctf_mode_enabled": is_ctf_mode_enabled(),
         "isolation_guarantee": "READ_ONLY_SEPARATE_CTF_STORE (Zero writes to enterprise_projects/ or ctf_projects/)",
         "summary": {
@@ -756,6 +843,7 @@ def build_ctf_brain_view(project_id: str = "") -> dict[str, Any]:
             "static_triage_categories": sum(1 for c in categories_out if c["support_tier"] == "static_triage_only"),
             "deferred_categories": sum(1 for c in categories_out if c["support_tier"] == "unsupported_deferred"),
             "ctf_projects_count": len(ctf_projects),
+            "workspaces_count": len(workspaces_list),
             "challenges_count": len(challenges),
             "valid_flags_count": len(valid_flags),
             "candidate_flags_count": len(cand_flags),
@@ -764,6 +852,8 @@ def build_ctf_brain_view(project_id: str = "") -> dict[str, Any]:
             "shared_lessons_count": len(lessons),
             "mcp_calls_count": mcp_info["total_calls"],
         },
+        "active_workspace": active_ws,
+        "workspaces": workspaces_list,
         "hybrid_active_run": hybrid_summary,
         "mcp_server": mcp_info,
         "tools": tools_info,
@@ -1149,6 +1239,128 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             )
             add_edge(fnid, vnid, "verified_by", origin_source="ctf/flag_engine.py", operational=True, modes=know_ctf + ["live"])
             add_edge("ctf_agent:CTF-11", vnid, "orchestrates", origin_source="ctf/flag_engine.py", operational=True, modes=live_ctf)
+
+    # 6b. Phase 4.9.2 Live CTF Workspaces, TODO DAG Tasks (6 states + dependencies), Consulted KB & Executed Tools
+    _state_to_live = {
+        "PENDING": "idle",
+        "RUNNING": "executing",
+        "COMPLETED": "completed",
+        "BLOCKED": "failed",
+        "FAILED": "failed",
+        "VERIFIED": "independently_verified",
+    }
+    for ws in (view.get("workspaces") or [])[:6]:
+        wid = str(ws.get("workspace_id") or "")
+        if not wid:
+            continue
+        wsnid = f"ctf_ws:{_slug(wid)}"
+        ws_cat = str(ws.get("category") or "miscellaneous")
+        ws_st = str(ws.get("status") or "UNKNOWN").upper()
+        ws_prog = ws.get("progress") or {}
+        add_node(
+            wsnid,
+            "assessment",
+            f"WS {wid}: {str(ws.get('title') or '')[:32]}",
+            full_name=(
+                f"CTF Workspace {wid}: {ws.get('title', '')} | cat={ws_cat} | "
+                f"mode={ws.get('operating_mode', 'OFFLINE')} | status={ws_st} ({ws_prog.get('percent', 0)}%)"
+            ),
+            arch_state="runtime_verified",
+            live_state=_state_to_live.get(ws_st, "completed"),
+            knowledge_scope="engagement_specific_evidence",
+            modes=all_modes,
+            runtime_activity=max(1, len(ws.get("todo_list") or [])),
+            meta={
+                "workspace_id": wid,
+                "category": ws_cat,
+                "status": ws_st,
+                "operating_mode": ws.get("operating_mode", "OFFLINE"),
+                "progress": ws_prog,
+                "confirmed_flags_count": len(ws.get("confirmed_flags") or []),
+                "candidate_flags_count": len(ws.get("candidate_flags") or []),
+                "evidence_count": int(ws.get("evidence_count") or 0),
+            },
+        )
+        add_edge("ctf_core:node", wsnid, "orchestrates", origin_source="ctf/workspace_engine.py", operational=True, modes=live_ctf)
+        if f"ctf_cat:{ws_cat}" in nodes_map:
+            add_edge(wsnid, f"ctf_cat:{ws_cat}", "applies_methodology", origin_source="ctf/workspace_engine.py", operational=True, modes=all_modes)
+
+        # Link assigned specialists strictly from actual workspace state
+        for sp_id in ws.get("assigned_specialists") or []:
+            if f"ctf_agent:{sp_id}" in nodes_map:
+                add_edge(wsnid, f"ctf_agent:{sp_id}", "delegates_to", origin_source="ctf/workspace_engine.py", operational=True, modes=live_ctf)
+
+        # Real TODO tasks & dependency DAG
+        task_nid_map: dict[str, str] = {}
+        for td in (ws.get("todo_list") or [])[:25]:
+            tid = str(td.get("task_id") or "")
+            if not tid:
+                continue
+            tnid = f"ctf_todo:{_slug(wid)}:{_slug(tid)}"
+            task_nid_map[tid] = tnid
+            tstate = str(td.get("state") or "PENDING").upper()
+            sp_id = str(td.get("specialist_id") or "CTF-00")
+            add_node(
+                tnid,
+                "hypothesis",
+                f"{tid} [{tstate}] {str(td.get('title') or '')[:34]}",
+                full_name=f"Task {tid} ({tstate}) [{sp_id}]: {td.get('title', '')} — method={td.get('analysis_method', '')}",
+                arch_state="runtime_verified",
+                live_state=_state_to_live.get(tstate, "completed"),
+                knowledge_scope="independently_verified_finding" if tstate == "VERIFIED" else "engagement_specific_evidence",
+                modes=live_ctf + ["knowledge"],
+                runtime_activity=2 if tstate in ("COMPLETED", "VERIFIED", "RUNNING") else 1,
+                meta=td,
+            )
+            add_edge(wsnid, tnid, "orchestrates", origin_source="ctf/workspace_engine.py", operational=True, modes=live_ctf)
+            if f"ctf_agent:{sp_id}" in nodes_map:
+                add_edge(f"ctf_agent:{sp_id}", tnid, "executes_tool", origin_source="ctf/workspace_engine.py", operational=tstate in ("RUNNING", "COMPLETED", "VERIFIED"), modes=live_ctf)
+        for td in (ws.get("todo_list") or [])[:25]:
+            tid = str(td.get("task_id") or "")
+            dst_n = task_nid_map.get(tid)
+            if not dst_n:
+                continue
+            for dep in td.get("depends_on") or []:
+                src_n = task_nid_map.get(str(dep))
+                if src_n:
+                    add_edge(src_n, dst_n, "relates_to", origin_source="ctf/workspace_engine.py (depends_on)", operational=True, modes=live_ctf)
+
+        # Dynamically consulted KB docs (only real matches!)
+        for km in (ws.get("knowledge_matches") or [])[:6]:
+            ktitle = str(km.get("title") or "")
+            if not ktitle:
+                continue
+            kbnid = f"ctf_kb:{_slug(ktitle[:48])}"
+            add_node(
+                kbnid,
+                "knowledge",
+                ktitle[:44],
+                full_name=f"KB Reference: {ktitle} ({km.get('repo', '')})",
+                arch_state="runtime_verified",
+                live_state="completed",
+                knowledge_scope="global_reusable_knowledge",
+                modes=know_ctf + ["live"],
+                runtime_activity=1,
+                meta=km,
+            )
+            add_edge(kbnid, wsnid, "recommends_methodology", origin_source="knowledge-base/strix_kb.db", operational=True, modes=know_ctf + ["live"])
+
+        # Executed built-in / host analysis tools (only actually invoked tools!)
+        for tname in (ws.get("tool_inventory_used") or [])[:12]:
+            tnid = f"ctf_tool:{tname}"
+            if tnid not in nodes_map:
+                add_node(
+                    tnid,
+                    "kali_tool",
+                    tname,
+                    full_name=f"Executed CTF Analysis Capability: {tname}",
+                    arch_state="runtime_verified",
+                    live_state="completed",
+                    modes=live_ctf + ["architecture"],
+                    runtime_activity=1,
+                    meta={"tool": tname, "source": "ctf_workspace"},
+                )
+            add_edge(wsnid, tnid, "executes_tool", origin_source="ctf/workspace_engine.py", operational=True, modes=live_ctf)
 
     # 7. Isolated CTF Databases (`database` nodes)
     add_node(

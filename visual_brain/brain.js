@@ -357,7 +357,7 @@
   const state = {
     projectId: "",
     activeView: "graph-global",
-    graphMode: "global",        // global | architecture | knowledge | live
+    graphMode: "ctf",           // ctf | global | architecture | knowledge | live
     layoutMode: "cortex",       // cortex | prism | dendrite | hologram | obsidian | synapse | circuit | blueprint | ...
     rawGraph: null,             // latest /api/brain/graph payload
     nodes: [],

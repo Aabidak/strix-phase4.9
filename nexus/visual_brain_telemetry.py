@@ -4465,10 +4465,10 @@ def create_visual_brain_router() -> APIRouter:
         try:
             ov = _cached_overview(project_id)
             eff_pid = str(project_id or ov.get("project_id") or "")
-            gr = _cached_graph(eff_pid if eff_pid != "UNKNOWN" else "", mode="global")
+            gr = _cached_graph(eff_pid if eff_pid != "UNKNOWN" else "", mode="ctf")
             boot_payload = {
                 "project_id": eff_pid if eff_pid != "UNKNOWN" else "",
-                "mode": "global",
+                "mode": "ctf",
                 "overview": ov,
                 "graph": gr,
                 "hydrated_at": _utc_now(),

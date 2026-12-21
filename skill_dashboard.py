@@ -2042,6 +2042,92 @@ def api_ctf_set_mode(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "ctf_mode_enabled": bool(cfg.get("enabled", False)), "config": cfg}
 
 
+@app.get("/api/strix/system-status")
+def api_strix_system_status() -> dict[str, Any]:
+    from ctf import CTFWorkspaceEngine, collect_resource_snapshot
+    snap = collect_resource_snapshot()
+    eng = CTFWorkspaceEngine()
+    snap["workspaces"] = eng.list_workspaces(limit=15)
+    active = eng.get_active_workspace()
+    snap["active_workspace_id"] = active["workspace_id"] if active else ""
+    return snap
+
+
+@app.get("/api/strix/models")
+def api_strix_models() -> dict[str, Any]:
+    from ctf import load_strix_settings, query_router_status
+    cfg = load_strix_settings()
+    return {"preferred_model": cfg.get("preferred_model", "auto"), "router": query_router_status(cfg.get("router_port"))}
+
+
+@app.post("/api/strix/settings")
+def api_strix_save_settings(payload: dict[str, Any]) -> dict[str, Any]:
+    from ctf import detect_operating_mode, save_strix_settings
+    cfg = save_strix_settings(payload or {})
+    return {"ok": True, "settings": cfg, "operating_mode": detect_operating_mode(cfg)}
+
+
+@app.get("/api/ctf/workspaces")
+def api_ctf_workspaces(limit: int = 20) -> dict[str, Any]:
+    from ctf import CTFWorkspaceEngine, detect_operating_mode
+    eng = CTFWorkspaceEngine()
+    active = eng.get_active_workspace()
+    return {
+        "operating_mode": detect_operating_mode(),
+        "active_workspace_id": active["workspace_id"] if active else "",
+        "workspaces": eng.list_workspaces(limit=max(1, min(limit, 50))),
+    }
+
+
+@app.post("/api/ctf/workspaces/start")
+def api_ctf_workspace_start(payload: dict[str, Any]) -> dict[str, Any]:
+    from ctf import CTFWorkspaceEngine
+    eng = CTFWorkspaceEngine()
+    arts_raw = payload.get("artifact_paths") or []
+    if isinstance(arts_raw, str):
+        arts_raw = [x.strip() for x in arts_raw.split(",") if x.strip()]
+    ws = eng.start_workspace(
+        title=str(payload.get("title") or "Student CTF Challenge"),
+        description=str(payload.get("description") or ""),
+        category_hint=str(payload.get("category_hint") or payload.get("category") or ""),
+        artifact_paths=[str(a) for a in arts_raw],
+        inline_text=str(payload.get("inline_text") or ""),
+        inline_filename=str(payload.get("inline_filename") or "challenge_input.txt"),
+        target_url=str(payload.get("target_url") or ""),
+        flag_prefix=str(payload.get("flag_prefix") or ""),
+        expected_flag_sha256=str(payload.get("expected_flag_sha256") or ""),
+        authorized=bool(payload.get("authorized", True)),
+    )
+    return ws
+
+
+@app.get("/api/ctf/workspaces/{workspace_id}")
+def api_ctf_workspace_detail(workspace_id: str) -> dict[str, Any]:
+    from ctf import CTFWorkspaceEngine
+    ws = CTFWorkspaceEngine().load_workspace(workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
+    return ws
+
+
+@app.get("/api/ctf/workspaces/{workspace_id}/writeup", response_class=HTMLResponse)
+def api_ctf_workspace_writeup(workspace_id: str) -> HTMLResponse:
+    from ctf import CTFWorkspaceEngine
+    ws = CTFWorkspaceEngine().load_workspace(workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
+    html_p = Path((ws.get("writeup_files") or {}).get("html", ""))
+    if not html_p.is_file():
+        raise HTTPException(status_code=404, detail="Writeup HTML not found")
+    return HTMLResponse(html_p.read_text(encoding="utf-8"))
+
+
+@app.post("/api/ctf/workspaces/{workspace_id}/ask")
+def api_ctf_workspace_ask(workspace_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    from ctf import CTFWorkspaceEngine
+    return CTFWorkspaceEngine().explain_workspace(workspace_id, question=str((payload or {}).get("question") or ""))
+
+
 DASHBOARD_HTML = """<!doctype html>
 <html lang="en">
 <head>
@@ -2687,11 +2773,109 @@ DASHBOARD_HTML = """<!doctype html>
         <div class="sub" id="ctf-isolation-meta">Storage: $STRIX_HOME/ctf_projects · Dedicated Specialists: CTF-00..CTF-11 (Separate from VAPT AG-01..AG-16)</div>
       </div>
       <div class="controls" style="margin:0">
-        <span id="ctf-mode-badge" class="badge warn">CTF MODE: DISABLED (DEFAULT)</span>
-        <button onclick="toggleCtfMode()" id="ctf-mode-btn">Enable CTF Mode</button>
-        <button onclick="loadCtfIntelligence()">Refresh CTF</button>
+        <span id="ctf-mode-badge" class="badge warn">CTF MODE: ACTIVE</span>
+        <span id="ctf-op-mode-badge" class="badge">MODE: OFFLINE</span>
+        <a href="/brain" target="_blank" style="text-decoration:none"><button type="button">Open Visual Brain</button></a>
+        <button onclick="toggleCtfMode()" id="ctf-mode-btn">Toggle CTF Mode</button>
+        <button onclick="loadCtfIntelligence();loadCtfWorkspacesUi()">Refresh CTF</button>
       </div>
     </div>
+    <!-- Phase 4.9.2 Integrated "Start CTF Challenge" Interactive Workspace -->
+    <div style="background:#0d1420;border:1px solid #243854;border-radius:8px;padding:12px;margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <strong style="font-size:13px">Start CTF Challenge — Guided Workspace (Offline or Authorized Lab URL)</strong>
+        <span class="sub" id="ctf-ws-status-line">Enter challenge details or paste encoded data/files; offline challenges require no URL.</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
+        <input id="ctf-ws-title" placeholder="Challenge Title (e.g. Layered Cipher)" />
+        <select id="ctf-ws-cat">
+          <option value="">Category: Auto-Detect</option>
+          <option value="cryptography">cryptography</option>
+          <option value="steganography">steganography</option>
+          <option value="digital_forensics">digital_forensics</option>
+          <option value="network_analysis">network_analysis</option>
+          <option value="web_exploitation">web_exploitation</option>
+          <option value="reverse_engineering">reverse_engineering</option>
+          <option value="binary_exploitation">binary_exploitation</option>
+          <option value="osint">osint</option>
+          <option value="linux_system">linux_system</option>
+          <option value="miscellaneous">miscellaneous</option>
+        </select>
+        <input id="ctf-ws-files" placeholder="File path(s), comma-separated (optional)" />
+        <input id="ctf-ws-url" placeholder="Authorized Lab URL (optional for offline)" />
+        <input id="ctf-ws-prefix" placeholder="Flag prefix e.g. CTF / picoCTF (optional)" />
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:center">
+        <input id="ctf-ws-desc" placeholder="Challenge description / clues (optional)" />
+        <input id="ctf-ws-inline" placeholder="Paste encoded text / ciphertext / short source code (optional)" />
+        <button onclick="startCtfWorkspaceUi()" id="ctf-ws-start-btn" style="background:#1f6feb;color:#fff;border-color:#388bfd">Start CTF Challenge</button>
+      </div>
+      <div id="ctf-ws-live-result" style="margin-top:10px;font-size:12px"></div>
+    </div>
+    <script>
+      async function loadCtfWorkspacesUi(){
+        try{
+          const r = await fetch('/api/ctf/workspaces');
+          const d = await r.json();
+          const mb = document.getElementById('ctf-op-mode-badge');
+          if(mb && d.operating_mode){
+            mb.textContent = 'PROFILE: ' + d.operating_mode.mode + ' MODE';
+            mb.title = d.operating_mode.reason || '';
+          }
+          if(d.active_workspace_id){
+            const dr = await fetch('/api/ctf/workspaces/' + encodeURIComponent(d.active_workspace_id));
+            if(dr.ok){ renderCtfWorkspaceBox(await dr.json()); }
+          }
+        }catch(e){}
+      }
+      function renderCtfWorkspaceBox(ws){
+        const box = document.getElementById('ctf-ws-live-result');
+        if(!box || !ws || !ws.workspace_id) return;
+        const todos = (ws.todo_list || []).map(t =>
+          '<tr><td><code>'+t.task_id+'</code></td><td><code>'+t.specialist_id+'</code></td><td><b>'+t.state+'</b></td><td>'+t.title+'</td><td>'+(t.observations||[]).join('; ')+'</td></tr>'
+        ).join('');
+        const flags = [].concat(
+          (ws.confirmed_flags||[]).map(f => '<span class="badge ok">VERIFIED: '+f.value+'</span>'),
+          (ws.candidate_flags||[]).map(f => '<span class="badge warn">CANDIDATE: '+f.value+'</span>')
+        ).join(' ') || '<span class="sub">No flag confirmed yet — see progressive hints below.</span>';
+        const hints = ((ws.guidance && ws.guidance.progressive_hints) || []).slice(0,3).map(h => '<li>'+h+'</li>').join('');
+        box.innerHTML =
+          '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:6px">' +
+            '<div><b>Active Workspace:</b> <code>'+ws.workspace_id+'</code> — '+ws.title+' (<code>'+ws.category+'</code> · <b>'+ws.status+'</b> · '+ws.operating_mode+' MODE)</div>' +
+            '<div><a href="/api/ctf/workspaces/'+encodeURIComponent(ws.workspace_id)+'/writeup" target="_blank">View Writeup (HTML)</a> &nbsp;|&nbsp; <a href="/brain" target="_blank">Inspect in Visual Brain</a></div>' +
+          '</div>' +
+          '<div style="margin-bottom:6px"><b>Flags:</b> '+flags+'</div>' +
+          '<div style="max-height:190px;overflow:auto"><table><thead><tr><th>Task</th><th>Specialist</th><th>State</th><th>Step</th><th>Observation</th></tr></thead><tbody>'+todos+'</tbody></table></div>' +
+          (hints ? '<div style="margin-top:6px"><b>Progressive Hints:</b><ul style="margin:4px 0 0 18px">'+hints+'</ul></div>' : '');
+      }
+      async function startCtfWorkspaceUi(){
+        const btn = document.getElementById('ctf-ws-start-btn');
+        const st = document.getElementById('ctf-ws-status-line');
+        if(btn) btn.disabled = true;
+        if(st) st.textContent = 'Running 10-step CTF Workspace investigation...';
+        try{
+          const payload = {
+            title: (document.getElementById('ctf-ws-title')||{}).value || 'Dashboard CTF Challenge',
+            category_hint: (document.getElementById('ctf-ws-cat')||{}).value || '',
+            artifact_paths: (document.getElementById('ctf-ws-files')||{}).value || '',
+            target_url: (document.getElementById('ctf-ws-url')||{}).value || '',
+            flag_prefix: (document.getElementById('ctf-ws-prefix')||{}).value || '',
+            description: (document.getElementById('ctf-ws-desc')||{}).value || '',
+            inline_text: (document.getElementById('ctf-ws-inline')||{}).value || ''
+          };
+          const r = await fetch('/api/ctf/workspaces/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+          const ws = await r.json();
+          renderCtfWorkspaceBox(ws);
+          if(typeof loadCtfIntelligence === 'function') loadCtfIntelligence();
+          if(st) st.textContent = 'Completed ' + ws.workspace_id + ' (' + ws.status + ') in ' + ws.elapsed_sec + 's.';
+        }catch(e){
+          if(st) st.textContent = 'Workspace error: ' + e;
+        }finally{
+          if(btn) btn.disabled = false;
+        }
+      }
+      window.addEventListener('DOMContentLoaded', () => { setTimeout(loadCtfWorkspacesUi, 400); });
+    </script>
     <div class="kpis" id="ctf-kpis" style="margin-bottom:12px"></div>
     <div class="grid2">
       <div>
