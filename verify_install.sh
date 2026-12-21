@@ -36,7 +36,7 @@ echo "================================================================"
 check "1. Python & virtualenv runtime packages" \
   "$VENV_PY" -c "import fastapi, uvicorn, pydantic, PIL, yaml, markdown, openpyxl"
 
-check "2. Main STRIX application CLI (`strix --version` & `strix status --json`)" \
+check "2. Main STRIX application CLI (strix --version & strix status --json)" \
   bash -c '"$1" "$2/strix_app.py" --version && "$1" "$2/strix_app.py" status --json' _ "$VENV_PY" "$STRIX_HOME"
 
 check "3. Unified Knowledge Base SQLite (strix_kb.db >= 5,000 docs)" \

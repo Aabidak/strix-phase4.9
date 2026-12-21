@@ -1422,18 +1422,18 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
         if view["challenges"]
         else ("ready" if view["ctf_mode_enabled"] else "standby")
     )
-    result = redact_deep({
-        "project_id": view["selected_project_id"],
-        "run_id": view["challenges"][0]["challenge_id"] if view["challenges"] else "CTF-BRAIN",
-        "target_url": str(target_u or "ctf://strix-ctf-intelligence"),
-        "run_status": str(r_stat or "ready"),
+    result = {
+        "project_id": redact_text(str(view["selected_project_id"])),
+        "run_id": redact_text(str(view["challenges"][0]["challenge_id"] if view["challenges"] else "CTF-BRAIN")),
+        "target_url": redact_text(str(target_u or "ctf://strix-ctf-intelligence")),
+        "run_status": redact_text(str(r_stat or "ready")),
         "generated_at": view["generated_at"],
         "build_ms": build_ms,
-        "nodes": nodes_list,
-        "edges": edges_list,
+        "nodes": [redact_deep(n) for n in nodes_list],
+        "edges": [redact_deep(e) for e in edges_list],
         "learning_summary": {"shared_ctf_lessons": len(view["shared_lessons"])},
         "historical_assessments": [],
-    })
+    }
     if len(_CTF_GRAPH_CACHE) > 24:
         _CTF_GRAPH_CACHE.clear()
     _CTF_GRAPH_CACHE[cache_key] = (now_m, result)
