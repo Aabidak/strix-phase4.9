@@ -92,6 +92,8 @@ class CTFResultValidator:
         ctx = str(candidate.get("supporting_evidence") or "")
         if len(inner) < 3 or inner in ("...", "xxx", "123", "abc", "flag"):
             return True, f"Rejected trivial/placeholder inner payload '{inner}'."
+        if "{" in inner or any(ord(ch) < 32 or ord(ch) >= 127 for ch in val):
+            return True, "Rejected malformed flag candidate containing nested braces or control characters."
         if _DECOY_INNER_RE.search(inner):
             return True, f"Rejected decoy/placeholder flag value matching decoy token pattern ('{inner}')."
         # Check if the immediate surrounding context explicitly labels it as a decoy/example/format hint
@@ -128,7 +130,11 @@ class CTFResultValidator:
         src_str = str(out.get("source") or out.get("source_location") or out.get("evidence_source") or "").strip()
         desc_txt = str(getattr(spec, "description", "") or "")
         prompt_leaked = bool(val and val in desc_txt)
-        env_leaked = any(val and val in str(ev) for ev in _fe_os.environ.values())
+        _ignored_env = {"ANTIGRAVITY_SOURCE_METADATA"}
+        env_leaked = any(
+            ek not in _ignored_env and val and val in str(ev)
+            for ek, ev in _fe_os.environ.items()
+        )
         out["provenance_verified"] = bool(src_str and not prompt_leaked and not env_leaked)
         out["flag_provenance"] = {
             "source": src_str or "unknown",

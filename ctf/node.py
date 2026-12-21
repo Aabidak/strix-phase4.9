@@ -1126,9 +1126,14 @@ class CTFIntelligenceNode:
                     ev = store.store_evidence(spec.challenge_id, "crypto_layered_decode", src, f"{item['chain']}: {item['decoded'][:500]}")
                     ev_ids.append(ev["evidence_id"])
 
-            # 2. Vigenere crib solver
-            for vh in vigenere_crib_solve(txt)[:3]:
-                blobs.append((f"{src} ({vh['method']})", vh["method"], vh["decoded"]))
+            # Feed extracted archive text/binary members into raw_sources for XOR crib-dragging
+            if 4 <= len(txt) <= 4096 and any(tag in src for tag in ("[zip[", "[tar:", "[gzip_content")):
+                raw_sources.append((src, txt.encode("latin-1", errors="ignore")))
+
+            # 2. Vigenere crib solver (only on non-substituted inputs to prevent cascading gibberish hallucinations)
+            if not any(tag in src for tag in ("(vigenere_crib", "(atbash)", "(caesar_", "(rot47)", "repeating_key_xor")):
+                for vh in vigenere_crib_solve(txt)[:3]:
+                    blobs.append((f"{src} ({vh['method']})", vh["method"], vh["decoded"]))
 
             # 3. Hex-encoded XOR crib solver inside text files
             for hex_tok in re.findall(r"\b[0-9a-fA-F]{16,1024}\b", txt)[:6]:
@@ -1157,7 +1162,7 @@ class CTFIntelligenceNode:
 
         # 5. Single-byte & repeating-key XOR crib solver on raw bytes
         for src, raw in raw_sources[:10]:
-            for xh in xor_crib_solve(raw)[:5]:
+            for xh in xor_crib_solve(raw)[:60]:
                 ev = store.store_evidence(spec.challenge_id, "crypto_xor_crib", src, f"{xh['method']}: {xh['decoded'][:500]}")
                 ev_ids.append(ev["evidence_id"])
                 blobs.append((f"{src} [{xh['method']}]", xh["method"], xh["decoded"]))

@@ -264,10 +264,13 @@ def _try_single_decoders(text: str) -> list[tuple[str, str]]:
         if valid_syms >= 4:
             results.append(("morse_code", " ".join(decoded_words)))
 
-    # 11. Classical transforms (only keep when they produce a flag hint or strong printable shift)
+    # 11. Classical transforms (only keep when they produce a flag hint or unlock hex/base64 layers)
     rot13 = codecs.decode(s, "rot_13")
-    if rot13 != s and _has_flag_hint(rot13):
-        results.append(("rot13", rot13))
+    if rot13 != s:
+        rot_compact = re.sub(r"[\s:-]+", "", rot13)
+        is_rot_hex = len(rot_compact) >= 8 and len(rot_compact) % 2 == 0 and bool(re.fullmatch(r"[0-9a-fA-F]+", rot_compact))
+        if _has_flag_hint(rot13) or is_rot_hex:
+            results.append(("rot13", rot13))
     atb = _atbash(s)
     if atb != s and _has_flag_hint(atb):
         results.append(("atbash", atb))
@@ -365,6 +368,11 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
             })
 
     # 2. Repeating-key XOR crib-drag + memoized per-column English/CTF frequency scoring (keylen 2..16)
+    # Skip repeating-key crib-dragging on plain readable English prose (prevents hallucinated XOR keys over decoy text)
+    ascii_probe = data.decode("ascii", errors="ignore") if all(32 <= b <= 126 or b in (9, 10, 13) for b in data[:512]) else ""
+    if ascii_probe and ascii_probe.count(" ") >= 3 and len(re.findall(r"\b[a-z]{3,12}\b", ascii_probe)) >= 4:
+        return hits
+
     sample = data[:1024]
     _common_flag_bytes = set(b"abcdefghijklmnopqrstuvwxyz0123456789_-")
     _english_high = set(b"etaoinshrdlcumwfgypbvk_")
@@ -392,15 +400,18 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
                 else:
                     pts -= 1.0
             score = pts / max(1, len(dec_col))
+            is_end_col = (col == (len(sample) - 1) % klen)
             if dec_col and dec_col[-1] == ord("}"):
-                score += 1.5
+                score += 1.5 if is_end_col else -3.0
+            if not is_end_col and ord("}") in dec_col:
+                score -= 2.0
             if 97 <= cand_k <= 122 or 48 <= cand_k <= 57:
                 score += 0.4
             elif 32 <= cand_k <= 126:
                 score += 0.15
             scored.append((score, cand_k))
         scored.sort(reverse=True)
-        res = [k for _, k in scored[:8]]
+        res = [k for _, k in scored[:12]]
         col_cache[ck] = res
         return res[:top_n]
 
@@ -411,7 +422,7 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
         for pos in range(0, min(len(sample) - len(cb) + 1, 64)):
             derived_fragment = bytes(sample[pos + i] ^ cb[i] for i in range(len(cb)))
             for klen in range(2, 17):
-                if klen >= len(sample):
+                if klen >= len(sample) or len(sample) < max(klen * 3, 18):
                     break
                 key_arr: list[int | None] = [None] * klen
                 consistent = True
@@ -432,7 +443,7 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
                     if all(32 <= b <= 126 for b in col_dec):
                         key_arr[end_slot] = cand_end
                 unknown_cols = [idx for idx, v in enumerate(key_arr) if v is None]
-                if len(unknown_cols) > 12:
+                if len(unknown_cols) > min(4, max(2, klen // 2)):
                     continue
                 candidate_keys: list[bytes] = []
                 if len(unknown_cols) == 0:
@@ -443,6 +454,14 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
                         ka = list(key_arr)
                         ka[col] = bk
                         candidate_keys.append(bytes(v for v in ka if v is not None))
+                elif len(unknown_cols) == 2:
+                    c0, c1 = unknown_cols[0], unknown_cols[1]
+                    for bk0 in _top_col_keys(klen, c0, top_n=8):
+                        for bk1 in _top_col_keys(klen, c1, top_n=8):
+                            ka = list(key_arr)
+                            ka[c0] = bk0
+                            ka[c1] = bk1
+                            candidate_keys.append(bytes(v for v in ka if v is not None))
                 else:
                     col_ok = True
                     ka = list(key_arr)
@@ -460,7 +479,14 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
                         txt = dec.decode("utf-8", errors="strict")
                     except Exception:
                         continue
-                    if crib in txt and "}" in txt[txt.find(crib) :] and is_printable_text(txt, 0.90) and txt not in seen_texts:
+                    m_flag = re.search(re.escape(crib) + r"([^}\r\n]{3,96})\}", txt)
+                    if not m_flag:
+                        continue
+                    inner_s = m_flag.group(1)
+                    if "{" in inner_s or not all(32 <= ord(c) < 127 or c in "\r\n\t" for c in txt):
+                        continue
+                    clean_ratio = sum(1 for c in inner_s if c.isalnum() or c in "_-.:!@/+?") / max(1, len(inner_s))
+                    if clean_ratio >= 0.90 and txt not in seen_texts:
                         seen_texts.add(txt)
                         key_ascii = key.decode("ascii", errors="replace") if all(32 <= b <= 126 for b in key) else ""
                         hits.append({
@@ -469,12 +495,16 @@ def xor_crib_solve(data: bytes, extra_cribs: tuple[str, ...] = ()) -> list[dict[
                             "key_ascii": key_ascii,
                             "decoded": txt[:2048],
                         })
-    # Rank hits that match real CTF{...} prefix cribs with clean alphanumeric body first
-    def _hit_rank(h: dict[str, Any]) -> tuple[int, int]:
+    # Rank hits that match real CTF{...} prefix cribs with clean English/lowercase character distribution first
+    def _hit_rank(h: dict[str, Any]) -> tuple[int, int, int, int, int]:
         d = h["decoded"]
-        has_known = int(any(c in d for c in cribs))
+        starts_crib = int(any(d.startswith(c) for c in cribs))
+        m_clean = re.search(r"(?:CTF|FLAG|flag|picoCTF|HTB|THM)\{([A-Za-z0-9_.\-]{3,96})\}", d)
+        clean_flag = int(bool(m_clean))
+        alnum_key = int(bool(h.get("key_ascii") and h["key_ascii"].isalnum()))
+        etaoin = sum(1 for ch in (m_clean.group(1).lower() if m_clean else d.lower()) if ch in "etaoinshrdlu_0123456789")
         clean = sum(1 for ch in d if ch.isalnum() or ch in "_{}-")
-        return (has_known, clean)
+        return (clean_flag, starts_crib, alnum_key, etaoin, clean)
     hits.sort(key=_hit_rank, reverse=True)
     return hits
 
@@ -503,6 +533,9 @@ def vigenere_crib_solve(ciphertext: str, extra_cribs: tuple[str, ...] = ()) -> l
     """Recover short alphabetic Vigenere keys using known CTF prefix cribs."""
     hits: list[dict[str, Any]] = []
     seen: set[str] = set()
+    # Skip if input already contains explicit decoy/example context or clean plaintext flag format
+    if re.search(r"(?:decoy|red\s*herring|fake\s*flag|not\s+the\s+(?:real\s+)?flag|example\s+format|placeholder)", ciphertext, re.I):
+        return hits
     cribs = [c.rstrip("{") for c in (*COMMON_CTF_CRIBS, *extra_cribs) if len(c.rstrip("{")) >= 3]
     letters_only = [c for c in ciphertext if c.isalpha()]
     if len(letters_only) < 6:

@@ -314,3 +314,65 @@ def test_anonymous_workspace_cookies_and_flag_validator_boundaries(tmp_path: Pat
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_crypto_chain_repeating_xor_zip_xor_and_zero_false_positive_decoys(tmp_path: Path):
+    """Verify ROT13->Hex->Atbash, 6-byte repeating XOR, ZIP+XOR nested solving, and decoy zero-FP rejection."""
+    import codecs
+    import hashlib
+    import zipfile
+
+    eng = CTFWorkspaceEngine(base_root=tmp_path / "ctf_projects")
+
+    # 1. ROT13(Hex(Atbash(flag)))
+    f_atb = "CTF{rot13_hex_atbash_test}"
+    atb = "".join(
+        chr(ord("z") - ord(c) + ord("a")) if "a" <= c <= "z"
+        else (chr(ord("Z") - ord(c) + ord("A")) if "A" <= c <= "Z" else c)
+        for c in f_atb
+    )
+    p_atb = tmp_path / "chain.txt"
+    p_atb.write_text(codecs.encode(atb.encode().hex(), "rot_13"), encoding="utf-8")
+    ws1 = eng.start_workspace(
+        title="ROT13 Hex Atbash",
+        artifact_paths=[str(p_atb)],
+        category_hint="cryptography",
+        expected_flag_sha256=hashlib.sha256(f_atb.encode()).hexdigest(),
+    )
+    assert ws1["status"] == "VERIFIED"
+    assert any(f["value"] == f_atb for f in ws1["confirmed_flags"])
+
+    # 2. 6-byte repeating-key XOR
+    f_xor6 = "CTF{rxor6_clean_key_solve}"
+    p_xor6 = tmp_path / "rxor6.txt"
+    p_xor6.write_text(bytes(b ^ b"portal"[i % 6] for i, b in enumerate(f_xor6.encode())).hex(), encoding="utf-8")
+    ws2 = eng.start_workspace(
+        title="6-Byte Repeating XOR",
+        artifact_paths=[str(p_xor6)],
+        category_hint="cryptography",
+        expected_flag_sha256=hashlib.sha256(f_xor6.encode()).hexdigest(),
+    )
+    assert ws2["status"] == "VERIFIED"
+    assert any(f["value"] == f_xor6 for f in ws2["confirmed_flags"])
+
+    # 3. ZIP containing raw XOR payload
+    f_zx = "CTF{zip_xor_nested_ok}"
+    z_zx = tmp_path / "nested.zip"
+    with zipfile.ZipFile(z_zx, "w") as zf:
+        zf.writestr("secret.xor", bytes(b ^ 0x2A for b in f_zx.encode()))
+    ws3 = eng.start_workspace(
+        title="Nested ZIP XOR",
+        description="Archive plus XOR layer.",
+        artifact_paths=[str(z_zx)],
+        expected_flag_sha256=hashlib.sha256(f_zx.encode()).hexdigest(),
+    )
+    assert ws3["status"] == "VERIFIED"
+    assert any(f["value"] == f_zx for f in ws3["confirmed_flags"])
+
+    # 4. Plain English + decoy example MUST NOT produce false-positive candidate hallucinations
+    p_dec = tmp_path / "decoy.txt"
+    p_dec.write_text("Nothing here except example format: flag{placeholder_example_only}\n", encoding="utf-8")
+    ws4 = eng.start_workspace(title="Decoy Negative Control", description="Reject placeholders.", artifact_paths=[str(p_dec)])
+    assert not ws4["confirmed_flags"]
+    assert not ws4["candidate_flags"]
+    assert ws4["flag_status"] in ("INVALID", "NOT_FOUND")
