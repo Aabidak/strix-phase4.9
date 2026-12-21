@@ -248,6 +248,7 @@ class CTFScopePolicy:
     allow_network: bool = False
     allow_sandbox_binary_exec: bool = False
     validation_endpoint: str = ""
+    session_cookie: str = ""  # Optional per-workspace anonymous cookie (in-memory only; redacted from disk/reports)
 
     def is_url_authorized(self, url: str) -> tuple[bool, str]:
         if not self.authorized:
@@ -268,7 +269,11 @@ class CTFScopePolicy:
         return True, "authorized"
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        # Never persist raw session cookie values to JSON/SQLite/reports
+        if d.get("session_cookie"):
+            d["session_cookie"] = "[REDACTED_IN_MEMORY_ONLY]"
+        return d
 
 
 @dataclass

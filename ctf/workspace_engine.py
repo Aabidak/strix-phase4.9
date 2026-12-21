@@ -171,19 +171,20 @@ def save_strix_settings(updates: dict[str, Any]) -> dict[str, Any]:
 
 
 def _configured_api_providers() -> list[str]:
-    """Return provider names that have real (non-placeholder) keys configured."""
+    """Return exact Phase 4.9.2 router provider env vars that have non-placeholder keys configured."""
     providers = (
-        "GROQ_API_KEY",
-        "GEMINI_API_KEY",
-        "OPENROUTER_API_KEY",
         "NVIDIA_API_KEY",
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
         "OPENCODE_API_KEY",
+        "ORCAROUTER_API_KEY",
         "CEREBRAS_API_KEY",
         "MISTRAL_API_KEY",
         "SAMBANOVA_API_KEY",
+        "GITHUB_TOKEN",
+        "HF_TOKEN",
         "COHERE_API_KEY",
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
     )
     found: list[str] = []
     # Check process env
@@ -200,16 +201,16 @@ def _configured_api_providers() -> list[str]:
             m = re.search(rf'^\s*(?:export\s+)?{re.escape(p)}=["\']?([^"\'\s#]+)', txt, re.M)
             if m and not is_placeholder_secret(m.group(1)):
                 found.append(p)
-    # Check $STRIX_HOME/config/cli-config.json
-    cli_cfg = _strix_home() / "config" / "cli-config.json"
-    if cli_cfg.is_file():
-        try:
-            env_map = (json.loads(cli_cfg.read_text(encoding="utf-8")) or {}).get("env") or {}
-            for p in providers:
-                if p not in found and not is_placeholder_secret(str(env_map.get(p, ""))):
-                    found.append(p)
-        except Exception:
-            pass
+    # Check $STRIX_HOME/config/cli-config.json (or legacy cli-config.json)
+    for cli_cfg in (_strix_home() / "config" / "cli-config.json", _strix_home() / "cli-config.json"):
+        if cli_cfg.is_file():
+            try:
+                env_map = (json.loads(cli_cfg.read_text(encoding="utf-8")) or {}).get("env") or {}
+                for p in providers:
+                    if p not in found and not is_placeholder_secret(str(env_map.get(p, ""))):
+                        found.append(p)
+            except Exception:
+                pass
     return found
 
 
@@ -218,8 +219,8 @@ def query_router_status(router_port: int | None = None, timeout: float = 1.5) ->
     url = f"http://127.0.0.1:{port}/status"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
-            data = json.loads(resp.read(131072).decode("utf-8", errors="ignore"))
-            slots = data.get("slots") or data.get("models") or []
+            data = json.loads(resp.read(262144).decode("utf-8", errors="ignore"))
+            slots = data.get("queue") or data.get("slots") or data.get("models") or []
             ready_models: list[str] = []
             all_models: list[str] = []
             if isinstance(slots, list):
@@ -229,16 +230,19 @@ def query_router_status(router_port: int | None = None, timeout: float = 1.5) ->
                         if mid:
                             all_models.append(mid)
                             st = str(s.get("state") or s.get("status") or "").lower()
-                            if st in ("ready", "ok", "healthy", "up", "") and not s.get("cooldown_sec"):
+                            rfs = s.get("ready_for_selection")
+                            is_ready = bool(rfs) if rfs is not None else (st in ("ready", "ready_standby", "ok", "healthy", "up", "") and not s.get("cooldown_sec"))
+                            if is_ready and not s.get("cooldown_sec"):
                                 ready_models.append(mid)
             return {
                 "reachable": True,
                 "port": port,
                 "url": f"http://127.0.0.1:{port}",
                 "total_models": len(all_models),
-                "ready_models": ready_models[:25],
-                "all_models": all_models[:40],
-                "raw_summary": {k: data.get(k) for k in ("status", "pool_size", "ready_count", "active_model") if k in data},
+                "ready_models": ready_models[:40],
+                "all_models": all_models[:60],
+                "providers": (data.get("model_inventory") or {}).get("providers") or sorted({str(s.get("provider") or "") for s in slots if isinstance(s, dict) and s.get("provider")}),
+                "raw_summary": {k: data.get(k) for k in ("status", "pool_size", "ready_count", "active_model", "model_inventory") if k in data},
             }
     except Exception as exc:
         return {
@@ -574,6 +578,8 @@ class CTFWorkspaceEngine:
         flag_prefix: str = "",
         flag_formats: list[str] | None = None,
         expected_flag_sha256: str = "",
+        validation_endpoint: str = "",
+        session_cookie: str = "",
         authorized: bool = True,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
@@ -714,10 +720,13 @@ class CTFWorkspaceEngine:
         _emit(todos[1])
 
         allowed_origins: list[str] = []
-        if target_url.strip():
-            up = urllib.parse.urlparse(target_url.strip())
-            if up.scheme in ("http", "https") and up.netloc:
-                allowed_origins.append(f"{up.scheme}://{up.netloc}")
+        for u in (target_url.strip(), validation_endpoint.strip()):
+            if u:
+                up = urllib.parse.urlparse(u)
+                if up.scheme in ("http", "https") and up.netloc:
+                    orig = f"{up.scheme}://{up.netloc}"
+                    if orig not in allowed_origins:
+                        allowed_origins.append(orig)
 
         spec = CTFChallengeSpec(
             title=ws["title"],
@@ -735,6 +744,8 @@ class CTFWorkspaceEngine:
                 allowed_origins=allowed_origins,
                 allow_network=bool(allowed_origins),
                 allow_sandbox_binary_exec=False,
+                validation_endpoint=validation_endpoint.strip(),
+                session_cookie=session_cookie.strip(),
             ),
             budget=CTFBudget(
                 max_time_sec=float(cfg.get("budget_max_time_sec", 60.0)),
@@ -999,14 +1010,39 @@ class CTFWorkspaceEngine:
                 t["observations"].append(f"Exported writeup: {saved_writeups['markdown']}")
                 _emit(t)
 
-        # Final status
+        # Final status & Section 14 standardized flag-status / candidate records
+        elapsed_tot = round(time.monotonic() - t0, 3)
+        all_flag_recs = (solve_result.get("flags") or {}).get("all_records") or []
         if confirmed:
             ws["status"] = "VERIFIED"
+            ws["flag_status"] = "VERIFIED"
         elif candidates:
             ws["status"] = "CANDIDATE_FOUND"
+            ws["flag_status"] = "CANDIDATE"
+        elif rejected:
+            ws["status"] = "COMPLETED_UNSOLVED"
+            ws["flag_status"] = "INVALID"
         else:
             ws["status"] = "COMPLETED_UNSOLVED"
-        ws["elapsed_sec"] = round(time.monotonic() - t0, 3)
+            ws["flag_status"] = "NOT_FOUND"
+        ws["candidate_records"] = [
+            {
+                "challenge_id": spec.challenge_id,
+                "source_artifact": str(rec.get("source_location") or rec.get("source") or ""),
+                "evidence": str(rec.get("supporting_evidence") or "")[:240],
+                "analysis_method": str(rec.get("discovery_method") or ""),
+                "candidate_flag": str(rec.get("value") or ""),
+                "confidence": float(rec.get("confidence") or 0.0),
+                "validation_result": (
+                    "VERIFIED" if str(rec.get("validation_status", "")).upper() == "VALID"
+                    else str(rec.get("validation_status") or "CANDIDATE").upper()
+                ),
+                "validation_reason": str(rec.get("validation_reason") or ""),
+                "execution_duration": elapsed_tot,
+            }
+            for rec in all_flag_recs
+        ]
+        ws["elapsed_sec"] = elapsed_tot
         ws["solve_result_summary"] = {
             "node_status": solve_result.get("status"),
             "working_methods": solve_result.get("working_methods") or [],

@@ -25,11 +25,29 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tempfile
 
 DEFAULT_PROD_LOG_FILE = "/tmp/strix_router.log"
-DEFAULT_PROD_STATE_FILE = os.path.join(os.environ.get("STRIX_HOME") or os.path.dirname(os.path.abspath(__file__)), "logs/router_slot_state.json")
+_STRIX_ROOT_DIR = os.environ.get("STRIX_HOME") or os.path.dirname(os.path.abspath(__file__))
+DEFAULT_PROD_STATE_FILE = os.path.join(_STRIX_ROOT_DIR, "logs/router_slot_state.json")
 LOG_FILE = DEFAULT_PROD_LOG_FILE
-STRIX_LAUNCHER = os.path.join(os.environ.get("STRIX_HOME") or os.path.dirname(os.path.abspath(__file__)), "bin/strix")
-STRIX_CLI_CFG = os.path.join(os.environ.get("STRIX_HOME") or os.path.dirname(os.path.abspath(__file__)), "cli-config.json")
+STRIX_LAUNCHER = os.path.join(_STRIX_ROOT_DIR, "bin/strix")
+STRIX_CLI_CFG = (
+    os.path.join(_STRIX_ROOT_DIR, "config/cli-config.json")
+    if os.path.exists(os.path.join(_STRIX_ROOT_DIR, "config/cli-config.json"))
+    else os.path.join(_STRIX_ROOT_DIR, "cli-config.json")
+)
 LAST_CONFIG_ERRORS: list[str] = []
+
+_SECRET_REDACT_RX = re.compile(
+    r"\b(?:gsk_[A-Za-z0-9]{12,}|AIza[0-9A-Za-z_-]{16,}|nvapi-[A-Za-z0-9_-]{12,}|sk-or-v1-[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{12,}|gh[po]_[A-Za-z0-9]{12,}|csk-[A-Za-z0-9_-]{12,})\b"
+)
+
+
+def _redact_secrets(text: str, extra_secrets: tuple[str, ...] = ()) -> str:
+    s = str(text or "")
+    s = _SECRET_REDACT_RX.sub("[REDACTED_API_KEY]", s)
+    for sec in extra_secrets:
+        if sec and len(sec) >= 8:
+            s = s.replace(sec, "[REDACTED_API_KEY]")
+    return s
 
 
 def _is_test_mode() -> bool:
@@ -1598,25 +1616,28 @@ class ProviderQueue:
                 })
 
         # Public keyless Pollinations OpenAI-compatible gateway (Priority 2 backup — Classic API has 16K char cap)
-        extra_pool.append({
-            "id": "pollinations/openai-fast",
-            "provider": "pollinations",
-            "tier": "pollinations-fast",
-            "priority": 2,
-            "url": "https://text.pollinations.ai/openai",
-            "model": "openai-fast",
-            "api_key": "",
-            "strict_gemini": False,
-            "max_sys_chars": 3500,
-            "max_msg_chars": 5000,
-            "max_wire_chars": 15000,
-            "max_out_tokens": 4096,
-            "timeout": 25,
-        })
+        _poll_enabled = (os.environ.get("POLLINATIONS_ENABLED") or load_key("POLLINATIONS_ENABLED") or "1").strip().lower()
+        if _poll_enabled not in ("0", "false", "no", "off"):
+            extra_pool.append({
+                "id": "pollinations/openai-fast",
+                "provider": "pollinations",
+                "tier": "pollinations-fast",
+                "priority": 2,
+                "url": "https://text.pollinations.ai/openai",
+                "model": "openai-fast",
+                "api_key": "",
+                "strict_gemini": False,
+                "max_sys_chars": 3500,
+                "max_msg_chars": 5000,
+                "max_wire_chars": 15000,
+                "max_out_tokens": 4096,
+                "timeout": 25,
+            })
 
-        # Local GPT4Free (g4f) OpenAI-compatible gateway (Port 1337 — Priority 1 keyless auto-switching pool)
+        # Local GPT4Free (g4f) OpenAI-compatible gateway (Port 1337 — opt-in keyless pool)
         g4f_base = (load_key("G4F_API_BASE") or "http://127.0.0.1:1337").rstrip("/")
-        if os.environ.get("G4F_ENABLED", "1").strip() not in ("0", "false", "False"):
+        _g4f_enabled = (os.environ.get("G4F_ENABLED") or load_key("G4F_ENABLED") or "1").strip().lower()
+        if _g4f_enabled not in ("0", "false", "no", "off"):
             for slot_id, sub_url, model, tier in (
                 ("g4f/llm7", f"{g4f_base}/api/LLM7/chat/completions", "default", "g4f-llm7"),
                 ("g4f/kilo-free", f"{g4f_base}/api/KiloCode/chat/completions", "kilo-auto/free", "g4f-kilo-auto"),
@@ -1682,6 +1703,19 @@ class ProviderQueue:
             s["base_score"] = round(iq * 0.65 + spd * 0.25 + rel * 2.2 + code_b * 0.3, 2)
 
         slots.sort(key=lambda s: (s["priority"], -s["base_score"], -s["iq"], -s["speed"], s["id"]))
+        # Deterministic test harness hook (strictly restricted to STRIX_TEST_MODE=1)
+        if _is_test_mode():
+            mock_map_raw = os.environ.get("STRIX_MOCK_PROVIDER_URLS", "").strip()
+            if mock_map_raw:
+                try:
+                    mock_map = json.loads(mock_map_raw)
+                    if isinstance(mock_map, dict):
+                        for s in slots:
+                            prov = str(s.get("provider") or "")
+                            if prov in mock_map and str(mock_map[prov]).startswith("http://127.0.0.1:"):
+                                s["url"] = str(mock_map[prov])
+                except Exception:
+                    pass
         return slots
 
     def _cooldown_info(self, slot: dict, now: float) -> tuple[float, str] | None:
@@ -3291,7 +3325,7 @@ class StrixRouterHandler(BaseHTTPRequestHandler):
                     if headers_sent:
                         return
                     err_body = e.read()
-                    err_text = err_body.decode("utf-8", errors="replace")
+                    err_text = _redact_secrets(err_body.decode("utf-8", errors="replace"), (str(slot.get("api_key") or ""),))
                     ra = e.headers.get("Retry-After", "") if e.headers else ""
                     req_failed_attempts += 1
                     with QUEUE.lock:
@@ -3324,10 +3358,11 @@ class StrixRouterHandler(BaseHTTPRequestHandler):
                     req_failed_attempts += 1
                     with QUEUE.lock:
                         QUEUE.total_retry_attempts += 1
-                    QUEUE.mark_failure(slot, 502, str(e))
+                    safe_err = _redact_secrets(str(e), (str(slot.get("api_key") or ""),))
+                    QUEUE.mark_failure(slot, 502, safe_err)
                     try:
                         from nexus.observability import get_observer
-                        es = str(e)
+                        es = safe_err
                         el = es.lower()
                         ecls = "timeout" if ("timed out" in el or "timeout" in el) else ("invalid_response" if ("empty/junk" in el or "zero-tool-call" in el or "json" in el) else "transport_error")
                         get_observer("strix-router").record_llm_request(

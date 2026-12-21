@@ -100,10 +100,11 @@ Everything above works **100% in OFFLINE MODE** with zero API keys. To add optio
 nano config/api_keys.env
 ```
 
-Replace **any one or more** `YOUR_*_API_KEY_HERE` placeholder with a free-tier key (leave the rest untouched — placeholders are skipped automatically):
-- **Groq:** `GROQ_API_KEY` (https://console.groq.com/keys)
-- **Google Gemini:** `GEMINI_API_KEY` (https://aistudio.google.com/apikey)
-- **OpenRouter:** `OPENROUTER_API_KEY` (https://openrouter.ai/keys)
+Replace **any one or more** `YOUR_*_HERE` placeholder with a free-tier key (leave the rest untouched — placeholders are skipped automatically):
 - **NVIDIA NIM:** `NVIDIA_API_KEY` (https://build.nvidia.com/)
+- **Google Gemini:** `GEMINI_API_KEY` (https://aistudio.google.com/apikey)
+- **Groq** *(fast free tier)*: `GROQ_API_KEY` (https://console.groq.com/keys)
+- **OpenRouter:** `OPENROUTER_API_KEY` (https://openrouter.ai/keys)
+- **Also supported:** `OPENCODE_API_KEY`, `ORCAROUTER_API_KEY`, `CEREBRAS_API_KEY`, `MISTRAL_API_KEY`, `SAMBANOVA_API_KEY`, `GITHUB_TOKEN`, `HF_TOKEN`, `COHERE_API_KEY`, plus optional keyless `POLLINATIONS_ENABLED=1` / local `G4F_ENABLED=0`.
 
 Then restart services (`./stop_strix.sh && ./start_strix.sh`) and run `mode` inside `strix` to confirm `AI-ASSISTED MODE`. If an upstream API fails, STRIX automatically recovers back to Offline guidance.

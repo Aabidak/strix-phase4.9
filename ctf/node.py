@@ -13,6 +13,8 @@ import base64
 import binascii
 import codecs
 import gzip
+import hashlib
+import http.cookiejar
 import io
 import json
 import math
@@ -78,8 +80,11 @@ class CTFIntelligenceNode:
         store = CTFMemoryStore(spec.project_id, base_root=self.base_root)
         started_at = utc_now()
 
-        # Runtime budget counters
+        # Runtime budget counters + isolated per-challenge HTTP cookie jar
         counters = {"tool_calls": 0, "http_requests": 0, "rounds": 0}
+        cookie_jar = http.cookiejar.CookieJar()
+        self._active_http_opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookie_jar))
+        self._active_cookie_jar = cookie_jar
         discovered_blobs: list[tuple[str, str, str]] = []  # (source, method, text)
         failed_strategies: set[str] = set()
         succeeded_strategies: list[str] = []
@@ -309,7 +314,7 @@ class CTFIntelligenceNode:
                 got_promising = False
                 if new_cands:
                     for nc in new_cands:
-                        v = self.flag_validator.validate_candidate(nc, spec)
+                        v = self.flag_validator.validate_candidate(nc, spec, http_opener=self._active_http_opener)
                         store.upsert_flag_candidate(v)
                         for idx, ac in enumerate(all_candidates):
                             if ac["candidate_id"] == v["candidate_id"]:
@@ -361,7 +366,7 @@ class CTFIntelligenceNode:
             })
             validated_list: list[dict[str, Any]] = []
             for cand in all_candidates:
-                vc = self.flag_validator.validate_candidate(cand, spec)
+                vc = self.flag_validator.validate_candidate(cand, spec, http_opener=self._active_http_opener)
                 store.upsert_flag_candidate(vc)
                 validated_list.append(vc)
             all_candidates = validated_list
@@ -523,18 +528,26 @@ class CTFIntelligenceNode:
         if counters["http_requests"] >= int(spec.budget.max_http_requests):
             return {"ok": False, "blocked": True, "reason": "http_budget_exceeded", "status": 0, "headers": {}, "body": ""}
         counters["http_requests"] += 1
-        req = urllib.request.Request(url, headers={"User-Agent": "STRIX-CTF-Node/1.0", "Connection": "close", **(extra_headers or {})})
+        hdrs_out = {"User-Agent": "STRIX-CTF-Node/1.0", "Connection": "close", **(extra_headers or {})}
+        sess_ck = str(getattr(spec.scope, "session_cookie", "") or "").strip()
+        if sess_ck and "Cookie" not in hdrs_out:
+            hdrs_out["Cookie"] = sess_ck
+        req = urllib.request.Request(url, headers=hdrs_out)
+        opener = getattr(self, "_active_http_opener", None)
+        open_fn = opener.open if opener is not None else urllib.request.urlopen
         try:
-            with urllib.request.urlopen(req, timeout=5) as r:
+            with open_fn(req, timeout=8) as r:
                 body = r.read(65536).decode("utf-8", errors="ignore")
                 hdrs = {k.lower(): v for k, v in r.headers.items()}
                 cookies = r.headers.get_all("Set-Cookie") or []
-                return {"ok": True, "status": r.status, "headers": hdrs, "cookies": cookies, "body": body}
+                cjar = getattr(self, "_active_cookie_jar", None)
+                ck_names = sorted({c.name for c in cjar}) if cjar is not None else []
+                return {"ok": True, "status": r.status, "final_url": r.geturl(), "headers": hdrs, "cookies": cookies, "session_cookie_names": ck_names, "body": body}
         except urllib.error.HTTPError as he:
             body = he.read(32768).decode("utf-8", errors="ignore") if he.fp else ""
-            return {"ok": True, "status": he.code, "headers": {k.lower(): v for k, v in (he.headers.items() if he.headers else [])}, "cookies": [], "body": body}
+            return {"ok": True, "status": he.code, "final_url": url, "headers": {k.lower(): v for k, v in (he.headers.items() if he.headers else [])}, "cookies": [], "session_cookie_names": [], "body": body}
         except Exception as exc:
-            return {"ok": False, "status": 0, "error": str(exc)[:180], "headers": {}, "cookies": [], "body": ""}
+            return {"ok": False, "status": 0, "error": str(exc)[:180], "headers": {}, "cookies": [], "session_cookie_names": [], "body": ""}
 
     def _strat_web_headers_cookies(self, spec: CTFChallengeSpec, store: CTFMemoryStore, task_id: str, sid: str, counters: dict[str, int]):
         if not spec.target_url:

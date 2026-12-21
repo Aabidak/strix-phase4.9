@@ -104,6 +104,8 @@ class CTFResultValidator:
         self,
         candidate: dict[str, Any],
         spec: CTFChallengeSpec,
+        *,
+        http_opener: Any | None = None,
     ) -> dict[str, Any]:
         out = dict(candidate)
         out["validation_status"] = "UNDER_VALIDATION"
@@ -123,7 +125,7 @@ class CTFResultValidator:
         import os as _fe_os
         val_sha = _fe_hl.sha256(val.encode("utf-8")).hexdigest()
         out["flag_sha256"] = val_sha
-        src_str = str(out.get("source") or out.get("evidence_source") or "").strip()
+        src_str = str(out.get("source") or out.get("source_location") or out.get("evidence_source") or "").strip()
         desc_txt = str(getattr(spec, "description", "") or "")
         prompt_leaked = bool(val and val in desc_txt)
         env_leaked = any(val and val in str(ev) for ev in _fe_os.environ.values())
@@ -186,24 +188,48 @@ class CTFResultValidator:
                 out["evidence_supported_only"] = True
                 return out
             try:
-                payload = json.dumps({"flag": val, "challenge_id": spec.challenge_id}).encode("utf-8")
+                ex_m = re.search(r"\b(LAB-\d{3,4})\b", f"{spec.target_url} {spec.title}", re.I)
+                payload_obj: dict[str, Any] = {"flag": val, "challenge_id": spec.challenge_id}
+                if "/api/student/flags/validate" in val_url:
+                    payload_obj["exercise_id"] = ex_m.group(1).upper() if ex_m else "AUTO"
+                payload = json.dumps(payload_obj).encode("utf-8")
+                hdrs = {"Content-Type": "application/json", "Connection": "close"}
+                sess_ck = str(getattr(spec.scope, "session_cookie", "") or "").strip()
+                if sess_ck:
+                    hdrs["Cookie"] = sess_ck
                 req = urllib.request.Request(
                     val_url,
                     data=payload,
-                    headers={"Content-Type": "application/json", "Connection": "close"},
+                    headers=hdrs,
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=5) as r:
+                open_fn = http_opener.open if http_opener is not None else urllib.request.urlopen
+                with open_fn(req, timeout=8) as r:
                     body = json.loads(r.read(8192).decode("utf-8", errors="ignore"))
                     is_ok = bool(body.get("valid") or body.get("correct") or body.get("ok"))
+                    detail = str(body.get("detail") or body.get("verdict") or body.get("reason") or "").strip()
                     out["validation_status"] = "VALID" if is_ok else "INVALID"
-                    out["validation_reason"] = (
-                        f"Confirmed VALID by authorized endpoint {val_url}."
-                        if is_ok else f"Rejected INVALID by authorized endpoint {val_url}."
-                    )
+                    if is_ok:
+                        out["validation_reason"] = f"Confirmed VALID by authorized endpoint {val_url}." + (f" ({detail})" if detail else "")
+                    else:
+                        # Clearly preserve anonymous-workspace / expired / wrong-session rejection detail!
+                        out["validation_reason"] = (
+                            f"Rejected INVALID by authorized endpoint {val_url}: {detail}"
+                            if detail else f"Rejected INVALID by authorized endpoint {val_url}."
+                        )
                     out["confidence"] = 0.99 if is_ok else 0.05
                     out["evidence_supported_only"] = False
                     return out
+            except urllib.error.HTTPError as exc:
+                err_txt = ""
+                try:
+                    err_txt = exc.read(2048).decode("utf-8", errors="ignore")
+                except Exception:
+                    pass
+                out["validation_status"] = "INCONCLUSIVE"
+                out["validation_reason"] = f"Authorized validation endpoint HTTP {exc.code} ({err_txt[:140] or exc.reason}); preserved as INCONCLUSIVE."
+                out["confidence"] = 0.45
+                return out
             except Exception as exc:
                 out["validation_status"] = "INCONCLUSIVE"
                 out["validation_reason"] = f"Authorized validation endpoint unreachable ({exc}); preserved as INCONCLUSIVE."
