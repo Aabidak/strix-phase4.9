@@ -631,6 +631,9 @@
       return `<span class="live-pill-tag"><span class="live-dot-mini" aria-hidden="true"></span>LIVE</span>`;
     }
     const s = String(status || "Standby").toLowerCase();
+    if (!s || s === "unknown" || s === "n/a") {
+      return `<span class="proj-status-tag st-muted">STANDBY</span>`;
+    }
     if (s === "completed" || s === "done" || s === "finished") {
       return `<span class="proj-status-tag st-done">DONE</span>`;
     }
@@ -647,6 +650,12 @@
       return `<span class="proj-status-tag st-err">FAILED</span>`;
     }
     return `<span class="proj-status-tag st-muted">${esc(s.toUpperCase().slice(0, 10))}</span>`;
+  }
+
+  function _normStandby(v, fallback) {
+    const s = String(v == null ? "" : v).trim();
+    if (!s || s.toUpperCase() === "UNKNOWN" || s.toUpperCase() === "N/A") return fallback;
+    return s;
   }
 
   function _cleanHostFromMeta(p) {
@@ -691,7 +700,7 @@
       const base = host ? `${host} · ${p.project_id}` : p.project_id;
       const lbl = p.is_live ? `● LIVE · ${base}` : base;
       return `<option value="${esc(p.project_id)}" ${p.project_id === state.projectId ? "selected" : ""}>${esc(lbl)}</option>`;
-    }).join("") || `<option value="">${esc(ov.project_id || "NO PROJECT")}</option>`;
+    }).join("") || `<option value="">${esc(_normStandby(ov.project_id, "No Active Session"))}</option>`;
 
     const curEntry = metaList.find((p) => p.project_id === state.projectId);
     const curIsLive = !!(ov.is_live_running || (curEntry && curEntry.is_live));
@@ -703,7 +712,7 @@
     const lblEl = $("project-picker-label");
     const menu = $("project-picker-menu");
     if (lblEl) {
-      const pidText = state.projectId || ov.project_id || "NO PROJECT";
+      const pidText = _normStandby(state.projectId || ov.project_id, "No Active Session");
       lblEl.innerHTML = curHost
         ? `<span class="picker-host">${esc(curHost)}</span><span class="picker-sep">·</span><span class="picker-pid">${esc(pidText)}</span>`
         : `<span class="picker-pid">${esc(pidText)}</span>`;
@@ -799,9 +808,9 @@
       if ($("hud-live-dot")) $("hud-live-dot").classList.add("idle");
     }
     renderProjectPicker(ov);
-    const targetTxt = ov.investigation?.target_host || ov.target_url || "—";
+    const targetTxt = _normStandby(ov.investigation?.target_host || ov.target_url, "Standby");
     $("hdr-target").textContent = _vbRedact(targetTxt);
-    $("hdr-target").title = _vbRedact(ov.target_url || targetTxt);
+    $("hdr-target").title = _vbRedact(_normStandby(ov.target_url, targetTxt));
   }
 
   async function initProjects() {
@@ -6899,7 +6908,7 @@
       if (hDot) hDot.classList.toggle("idle", !liveNow);
       const hMode = $("hud-mode-badge");
       if (hMode) {
-        const stTxt = String((state.overviewData && state.overviewData.run_status) || "READY").toUpperCase();
+        const stTxt = _normStandby(state.overviewData && state.overviewData.run_status, "STANDBY").toUpperCase();
         hMode.textContent = liveNow ? "LIVE STREAM" : `${stTxt} · SYNCED`;
         hMode.style.color = liveNow ? "#34D399" : "#94A3B8";
       }
@@ -7143,11 +7152,11 @@
     const c = ov.counts || {};
     const inv = ov.investigation || {};
     const live = isScanLiveNow();
-    const targetLbl = ov.target_label || inv.target_host || ov.target_url || "—";
-    const stageLbl = inv.current_stage || (live ? "Active Investigation" : "Snapshot Ready");
+    const targetLbl = _normStandby(ov.target_label || inv.target_host || ov.target_url, "No Active Target");
+    const stageLbl = inv.current_stage || (live ? "Active Investigation" : "CTF Standby · Ready");
 
     $("insp-kind").textContent = live ? "BRAIN CORTEX · LIVE TELEMETRY" : "BRAIN CORTEX · ARCHITECTURE BRIEF";
-    $("insp-title").textContent = targetLbl !== "UNKNOWN" ? targetLbl : "Autonomous Security Brain";
+    $("insp-title").textContent = _normStandby(targetLbl, "Autonomous Security Brain");
 
     const quickNodes = [
       { id: "intel:unified_brain", name: "UnifiedBrain Hub", sub: "Central Reasoning" },
@@ -7165,10 +7174,10 @@
       <div class="insp-card insp-card-accent">
         <div class="insp-card-title">
           <span>OPERATIONAL STATUS</span>
-          <span class="badge ${live ? "badge-live-pulse" : badgeClass(ov.run_status)}">${esc(live ? "LIVE RUNNING" : (ov.run_status || "READY").toUpperCase())}</span>
+          <span class="badge ${live ? "badge-live-pulse" : badgeClass(_normStandby(ov.run_status, "standby"))}">${esc(live ? "LIVE RUNNING" : _normStandby(ov.run_status, "STANDBY").toUpperCase())}</span>
         </div>
         <div class="insp-prose" style="font-weight:600;color:#F8FAFC;margin-bottom:4px;">${esc(stageLbl)}</div>
-        <div class="muted" style="font-size:11px;">Run <span class="mono">${esc(ov.run_id || "—")}</span> · Mode <span class="mono">${esc(inv.operating_mode || "—")}</span></div>
+        <div class="muted" style="font-size:11px;">Run <span class="mono">${esc(_normStandby(ov.run_id, "Standby"))}</span> · Mode <span class="mono">${esc(_normStandby(inv.operating_mode, "CTF Standby"))}</span></div>
       </div>
 
       <div class="cortex-brief-grid">
@@ -7945,7 +7954,7 @@
       state.metricsData = met;
       const c = ov.counts || {};
       const inv = ov.investigation || {};
-      $("ov-run-meta").textContent = `${ov.project_id} · ${ov.run_id} · ${ov.run_status}`;
+      $("ov-run-meta").textContent = `${_normStandby(ov.project_id, "CTF Standby")} · ${_normStandby(ov.run_id, "No Active Run")} · ${_normStandby(ov.run_status, "Standby")}`;
 
       // Investigation Overview Banner (Target, Mode, Stage, Truthful Task Progress Bar)
       const pct = inv.progress_pct != null ? Math.min(100, Math.max(0, Number(inv.progress_pct))) : 0;
@@ -7956,12 +7965,12 @@
         <div class="inv-banner-top">
           <div>
             <div class="kpi-label">AUTHORIZED TARGET</div>
-            <div class="inv-target">${esc(ov.target_url || "Standby")}</div>
+            <div class="inv-target">${esc(_normStandby(ov.target_url, "Standby"))}</div>
           </div>
           <div class="inv-pills">
-            <span class="badge badge-info">MODE: ${esc(inv.operating_mode || "Standby")}</span>
-            <span class="badge badge-violet">STAGE: ${esc(inv.current_stage || "Standby")}</span>
-            <span class="badge ${badgeClass(ov.run_status)}">DISCOVERY: ${esc(ov.run_status || "Standby")}</span>
+            <span class="badge badge-info">MODE: ${esc(_normStandby(inv.operating_mode, "CTF Standby"))}</span>
+            <span class="badge badge-violet">STAGE: ${esc(_normStandby(inv.current_stage, "Standby"))}</span>
+            <span class="badge ${badgeClass(_normStandby(ov.run_status, "standby"))}">DISCOVERY: ${esc(_normStandby(ov.run_status, "Standby"))}</span>
             ${(() => {
               const srs = (ov.lifecycle_accounting && ov.lifecycle_accounting.session_review_status) || {};
               const rcs = (ov.lifecycle_accounting && ov.lifecycle_accounting.review_completeness_summary) || {};

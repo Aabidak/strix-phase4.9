@@ -138,7 +138,11 @@
   // =========================================================================
   async function renderAssetInventoryP610(container, ctx) {
     _disposeCy();
-    const pid = (ctx && ctx.projectId) || "PRJ-1C6EB542";
+    const pid = String((ctx && ctx.projectId) || "").trim();
+    if (!pid || pid.toUpperCase() === "UNKNOWN") {
+      container.innerHTML = `<div class="state-box"><h4>No Active CTF Session Selected</h4><p>Start or select an operator CTF session (<code>bin/strix --session My_CTF_2026</code>) to inspect the asset inventory.</p></div>`;
+      return;
+    }
     container.innerHTML = `<div class="state-box"><h4>Loading Authorized Asset Inventory...</h4><p>Reading recorded project assets from <code>${_esc(pid)}/state.db</code> (?mode=ro).</p></div>`;
 
     let data = null;
@@ -484,7 +488,11 @@
   // =========================================================================
   async function renderEvidenceLineageP610(container, projectId) {
     _disposeCy();
-    const pid = projectId || "PRJ-1C6EB542";
+    const pid = String(projectId || "").trim();
+    if (!pid || pid.toUpperCase() === "UNKNOWN") {
+      container.innerHTML = `<div class="state-box"><h4>No Active CTF Session Selected</h4><p>Start or select an operator CTF session (<code>bin/strix --session My_CTF_2026</code>) to inspect evidence lineage.</p></div>`;
+      return;
+    }
     container.innerHTML = `<div class="muted-xs">Building 7-layer Evidence Lineage DAG from stored SQLite records...</div>`;
 
     let data = null;
@@ -668,7 +676,11 @@
   // =========================================================================
   async function renderTrafficInspectorP610(container, ctx) {
     _disposeCy();
-    const pid = (ctx && ctx.projectId) || "PRJ-1C6EB542";
+    const pid = String((ctx && ctx.projectId) || "").trim();
+    if (!pid || pid.toUpperCase() === "UNKNOWN") {
+      container.innerHTML = `<div class="state-box"><h4>No Active CTF Session Selected</h4><p>Start or select an operator CTF session (<code>bin/strix --session My_CTF_2026</code>) to inspect the asset inventory.</p></div>`;
+      return;
+    }
     const embedded = Boolean(ctx && ctx.embedded);
     let curPage = 1, curQ = "", curMethod = "", curStatus = "", curCT = "";
     let selectedItem = null;
@@ -857,7 +869,11 @@
   // 4. DOCUMENTATION STUDIO ARCHIVE & EVIDENCE ATTACHMENTS (Section 18)
   // =========================================================================
   async function renderDocsArchiveP610(container, projectId) {
-    const pid = projectId || "PRJ-1C6EB542";
+    const pid = String(projectId || "").trim();
+    if (!pid || pid.toUpperCase() === "UNKNOWN") {
+      container.innerHTML = `<div class="state-box"><h4>No Active CTF Session Selected</h4><p>Start or select an operator CTF session (<code>bin/strix --session My_CTF_2026</code>) to inspect archived reports and evidence attachments.</p></div>`;
+      return;
+    }
     container.innerHTML = `<div class="muted-xs">Loading Documentation Archive, Retention Policy &amp; Evidence Attachments...</div>`;
     let data = null;
     try {

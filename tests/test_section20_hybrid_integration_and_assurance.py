@@ -610,7 +610,12 @@ class TestLiveBrowserCDPResourcesAndRollback:
             cdp("Network.enable")
             cdp("Log.enable")
 
-            for url in (f"http://127.0.0.1:{dp}/", f"http://127.0.0.1:{dp}/#ctf", f"http://127.0.0.1:{bp}/brain"):
+            for url in (
+                f"http://127.0.0.1:{dp}/",
+                f"http://127.0.0.1:{dp}/#ctf",
+                f"http://127.0.0.1:{dp}/#architecture-graph",
+                f"http://127.0.0.1:{bp}/brain",
+            ):
                 console_errs = []
                 net_errs = []
                 cdp("Page.navigate", {"url": url})

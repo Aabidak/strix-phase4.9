@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import threading
@@ -1507,6 +1508,37 @@ def _boot_time() -> float:
     return _BOOT_TS_CACHE or time.time()
 
 
+def _process_belongs_to_install_root(
+    own_root: str,
+    cmd: str,
+    cwd_str: str = "",
+    exe_str: str = "",
+) -> bool:
+    """Strict directory-boundary check so sibling roots (e.g. strix-ctf vs strix-ctf-rc3) never match."""
+    root_clean = str(own_root or "").rstrip(os.sep)
+    if not root_clean:
+        return False
+    for path_val in (cwd_str, exe_str):
+        p = str(path_val or "").strip()
+        if p == root_clean or p.startswith(root_clean + os.sep):
+            return True
+    try:
+        tokens = shlex.split(cmd)
+    except ValueError:
+        tokens = str(cmd or "").split()
+    for tok in tokens:
+        t = str(tok or "").strip().strip("\"'")
+        if not t:
+            continue
+        candidates = [t]
+        if "=" in t:
+            candidates.append(t.split("=", 1)[1].strip().strip("\"'"))
+        for cand in candidates:
+            if cand == root_clean or cand.startswith(root_clean + os.sep):
+                return True
+    return False
+
+
 def _scan_strix_processes_proc() -> list[dict[str, Any]]:
     """Pure Linux /proc scanner for THIS installation's STRIX CTF daemons only (strict installation isolation)."""
     now = time.time()
@@ -1544,14 +1576,15 @@ def _scan_strix_processes_proc() -> list[dict[str, Any]]:
             pid = int(entry.name)
             # Enforce strict installation isolation: never surface Enterprise (.strix) or sibling install processes.
             if pid != os.getpid():
-                belongs_here = own_root in cmd
-                if not belongs_here:
-                    try:
-                        cwd_str = str((entry / "cwd").resolve())
-                        belongs_here = cwd_str == own_root or cwd_str.startswith(own_root + os.sep)
-                    except OSError:
-                        belongs_here = False
-                if not belongs_here:
+                try:
+                    cwd_str = str((entry / "cwd").resolve())
+                except OSError:
+                    cwd_str = ""
+                try:
+                    exe_str = str((entry / "exe").resolve())
+                except OSError:
+                    exe_str = ""
+                if not _process_belongs_to_install_root(own_root, cmd, cwd_str=cwd_str, exe_str=exe_str):
                     continue
             rss_mib = pss_mib = anon_mib = file_mib = priv_dirty_mib = shared_mib = 0.0
             smaps = entry / "smaps_rollup"
@@ -1850,7 +1883,7 @@ def build_detailed_resources() -> dict[str, Any]:
             "total_rss_mib": strix_total_rss,
             "total_pss_mib": strix_total_pss,
             "processes": procs,
-            "cgroup_explanation": "Systemd cgroup memory.current includes kernel reclaimable SQLite filesystem page cache across 155+ project DBs; actual process private footprint is shown by RSS/PSS/Anon.",
+            "cgroup_explanation": "Systemd cgroup memory.current includes kernel reclaimable SQLite filesystem page cache across local SQLite knowledge & session databases; actual process private footprint is shown by RSS/PSS/Anon.",
         },
         "ephemeral_pdf_worker": pdf_worker_stats,
         "database_footprint": _compute_db_footprint(),

@@ -14,6 +14,7 @@ export STRIX_RUN_DIR="${STRIX_HOME}/run"
 mkdir -p "$STRIX_RUN_DIR" "${STRIX_HOME}/strix_runs" "${STRIX_HOME}/ctf_projects" "${STRIX_HOME}/logs"
 STRIX_PYTHON="${STRIX_HOME}/.venv/bin/python"
 [[ -x "$STRIX_PYTHON" ]] || STRIX_PYTHON="$(command -v python3)"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 export PYTHONPATH="${STRIX_HOME}${PYTHONPATH:+:$PYTHONPATH}"
 
 # Resolve dedicated CTF ports (default 9192/9195/9196; strictly refuses Enterprise 9092/9095/9096)
@@ -56,6 +57,30 @@ while [[ $# -gt 0 ]]; do
             export STRIX_CTF_SESSION="${1#--session=}"
             shift
             ;;
+        --ctf-category)
+            if [[ $# -lt 2 ]]; then
+                echo "[ERROR] --ctf-category requires a category name." >&2
+                exit 2
+            fi
+            export STRIX_CTF_CATEGORY="$2"
+            shift 2
+            ;;
+        --ctf-category=*)
+            export STRIX_CTF_CATEGORY="${1#--ctf-category=}"
+            shift
+            ;;
+        --desktop-dir)
+            if [[ $# -lt 2 ]]; then
+                echo "[ERROR] --desktop-dir requires a directory path." >&2
+                exit 2
+            fi
+            export STRIX_CTF_DESKTOP_DIR="$2"
+            shift 2
+            ;;
+        --desktop-dir=*)
+            export STRIX_CTF_DESKTOP_DIR="${1#--desktop-dir=}"
+            shift
+            ;;
         *)
             _CTF_PASSTHROUGH_ARGS+=("$1")
             shift
@@ -84,7 +109,7 @@ if [[ -z "${STRIX_SKILLS_DIR:-}" || "${STRIX_SKILLS_DIR}" == *"/.strix"* || "${S
     export STRIX_SKILLS_DIR="${STRIX_HOME}/skills"
 fi
 
-# Load credentials securely from environment or ~/.strix/config/cli-config.json (0600) — never hardcode secrets in launchers
+# Load credentials securely from environment, optional 0600 private config, or STRIX_CTF_HOME/config/cli-config.json (never ~/.strix)
 _load_strix_secret() {
     local key_name="$1"
     local cur_val="${!key_name:-}"
@@ -92,7 +117,33 @@ _load_strix_secret() {
         printf '%s' "$cur_val"
         return 0
     fi
-    "$STRIX_PYTHON" -c 'import json,sys; import os; p=os.path.join(os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME")), "config/cli-config.json"); d=json.load(open(p)); print((d.get("env") or {}).get(sys.argv[1], ""), end="")' "$key_name" 2>/dev/null || true
+    "$STRIX_PYTHON" -c '
+import json, os, re, sys
+key = sys.argv[1]
+home = os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME") or "")
+if not home or "/.strix" in home.replace("\\", "/") or home.rstrip("/").endswith(".strix"):
+    sys.exit(0)
+priv_override = os.environ.get("STRIX_PRIVATE_CONFIG", "").strip()
+cands = []
+if priv_override:
+    cands.append(os.path.expanduser(priv_override))
+cands.extend([
+    os.path.join(home, "config", "cli-config.private.json"),
+    os.path.join(home, "config", "cli-config.json"),
+])
+ph_rx = re.compile(r"^(?:YOUR_[A-Z0-9_]+_HERE|REPLACE_WITH_|PUT_YOUR_|CHANGE_ME|PASTE_YOUR_|<[^>]+>)", re.I)
+for p in cands:
+    if not os.path.isfile(p):
+        continue
+    try:
+        d = json.load(open(p, encoding="utf-8"))
+        val = str((d.get("env") or {}).get(key) or "").strip()
+        if val and not ph_rx.match(val):
+            print(val, end="")
+            sys.exit(0)
+    except Exception:
+        continue
+' "$key_name" 2>/dev/null || true
 }
 
 # Determine backend based on STRIX_LLM
@@ -153,23 +204,23 @@ BOUNTY_TOOL="${STRIX_HOME}/bugbounty/cli.py"
 # Bug Bounty Program Profiles, JS/API Intel, VRT & Submission Quality CLI
 if [[ "$1" == "bounty" || "$1" == "bugbounty" ]]; then
     shift
-    exec python3 "$BOUNTY_TOOL" "$@"
+    exec "$STRIX_PYTHON" "$BOUNTY_TOOL" "$@"
 fi
 
 # Live Token Usage subcommand (strix tokens / strix --tokens / strix -T)
 if [[ "$1" == "tokens" || "$1" == "--tokens" || "$1" == "-T" ]]; then
     shift
-    exec python3 "$TOKEN_MONITOR" "$@"
+    exec "$STRIX_PYTHON" "$TOKEN_MONITOR" "$@"
 fi
 
 # Whole-Enterprise Portfolio Rollup & Multi-Domain Batch Scaling
 if [[ "$1" == "portfolio" ]]; then
     shift
-    exec python3 "$PORTFOLIO_TOOL" rollup "$@"
+    exec "$STRIX_PYTHON" "$PORTFOLIO_TOOL" rollup "$@"
 fi
 if [[ "$1" == "batch" ]]; then
     shift
-    exec python3 "$PORTFOLIO_TOOL" batch "$@"
+    exec "$STRIX_PYTHON" "$PORTFOLIO_TOOL" batch "$@"
 fi
 
 # In-place Pause / Resume CLI helpers (strix pause | strix resume [run_name])
@@ -243,106 +294,64 @@ fi
 # Interactive Settings & Assessment Control Center subcommand (`strix settings` / `strix --settings`)
 if [[ "${1:-}" == "settings" || "${1:-}" == "--settings" ]]; then
     shift
-    exec python3 ${STRIX_HOME}/nexus/methodology_selector.py "$@"
+    exec "$STRIX_PYTHON" ${STRIX_HOME}/nexus/methodology_selector.py "$@"
 fi
 
 # Authenticated mid-run dynamic scope update (`strix scope-update` / `strix-nexus scope-update`)
 if [[ "${1:-}" == "scope-update" ]]; then
     shift
     export PYTHONPATH="${STRIX_HOME}${PYTHONPATH:+:$PYTHONPATH}"
-    exec python3 -m nexus.cli scope-update "$@"
+    exec "$STRIX_PYTHON" -m nexus.cli scope-update "$@"
 fi
 
 # Show custom Strix launcher options alongside strix.real --help
 if [[ "$1" == "--help" || "$1" == "-h" ]]; then
     ${STRIX_HOME}/bin/strix.real "$@"
     rc=$?
-    cat <<'EOF'
+cat <<EOF
 
-strix universal & custom assessment options:
-  strix -t <target>     Universal intelligent assessment (Scope/Auth gate ->
-                        Settings & Assessment Control Center -> 16-Agent
-                        Knowledge Graph -> Live Strix HUD -> Validation ->
-                        35-Sheet Master Workbook + 15x5 Reports + Dashboard)
-  strix settings        Open the Cyberpunk Interactive Settings & Assessment
-                        Control Center anytime before starting a scan (configure
-                        PASSIVE / ACTIVE / FULL mode, 180 methodologies & profiles)
-  F2 (inside Strix)     Open the floating Settings & Assessment Control Center
-                        during a live scan (or click the neon SETTINGS button on
-                        the top HUD bar); applies changes safely to pending tasks
-  --profile <mode>      Assessment profile: auto | enterprise | bugbounty
-  --auth-profile <file> Optional chmod-600 JSON of synthetic test accounts for
-                        authenticated role/boundary checks (in-memory only;
-                        never written to logs or reports)
-  --passive-only        Passive/safe discovery, Knowledge Graph, Hypotheses &
-                        deliverables only (zero intrusive active testing)
-  --report              Rebuild validated 35-sheet Workbook, 15x5 Reports &
-                        13-section SVG Nexus Dashboard for target
-  --resume [RUN_NAME]   Open interactive grouped Last-Run & Target Resume Browser
-                        (or pass RUN_NAME / combine with -t <target> directly;
-                        use --resume --json to inspect grouped runs as JSON)
-  --fresh               Force a fresh assessment run (new run_id, re-executes all
-                        selected methodologies without skipping prior-run phases)
-  --rerun <ids>         Selectively rerun comma-separated methodology IDs while
-                        preserving unrelated completed work in the same run
-  F9 (inside Strix)     Instant in-place PAUSE / RESUME in the exact same Strix
-                        window (top HUD turns amber PAUSED; 0 tokens burned;
-                        press F9 again to resume from exact checkpoint!)
-  strix pause           Pause active Strix scan in-place from another terminal
-  strix resume [run]    Resume a paused live scan in-place, or auto-resume the
-                        latest saved run with full HUD & Desktop Sync
-  strix portfolio       Rebuild ~/Desktop/Strix-Reports/ENTERPRISE_PORTFOLIO_DASHBOARD.html
-                        aggregating ALL assessed domains into one CISO command center
-  strix batch <file> [--parallel 1-3] [--instruction "..."]
-                        Scale authorized multi-domain enterprise assessments from a
-                        target list file with live Portfolio Dashboard updates
+STRIX CTF v8.2.2 Native Hybrid — launcher & session options:
+  strix --session <NAME> [-t <target>] [--ctf-category <cat>]
+                        Start or resume an operator-named CTF session under
+                        ~/Desktop/Strix_ctf-8.2.2-hybrid-ctf/<NAME>/ (no wizard;
+                        never creates legacy domain-report folders).
+                        Verified findings export as ChallengeN_<AgentName>.md.
+  strix -t <target>     Run native Hybrid STRIX CTF against an authorized local
+                        or lab target with automatic CTF skill selection,
+                        isolated ports (${STRIX_CTF_ROUTER_PORT}/${STRIX_CTF_DASHBOARD_PORT}/${STRIX_CTF_BRAIN_PORT}),
+                        independent AG-12 verification, and Desktop sync.
+  --desktop-dir <dir>   Override Desktop output root (default: OS Desktop dir)
+  --ctf-category <cat>  Hint CTF domain (web, crypto, forensics, rev, pwn, misc,
+                        network, osint) for automatic skill & specialist routing
+  --workspace-file <p>  Attach an approved local challenge artifact into workspace
+  strix settings        Open the interactive Settings & Control Center
+  F2 (inside Strix)     Open the live floating Settings panel inside tmux HUD
+  F9 (inside Strix)     Pause / resume the active session in-place (0 tokens)
+  strix pause           Pause an active STRIX CTF session from another terminal
+  strix resume [run]    Resume a paused session or select from previous runs
   strix tokens [--once|--json|--reset]
-                        Open the live real-time token usage dashboard (or
-                        snapshot/reset session counters). Web UI:
-                        http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui
-  --live-tokens         Launch a companion live token usage monitor alongside
-                        the scan (tmux split pane or Kitty window) and save
-                        TOKEN_USAGE.{json,md} to ~/Desktop/Strix-Reports/<domain>/
-  --mode {enterprise-vapt,bug-bounty}
-                        Select STRIX operating mode (Enterprise VAPT vs.
-                        Bug Bounty Hunting — sharing the same reasoning engine,
-                        KB, tool ecosystem, and Desktop archive)
-  --program <slug>      Bind a Bug Bounty scan to a program scope profile
-                        (optional operator-defined scope profile; bugbounty excluded in CTF edition)
-                        strict pre-scan scope checks
+                        Inspect live token usage (Web UI:
+                        http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui)
+  --live-tokens         Open a companion live token usage monitor alongside run
   --auth-mode {operator,strict,lab}
-                        Select authorization mode: operator (direct explicit CLI
-                        target without persistent registration; default), strict
-                        (require persistent engagement / --program / STRIX_AUTH_REF),
-                        or lab (isolated RFC1918/loopback targets only)
+                        Authorization mode: operator (default), strict, or lab
+                        (loopback/RFC1918 targets only)
   --strict-auth         Shorthand for --auth-mode strict (also: --operator-mode,
                         --lab-mode; conflicting auth flags fail closed)
-  --allow-all, --full-scope
-                        Convenience full-target mode within approved engagement
-                        boundaries: enables *.domain subdomains (unless restricted
-                        by --program), ports 1-65535 (unless --approved-ports is
-                        specified), schemes (http,https,ws,wss,tcp,udp), intrusive
-                        Kali/Caido tools, passive CT/DNS/OSINT/CVE reference lookups,
-                        and all 180 methodologies (conflicts with --passive-only)
-  --allow-subdomains    Authorize *.domain subdomains + HTTP/HTTPS (80,443) within
-                        approved engagement boundaries
-  --approved-schemes <csv>
-                        Comma-separated approved schemes on authorized hosts
-                        (e.g., http,https or http,https,ws,wss,tcp,udp)
-  --approved-ports <csv|all>
-                        Comma-separated approved ports on authorized hosts
-                        (e.g., 80,443,8080 or all / 1-65535)
-  --ctf, --ctf-mode     Enable opt-in isolated CTF Intelligence Node MCP server
-                        (strix-ctf-intelligence-node) and CTF artifact workflows
+  --auth-profile <file> Optional 0600 JSON of synthetic test accounts (in-memory)
+  --passive-only        Passive/safe analysis, KB retrieval & reporting only
+  --fresh               Start a fresh run ID without reusing prior phase state
+  --rerun <ids>         Selectively rerun comma-separated methodology IDs
+  --report              Rebuild session reports and evidence manifests
+  --ctf, --ctf-mode     Keep isolated CTF Intelligence MCP servers mounted
   strix scope-update <project_id> --reason "..." [options]
-                        Authenticated host-only mid-run scope update (--run-id,
-                        --add-subdomain, --remove-subdomain, --add-excluded,
-                        --enable-passive, --disable-passive, --allow-third-party;
-                        also available via strix-nexus scope-update)
-  strix scan <target>   Start an assessment directly against an explicit target
-  strix bounty <cmd>    Manage bug bounty program profiles, strict scope checks,
-                        JS/API intelligence, Bugcrowd VRT lookups, duplicate
-                        detection & 7-gate submission quality reports
+                        Authenticated host-only mid-run scope update
+  strix scan <target>   Shorthand to launch against an explicit lab target
+
+Automatic skill selection:
+  When --skills is omitted, STRIX CTF invokes skill_selector.py automatically
+  using target, --ctf-category, and instruction hints (capped to keep prompts
+  lean; specialists load domain skills dynamically via load_skill / MCP).
 EOF
     exit "$rc"
 fi
@@ -744,13 +753,13 @@ RESUME_PICKER="${STRIX_HOME}/nexus/resume_picker.py"
 if [[ -f "$RESUME_PICKER" ]]; then
     if $universal_resume && ! $has_resume && ! $has_target; then
         if $resume_list_json; then
-            exec python3 "$RESUME_PICKER" --list-json
+            exec "$STRIX_PYTHON" "$RESUME_PICKER" --list-json
         fi
         if $is_non_interactive || [[ ! -t 0 || ! -t 1 ]]; then
             echo "[STRIX] Interactive grouped resume browser requires a TTY. Use 'strix -r <run_name>' or 'strix --resume --json'." >&2
             exit 2
         fi
-        picked_json="$(python3 "$RESUME_PICKER")"
+        picked_json="$("$STRIX_PYTHON" "$RESUME_PICKER")"
         pick_rc=$?
         if [[ "$pick_rc" -eq 10 ]]; then
             echo "[Strix] Resume cancelled." >&2
@@ -791,7 +800,7 @@ if [[ -f "$RESUME_PICKER" ]]; then
         fi
         echo "[Strix Resume] Selected '${resume_run_name}' (target=${primary_target:-unbound}, cwd=${PWD})" >&2
     elif $has_resume && [[ -n "$resume_run_name" ]]; then
-        _res_json="$(python3 "$RESUME_PICKER" --resolve "$resume_run_name" 2>/dev/null || true)"
+        _res_json="$("$STRIX_PYTHON" "$RESUME_PICKER" --resolve "$resume_run_name" 2>/dev/null || true)"
         if [[ -n "$_res_json" ]]; then
             _res_found="$("$STRIX_PYTHON" -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("found") else "0")' "$_res_json" 2>/dev/null || echo "0")"
             if [[ "$_res_found" == "1" ]]; then
@@ -841,6 +850,9 @@ if [[ "${STRIX_DESKTOP_SYNC:-1}" != "0" && "${STRIX_DRY_RUN:-0}" != "1" && -z "$
             echo "[Strix Desktop] Domain folder ready: ${desktop_dir}" >&2
         fi
     fi
+elif [[ "${STRIX_DESKTOP_SYNC:-1}" != "0" && "${STRIX_DRY_RUN:-0}" != "1" && -n "${STRIX_CTF_SESSION:-}" ]]; then
+    desktop_baseline="$("$STRIX_PYTHON" -c 'import json,os,sys; from pathlib import Path; rd=Path(sys.argv[1]); print(json.dumps(sorted(d.name for d in rd.iterdir() if d.is_dir()) if rd.is_dir() else []))' "$RUNS_DIR" 2>/dev/null || echo '[]')"
+    desktop_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 fi
 
 if [[ -n "$auth_profile_path" ]]; then
@@ -1065,10 +1077,40 @@ if [[ "${STRIX_RAW:-0}" != "1" ]] && $has_target && ! $has_resume; then
     if [[ -f "$SKILL_SELECTOR" ]]; then
         if [[ -n "$user_instr_text" ]]; then
             selector_args+=("--instruction" "$user_instr_text")
+            if [[ -n "${STRIX_CTF_CATEGORY:-}" ]]; then
+                selector_args+=("--ctf-category" "$STRIX_CTF_CATEGORY")
+            fi
+        elif [[ "${STRIX_CTF_MODE:-1}" == "1" ]]; then
+            _auto_ctx=""
+            [[ -n "${STRIX_CTF_CATEGORY:-}" ]] && _auto_ctx+="category:${STRIX_CTF_CATEGORY} "
+            [[ -n "${sync_target_args[*]:-}" ]] && _auto_ctx+="${sync_target_args[*]} "
+            [[ -n "${STRIX_CTF_SESSION:-}" ]] && _auto_ctx+="session:${STRIX_CTF_SESSION} "
+            _wf_hints=""
+            _wf_next=false
+            for _wa in "${args[@]}"; do
+                if $_wf_next; then
+                    _wf_hints+="$(basename "${_wa%%:*}") "
+                    _wf_next=false
+                    continue
+                fi
+                case "$_wa" in
+                    --workspace-file) _wf_next=true ;;
+                    --workspace-file=*) _wf_val="${_wa#--workspace-file=}"; _wf_hints+="$(basename "${_wf_val%%:*}") " ;;
+                esac
+            done
+            _auto_ctx+="$_wf_hints"
+            if [[ -n "${_auto_ctx// /}" ]]; then
+                selector_args+=("--instruction" "${_auto_ctx}")
+            fi
+            if [[ -n "${STRIX_CTF_CATEGORY:-}" ]]; then
+                selector_args+=("--ctf-category" "$STRIX_CTF_CATEGORY")
+            fi
         fi
 
         if [[ -n "$desktop_dir" ]]; then
             selector_args+=("--desktop-dir" "$desktop_dir")
+        elif [[ -n "${STRIX_CTF_SESSION_DIR:-}" ]]; then
+            selector_args+=("--desktop-dir" "$STRIX_CTF_SESSION_DIR")
         fi
 
         if [[ -n "$operating_mode" && "$operating_mode" != "auto" ]]; then
@@ -1084,7 +1126,7 @@ if [[ "${STRIX_RAW:-0}" != "1" ]] && $has_target && ! $has_resume; then
             selector_args+=("--write-instruction" "$AUTO_INSTR_FILE")
         fi
 
-        sel_json="$(python3 "$SKILL_SELECTOR" --skills-dir "$STRIX_SKILLS_DIR" "${selector_args[@]}" 2>/dev/null || true)"
+        sel_json="$("$STRIX_PYTHON" "$SKILL_SELECTOR" --skills-dir "$STRIX_SKILLS_DIR" "${selector_args[@]}" 2>/dev/null || true)"
         if [[ -n "$sel_json" ]]; then
             auto_mode="$("$STRIX_PYTHON" -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("mode",""))' "$sel_json" 2>/dev/null || true)"
             auto_skills="$("$STRIX_PYTHON" -c 'import json,sys; d=json.loads(sys.argv[1]); print(",".join(d.get("skills",[])))' "$sel_json" 2>/dev/null || true)"
@@ -1315,17 +1357,17 @@ fi
 if [[ -f "$TOKEN_MONITOR" ]] && ( $has_target || $has_resume || [[ -n "${INTERACTIVE_SESSION_FILE:-}" ]] ); then
     if [[ "$ORIG_STRIX_LLM" == auto/* || "$ORIG_STRIX_LLM" == "auto" ]]; then
         if ! $has_resume && ! pgrep -x strix.real >/dev/null 2>&1; then
-            python3 "$TOKEN_MONITOR" --reset >/dev/null 2>&1 || true
+            "$STRIX_PYTHON" "$TOKEN_MONITOR" --reset >/dev/null 2>&1 || true
         fi
         if $live_tokens; then
             if [[ -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
-                tmux split-window -d -v -p 35 "python3 '$TOKEN_MONITOR'" >/dev/null 2>&1 || true
+                tmux split-window -d -v -p 35 "'$STRIX_PYTHON' '$TOKEN_MONITOR'" >/dev/null 2>&1 || true
                 echo "[Strix Tokens] Live token monitor opened in tmux split pane (Web UI: http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui)" >&2
             elif [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && command -v kitty >/dev/null 2>&1; then
-                nohup kitty --title "Strix Live Token Usage" -e python3 "$TOKEN_MONITOR" >/dev/null 2>&1 &
+                nohup kitty --title "Strix Live Token Usage" -e "$STRIX_PYTHON" "$TOKEN_MONITOR" >/dev/null 2>&1 &
                 echo "[Strix Tokens] Live token monitor opened in Kitty window (Web UI: http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui)" >&2
             elif [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && command -v gnome-terminal >/dev/null 2>&1; then
-                nohup gnome-terminal --title="Strix Live Token Usage" -- python3 "$TOKEN_MONITOR" >/dev/null 2>&1 &
+                nohup gnome-terminal --title="Strix Live Token Usage" -- "$STRIX_PYTHON" "$TOKEN_MONITOR" >/dev/null 2>&1 &
                 echo "[Strix Tokens] Live token monitor opened in terminal window (Web UI: http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui)" >&2
             else
                 echo "[Strix Tokens] Run 'strix tokens' in another terminal or open http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui" >&2
@@ -1409,7 +1451,7 @@ _run_strix_with_hud() {
     # FAIL-CLOSED CLI TARGET CONSISTENCY GATE (before egress guard or strix.real launches!)
     local _auth_cli_target="${primary_target:-${uh_cli_target:-}}"
     if [[ -n "$_auth_cli_target" && -n "$_scope_manifest_file" && -f "$_scope_manifest_file" ]]; then
-        if ! python3 - "$_auth_cli_target" "${uh_run_target:-}" "$_scope_manifest_file" "${universal_project_dir:-}" "${universal_run_id:-}" <<'PYCONS'
+        if ! "$STRIX_PYTHON" - "$_auth_cli_target" "${uh_run_target:-}" "$_scope_manifest_file" "${universal_project_dir:-}" "${universal_run_id:-}" <<'PYCONS'
 import json, sys
 from pathlib import Path
 sys.path.insert(0, os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME")))
@@ -1439,7 +1481,7 @@ PYCONS
     fi
     # Safe verification mode (STRIX_DRY_RUN=1): print exact resolved argv & native artifacts without spawning strix.real
     if [[ "${STRIX_DRY_RUN:-0}" == "1" ]]; then
-        python3 - "${universal_project_id:-}" "${universal_project_dir:-}" "${universal_run_id:-}" "${uh_brief:-}" "${uh_meth_plan:-}" "$_egress_guard_enabled" "$_egress_guard_script" "$_scope_manifest_file" "$_docker_guard_enabled" "$_docker_ctrl_script" "$_netns_available" "$_auth_cli_target" "${uh_run_target:-}" "${uh_saved_project_target:-}" "$@" <<'PYDRY'
+        "$STRIX_PYTHON" - "${universal_project_id:-}" "${universal_project_dir:-}" "${universal_run_id:-}" "${uh_brief:-}" "${uh_meth_plan:-}" "$_egress_guard_enabled" "$_egress_guard_script" "$_scope_manifest_file" "$_docker_guard_enabled" "$_docker_ctrl_script" "$_netns_available" "$_auth_cli_target" "${uh_run_target:-}" "${uh_saved_project_target:-}" "$@" <<'PYDRY'
 import json, sys
 print(json.dumps({
     "dry_run": True,
@@ -1485,7 +1527,7 @@ PYDRY
         chmod 700 "${_guard_run_dir}/docker"
         _guard_port_file="${_guard_run_dir}/egress.port"
         _egress_unix_sock="${_guard_run_dir}/egress/egress.sock"
-        python3 "$_egress_guard_script" --project-dir "$universal_project_dir" --scope-file "$_scope_manifest_file" --cli-target "${_auth_cli_target:-}" --run-id "${universal_run_id:-}" --host 0.0.0.0 --port 0 --port-file "$_guard_port_file" --unix-socket "$_egress_unix_sock" >/dev/null 2>"${_guard_run_dir}/egress_guard.err" &
+        "$STRIX_PYTHON" "$_egress_guard_script" --project-dir "$universal_project_dir" --scope-file "$_scope_manifest_file" --cli-target "${_auth_cli_target:-}" --run-id "${universal_run_id:-}" --host 0.0.0.0 --port 0 --port-file "$_guard_port_file" --unix-socket "$_egress_unix_sock" >/dev/null 2>"${_guard_run_dir}/egress_guard.err" &
         _guard_pid=$!
         for _w in $(seq 1 30); do
             kill -0 "$_guard_pid" 2>/dev/null || break
@@ -1519,7 +1561,7 @@ PYDRY
         export no_proxy="$NO_PROXY"
         # Propagate live run-scoped egress Unix socket & netns enforcement into strix-live-intelligence MCP config
         if [[ -n "${STRIX_MCP_CONFIG:-}" && -f "${STRIX_MCP_CONFIG:-}" ]]; then
-            python3 - "${STRIX_MCP_CONFIG}" "$_egress_unix_sock" "${STRIX_NETNS_ENFORCED:-0}" "$STRIX_EGRESS_PROXY" <<'PYMCPENV' 2>/dev/null || true
+            "$STRIX_PYTHON" - "${STRIX_MCP_CONFIG}" "$_egress_unix_sock" "${STRIX_NETNS_ENFORCED:-0}" "$STRIX_EGRESS_PROXY" <<'PYMCPENV' 2>/dev/null || true
 import json, sys
 from pathlib import Path
 p = Path(sys.argv[1])
@@ -1568,7 +1610,7 @@ PYMCPENV
             export STRIX_DOCKER_NETWORK_MODE="$_docker_net_mode"
             export STRIX_CAIDO_MODE="$_caido_ctrl_mode"
             export STRIX_DISABLE_PROXY="$_disable_proxy_eff"
-            python3 "$_docker_ctrl_script" --project-dir "$universal_project_dir" --egress-sock "$_egress_unix_sock" --listen-sock "$_docker_guard_sock" --ready-file "$_docker_ctrl_ready" --caido-mode "$_caido_ctrl_mode" --network-mode "$_docker_net_mode" >/dev/null 2>"${_guard_run_dir}/docker_ctrl.err" &
+            "$STRIX_PYTHON" "$_docker_ctrl_script" --project-dir "$universal_project_dir" --egress-sock "$_egress_unix_sock" --listen-sock "$_docker_guard_sock" --ready-file "$_docker_ctrl_ready" --caido-mode "$_caido_ctrl_mode" --network-mode "$_docker_net_mode" >/dev/null 2>"${_guard_run_dir}/docker_ctrl.err" &
             _docker_ctrl_pid=$!
             for _w in $(seq 1 30); do
                 kill -0 "$_docker_ctrl_pid" 2>/dev/null || break
@@ -1592,7 +1634,7 @@ PYMCPENV
             export STRIX_DOCKER_EGRESS_ENFORCED="1"
             if [[ "$_docker_net_mode" == "none" && -f "${STRIX_HOME}/nexus/caido_bootstrap.py" ]]; then
                 local _caido_json
-                _caido_json="$(python3 ${STRIX_HOME}/nexus/caido_bootstrap.py --project-dir "$universal_project_dir" --run-id "${universal_run_id:-}" 2>/dev/null || true)"
+                _caido_json="$("$STRIX_PYTHON" ${STRIX_HOME}/nexus/caido_bootstrap.py --project-dir "$universal_project_dir" --run-id "${universal_run_id:-}" 2>/dev/null || true)"
                 if [[ -n "$_caido_json" && -f "${universal_project_dir}/phases/caido_session_state.json" ]]; then
                     mkdir -p "${universal_project_dir}/workspace_inject" 2>/dev/null || true
                     cp -f "${universal_project_dir}/phases/caido_session_state.json" "${universal_project_dir}/workspace_inject/caido_session_state.json" 2>/dev/null || true
@@ -1633,7 +1675,7 @@ PYMCPENV
         )
         [[ -n "${_docker_guard_sock:-}" && -S "${_docker_guard_sock:-}" ]] && _pf_args+=(--docker-sock "$_docker_guard_sock")
         [[ "${STRIX_PREFLIGHT_INSECURE_TLS:-0}" == "1" ]] && _pf_args+=(--insecure-tls)
-        if ! env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY python3 "${_pf_args[@]}"; then
+        if ! env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY "$STRIX_PYTHON" "${_pf_args[@]}"; then
             echo "[STRIX] Aborting launch because managed egress connectivity preflight failed (fix the reported layer before running)." >&2
             _cleanup_egress_guard
             return 4
@@ -1781,7 +1823,7 @@ if di.get("live_probed"):
 PYLIVEPRE
         local _pre_log="${universal_project_dir}/logs/preflight_domain_intel.log"
         mkdir -p "${universal_project_dir}/logs" 2>/dev/null || true
-        python3 - "$_pre_script" "$universal_project_dir" "$universal_run_id" "$_scope_manifest_file" "${uh_domain_intel:-}" "${uh_brief:-}" "${AUTO_INSTR_FILE:-}" "${STRIX_EGRESS_UNIX_SOCK:-}" "$_pre_log" "${_dispatch_plan_file:-}" <<'PYRUNPRE' || true
+        "$STRIX_PYTHON" - "$_pre_script" "$universal_project_dir" "$universal_run_id" "$_scope_manifest_file" "${uh_domain_intel:-}" "${uh_brief:-}" "${AUTO_INSTR_FILE:-}" "${STRIX_EGRESS_UNIX_SOCK:-}" "$_pre_log" "${_dispatch_plan_file:-}" <<'PYRUNPRE' || true
 import json, os, subprocess, sys
 from pathlib import Path
 sys.path.insert(0, os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME")))
@@ -1944,7 +1986,7 @@ PYRUNPRE
     rm -f "$pause_file" "$meta_file"
 
     # Build exact per-scan HUD arguments so token counts match THIS scan's run.json 1:1
-    local hud_cmd="env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy LC_ALL=C.UTF-8 LANG=C.UTF-8 python3 '$HUD_BAR' --pause-file $(printf '%q' "$pause_file")"
+    local hud_cmd="env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy LC_ALL=C.UTF-8 LANG=C.UTF-8 \"$STRIX_PYTHON\" '$HUD_BAR' --pause-file $(printf '%q' "$pause_file")"
     if [[ -n "${RUNS_DIR:-}" ]]; then
         hud_cmd+=" --runs-dir $(printf '%q' "$RUNS_DIR")"
     fi
@@ -1962,7 +2004,7 @@ PYRUNPRE
     fi
 
     # Build live Settings Control Center popup command (F2 or click neon SETTINGS button in HUD!)
-    local settings_cmd="LC_ALL=C.UTF-8 LANG=C.UTF-8 python3 ${STRIX_HOME}/nexus/methodology_selector.py --live --pause-file $(printf '%q' "$pause_file")"
+    local settings_cmd="LC_ALL=C.UTF-8 LANG=C.UTF-8 \"$STRIX_PYTHON\" ${STRIX_HOME}/nexus/methodology_selector.py --live --pause-file $(printf '%q' "$pause_file")"
     if [[ -n "${universal_project_dir:-}" ]]; then
         settings_cmd+=" --project-dir $(printf '%q' "$universal_project_dir")"
     fi
@@ -2123,44 +2165,86 @@ if [[ "${STRIX_DRY_RUN:-0}" == "1" ]]; then
 fi
 
 rc=0
-if [[ -n "$desktop_dir" && -f "$DESKTOP_SYNC" ]]; then
+_use_ctf_session_sync=0
+if [[ -n "${STRIX_CTF_SESSION:-}" && "${STRIX_DESKTOP_SYNC:-1}" != "0" && -f "$DESKTOP_SYNC" ]]; then
+    _use_ctf_session_sync=1
+fi
+if ( [[ -n "$desktop_dir" && -f "$DESKTOP_SYNC" ]] || [[ "$_use_ctf_session_sync" == "1" ]] ); then
     watch_pid=""
+    interactive_watch_pid=""
     _strix_final_sync() {
         if [[ -n "$watch_pid" ]]; then
             kill "$watch_pid" 2>/dev/null || true
             wait "$watch_pid" 2>/dev/null || true
             watch_pid=""
         fi
+        if [[ -n "${interactive_watch_pid:-}" ]]; then
+            kill "$interactive_watch_pid" 2>/dev/null || true
+            wait "$interactive_watch_pid" 2>/dev/null || true
+            interactive_watch_pid=""
+        fi
+        if [[ -n "${INTERACTIVE_SESSION_FILE:-}" && -f "$INTERACTIVE_BRIDGE" ]]; then
+            "$STRIX_PYTHON" "$INTERACTIVE_BRIDGE" post --session-file "$INTERACTIVE_SESSION_FILE" --exit-code "${rc:-0}" >/dev/null 2>&1 || true
+        fi
+        local _save_dir="$desktop_dir"
+        [[ "$_use_ctf_session_sync" == "1" ]] && _save_dir="${STRIX_CTF_SESSION_DIR:-$HOME/Desktop}"
         if [[ -f "$TOKEN_MONITOR" ]] && [[ "$ORIG_STRIX_LLM" == auto/* || "$ORIG_STRIX_LLM" == "auto" ]]; then
-            python3 "$TOKEN_MONITOR" --save "$desktop_dir" --summary 2>&2 || true
+            "$STRIX_PYTHON" "$TOKEN_MONITOR" --save "$_save_dir" --summary 2>/dev/null || true
         fi
         if [[ -n "$universal_project_id" && -f "$UNIVERSAL_HOOK" && "${STRIX_NO_UNIVERSAL:-0}" != "1" ]]; then
-            uh_post_args=(post --project-id "$universal_project_id" --runs-dir "$RUNS_DIR" --baseline-json "$desktop_baseline" --resume-run "$resume_run_name" --desktop-dir "$desktop_dir" --exit-code "${rc:-0}")
+            uh_post_args=(post --project-id "$universal_project_id" --runs-dir "$RUNS_DIR" --baseline-json "$desktop_baseline" --resume-run "$resume_run_name" --desktop-dir "$_save_dir" --exit-code "${rc:-0}")
             [[ -n "$universal_run_id" ]] && uh_post_args+=(--run-id "$universal_run_id")
             [[ -n "${STRIX_TERMINATION_STAGE:-}" ]] && uh_post_args+=(--termination-stage "$STRIX_TERMINATION_STAGE")
             $universal_is_resume && uh_post_args+=(--is-resume)
             "$STRIX_PYTHON" "$UNIVERSAL_HOOK" "${uh_post_args[@]}" >/dev/null || true
         fi
+        local _sync_dom="$desktop_domain"
+        local _sync_dir="$desktop_dir"
+        local _sync_extra=()
+        if [[ "$_use_ctf_session_sync" == "1" ]]; then
+            _sync_dom="$STRIX_CTF_SESSION"
+            _sync_dir="${STRIX_CTF_SESSION_DIR:-$HOME/Desktop}"
+            _sync_extra=(--ctf-session "$STRIX_CTF_SESSION")
+        fi
         "$STRIX_PYTHON" "$DESKTOP_SYNC" sync-once \
-            --domain "$desktop_domain" \
-            --domain-dir "$desktop_dir" \
+            --domain "$_sync_dom" \
+            --domain-dir "$_sync_dir" \
             --runs-dir "$RUNS_DIR" \
-            --baseline-json "$desktop_baseline" \
-            --stamp "$desktop_stamp" \
-            --resume-run "$resume_run_name" 2>/dev/null || true
-        echo "[Strix Desktop] All findings, threat models, notes & reports saved in: ${desktop_dir}" >&2
+            --baseline-json "${desktop_baseline:-[]}" \
+            --stamp "${desktop_stamp:-ctf}" \
+            --resume-run "$resume_run_name" \
+            "${_sync_extra[@]}" 2>/dev/null || true
+        if [[ "$_use_ctf_session_sync" == "1" ]]; then
+            echo "[Strix CTF Session] Synced session documentation in: ${_sync_dir}" >&2
+        else
+            echo "[Strix Desktop] All findings, threat models, notes & reports saved in: ${desktop_dir}" >&2
+        fi
     }
     trap _strix_final_sync EXIT
 
+    _watch_dom="$desktop_domain"
+    _watch_dir="$desktop_dir"
+    _watch_extra=()
+    if [[ "$_use_ctf_session_sync" == "1" ]]; then
+        _watch_dom="$STRIX_CTF_SESSION"
+        _watch_dir="${STRIX_CTF_SESSION_DIR:-$HOME/Desktop}"
+        _watch_extra=(--ctf-session "$STRIX_CTF_SESSION")
+    fi
     "$STRIX_PYTHON" "$DESKTOP_SYNC" watch \
-        --domain "$desktop_domain" \
-        --domain-dir "$desktop_dir" \
+        --domain "$_watch_dom" \
+        --domain-dir "$_watch_dir" \
         --runs-dir "$RUNS_DIR" \
-        --baseline-json "$desktop_baseline" \
-        --stamp "$desktop_stamp" \
+        --baseline-json "${desktop_baseline:-[]}" \
+        --stamp "${desktop_stamp:-ctf}" \
         --resume-run "$resume_run_name" \
+        "${_watch_extra[@]}" \
         --parent-pid "$$" >/dev/null 2>&1 &
     watch_pid=$!
+
+    if [[ -n "${INTERACTIVE_SESSION_FILE:-}" && -f "$INTERACTIVE_BRIDGE" && "${STRIX_DRY_RUN:-0}" != "1" ]]; then
+        "$STRIX_PYTHON" "$INTERACTIVE_BRIDGE" watch --session-file "$INTERACTIVE_SESSION_FILE" --parent-pid "$$" >/dev/null 2>&1 &
+        interactive_watch_pid=$!
+    fi
 
     _run_strix_with_hud "${args[@]}"
     rc=$?

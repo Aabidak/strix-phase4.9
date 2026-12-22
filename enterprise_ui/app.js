@@ -517,6 +517,12 @@
   }
 
   // ------------------------- Reusable Badges & Components -------------------------
+  function normStandby(raw, fallback = "Standby") {
+    const s = String(raw == null ? "" : raw).trim();
+    if (!s || s === "—" || s.toUpperCase() === "UNKNOWN" || s.toUpperCase() === "N/A") return fallback;
+    return s;
+  }
+
   function cleanOwner(raw) {
     const s = String(raw || "—").trim();
     if (!s || s === "—" || s.toUpperCase() === "UNKNOWN") return "STRIX Engine";
@@ -950,7 +956,7 @@
     if ($("pf-tools")) $("pf-tools").textContent = inv.installed_tools ? `${inv.installed_tools}/${inv.cataloged_tools || inv.installed_tools}` : "—";
     if ($("pf-kb")) $("pf-kb").textContent = fmtCompact(inv.kb_total_records || 0);
     if ($("pf-methods")) $("pf-methods").textContent = fmtNum(inv.platform_methodologies_total || inv.methodologies_total || 228);
-    if ($("sidebar-run-pill")) $("sidebar-run-pill").textContent = runId ? redactTarget(runId) : "Idle";
+    if ($("sidebar-run-pill")) $("sidebar-run-pill").textContent = normStandby(runId ? redactTarget(runId) : "", "Standby");
     const badge = $("pf-status-badge");
     if (badge) {
       badge.className = `badge ${isLive ? "st-running" : "st-online"}`;
@@ -1634,10 +1640,10 @@
         <div class="exec-context-meta">
           ${data.is_live_running
             ? `<span class="badge st-online"><span class="live-blink-dot" aria-hidden="true"></span> LIVE ASSESSMENT</span>`
-            : `<span class="badge ${data.run_status === "completed" ? "st-verified" : "st-pending"}">${esc(String(data.run_status || "idle").toUpperCase())}</span>`}
-          <span>Project <strong class="mono" style="color:var(--text-primary);">${esc(redactTarget(data.project_id || "—"))}</strong></span>
+            : `<span class="badge ${data.run_status === "completed" ? "st-verified" : "st-pending"}">${esc(normStandby(data.run_status, "Standby").toUpperCase())}</span>`}
+          <span>Project <strong class="mono" style="color:var(--text-primary);">${esc(normStandby(redactTarget(data.project_id || ""), "No Active Session"))}</strong></span>
           <span class="exec-context-sep">•</span>
-          <span>Run <strong class="mono" style="color:var(--text-primary);">${esc(redactTarget(data.run_id || "—"))}</strong></span>
+          <span>Run <strong class="mono" style="color:var(--text-primary);">${esc(normStandby(redactTarget(data.run_id || ""), "Standby"))}</strong></span>
           <span class="exec-context-sep">•</span>
           <span>Scope <strong style="color:var(--status-success);">Fail-Closed Enforced</strong></span>
         </div>
@@ -5289,7 +5295,7 @@
           <button type="button" class="tab-btn ${tab === "lessons" ? "active" : ""}" data-ctf-tab="lessons">Reusable Lessons (${lessons.length})</button>
           <button type="button" class="tab-btn ${tab === "failed" ? "active" : ""}" data-ctf-tab="failed">Failed Hypotheses (${failedHyps.length})</button>
           <button type="button" class="tab-btn ${tab === "tools" ? "active" : ""}" data-ctf-tab="tools">CTF Tools (${Array.isArray(ctfToolList) ? ctfToolList.length : (ctfToolList && typeof ctfToolList === "object" ? Object.keys(ctfToolList).length : 0)})</button>
-          <button type="button" class="tab-btn ${tab === "edu-kb" ? "active" : ""}" data-ctf-tab="edu-kb">Educational CTF KB (${eduConcepts.length + ctfLessonsKb.length})</button>
+          <button type="button" class="tab-btn ${tab === "edu-kb" ? "active" : ""}" data-ctf-tab="edu-kb">Educational CTF KB (${fmtNum(ctfKb.total_curated_ctf_kb_docs || (eduConcepts.length + ctfLessonsKb.length))})</button>
         </div>
 
         <div class="tab-panel-smooth">
@@ -5426,7 +5432,7 @@
                         <td style="font-weight:500;">${esc(c.concept_name || c.title || c.record_id || "—")}</td>
                         <td><span class="badge">${esc(c.knowledge_category || c.category || "ctf")}</span></td>
                         <td class="mono">${esc(c.difficulty || "—")}</td>
-                        <td class="mono" style="font-size:11px;color:var(--text-muted);">${esc(c.source_repo || c.cwe_references || "—")}</td>
+                        <td class="mono" style="font-size:11px;color:var(--text-muted);">${esc(c.source_repository || c.source_repo || c.cwe_references || "—")}</td>
                       </tr>
                     `).join("")}
                   </tbody>

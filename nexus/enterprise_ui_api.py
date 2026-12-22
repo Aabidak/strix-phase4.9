@@ -144,6 +144,33 @@ def _cached(key: str, ttl_sec: float, builder: Callable[[], Any], *, bypass: boo
         return val
 
 
+def purge_expired_ui_caches(max_age_sec: float = 120.0) -> dict[str, int]:
+    """Evict stale entries from enterprise_ui_api in-memory caches and bound secondary maps."""
+    now = time.monotonic()
+    purged_main = 0
+    purged_locks = 0
+    purged_sec = 0
+    with _CACHE_LOCK:
+        stale_keys = [k for k, (ts, _) in list(_CACHE.items()) if (now - ts) >= max(1.0, float(max_age_sec))]
+        for k in stale_keys:
+            _CACHE.pop(k, None)
+            purged_main += 1
+        stale_locks = [k for k, lk in list(_CACHE_KEY_LOCKS.items()) if k not in _CACHE and not lk.locked()]
+        for k in stale_locks:
+            _CACHE_KEY_LOCKS.pop(k, None)
+            purged_locks += 1
+        while len(_HISTORICAL_RUN_ITEM_CACHE) > 128:
+            _HISTORICAL_RUN_ITEM_CACHE.pop(next(iter(_HISTORICAL_RUN_ITEM_CACHE)), None)
+            purged_sec += 1
+        while len(_PROJECT_SUMMARY_CACHE) > 64:
+            _PROJECT_SUMMARY_CACHE.pop(next(iter(_PROJECT_SUMMARY_CACHE)), None)
+            purged_sec += 1
+        while len(_PROJECT_DAY_CACHE) > 64:
+            _PROJECT_DAY_CACHE.pop(next(iter(_PROJECT_DAY_CACHE)), None)
+            purged_sec += 1
+    return {"main_purged": purged_main, "locks_purged": purged_locks, "secondary_trimmed": purged_sec}
+
+
 def _fmt_compact_tokens(val: int) -> str:
     n = max(0, int(val or 0))
     if n >= 1_000_000_000:
@@ -418,7 +445,7 @@ def _scan_historical_runs(*, bypass_cache: bool = False) -> dict[str, Any]:
                 "source": "native_strix_runs",
             }
             with _CACHE_LOCK:
-                if len(_HISTORICAL_RUN_ITEM_CACHE) >= 300 and rd_key not in _HISTORICAL_RUN_ITEM_CACHE:
+                while len(_HISTORICAL_RUN_ITEM_CACHE) >= 128 and rd_key not in _HISTORICAL_RUN_ITEM_CACHE:
                     _HISTORICAL_RUN_ITEM_CACHE.pop(next(iter(_HISTORICAL_RUN_ITEM_CACHE)), None)
                 _HISTORICAL_RUN_ITEM_CACHE[rd_key] = (sig, day_key, sarif_cnt, run_rec)
             runs.append(run_rec)
@@ -667,12 +694,12 @@ def _collect_enterprise_projects_summary(*, bypass_cache: bool = False) -> list[
                     "evidence_count": evidence_cnt,
                 }
                 with _CACHE_LOCK:
-                    if len(_PROJECT_SUMMARY_CACHE) >= 256 and pkey not in _PROJECT_SUMMARY_CACHE:
-                        for dk in list(_PROJECT_SUMMARY_CACHE.keys())[:64]:
+                    if len(_PROJECT_SUMMARY_CACHE) >= 64 and pkey not in _PROJECT_SUMMARY_CACHE:
+                        for dk in list(_PROJECT_SUMMARY_CACHE.keys())[:16]:
                             _PROJECT_SUMMARY_CACHE.pop(dk, None)
                     _PROJECT_SUMMARY_CACHE[pkey] = (sig, dict(static_rec))
-                    if len(_PROJECT_DAY_CACHE) >= 256 and pkey not in _PROJECT_DAY_CACHE:
-                        for dk in list(_PROJECT_DAY_CACHE.keys())[:64]:
+                    if len(_PROJECT_DAY_CACHE) >= 64 and pkey not in _PROJECT_DAY_CACHE:
+                        for dk in list(_PROJECT_DAY_CACHE.keys())[:16]:
                             _PROJECT_DAY_CACHE.pop(dk, None)
                     _PROJECT_DAY_CACHE[pkey] = (sig, dict(local_days))
 
@@ -782,8 +809,8 @@ def _collect_global_verified_by_day(*, bypass_cache: bool = False) -> dict[str, 
                             if len(dk) == 10 and dk[4:5] == "-":
                                 local_days[dk] += 1
                 with _CACHE_LOCK:
-                    if len(_PROJECT_DAY_CACHE) >= 256 and pkey not in _PROJECT_DAY_CACHE:
-                        for dk in list(_PROJECT_DAY_CACHE.keys())[:64]:
+                    if len(_PROJECT_DAY_CACHE) >= 64 and pkey not in _PROJECT_DAY_CACHE:
+                        for dk in list(_PROJECT_DAY_CACHE.keys())[:16]:
                             _PROJECT_DAY_CACHE.pop(dk, None)
                     _PROJECT_DAY_CACHE[pkey] = (sig, dict(local_days))
                 for dk, dv in local_days.items():

@@ -1486,19 +1486,47 @@ class ProviderRegistry:
         self._adapters: dict[str, ProviderAdapter] = {}
         merged_env: dict[str, str] = {}
 
+        src_env = env if env is not None else os.environ
+        base_dir = Path(config_dir) if config_dir else (get_strix_home() / "config")
+
+        def _load_private_json_env(path_obj: Path) -> dict[str, str]:
+            norm = str(path_obj).replace("\\", "/")
+            if "/.strix" in norm or norm.rstrip("/").endswith(".strix") or "strix-portable" in norm:
+                return {}
+            if not path_obj.is_file():
+                return {}
+            try:
+                raw_j = json.loads(path_obj.read_text(encoding="utf-8"))
+                env_map = raw_j.get("env") if isinstance(raw_j, dict) else None
+                if not isinstance(env_map, dict):
+                    return {}
+                out_j: dict[str, str] = {}
+                for ek, ev in env_map.items():
+                    sv = str(ev or "").strip()
+                    if ek and sv and not is_placeholder_secret(sv):
+                        out_j[str(ek)] = sv
+                return out_j
+            except (OSError, json.JSONDecodeError):
+                return {}
+
         if load_env_files:
-            base_dir = Path(config_dir) if config_dir else (get_strix_home() / "config")
-            for fn in ("api_keys.env", ".env"):
-                cand = base_dir / fn
-                if cand.is_file():
-                    merged_env.update(_load_env_file(cand))
+            # Precedence (lowest -> highest): cli-config.json < api_keys.env/.env < cli-config.private.json < STRIX_PRIVATE_CONFIG < process env
+            merged_env.update(_load_private_json_env(base_dir / "cli-config.json"))
             root_dotenv = base_dir.parent / ".env"
             if root_dotenv.is_file():
                 for k, v in _load_env_file(root_dotenv).items():
-                    merged_env.setdefault(k, v)
+                    merged_env[k] = v
+            for fn in (".env", "api_keys.env"):
+                cand = base_dir / fn
+                if cand.is_file():
+                    merged_env.update(_load_env_file(cand))
+            merged_env.update(_load_private_json_env(base_dir / "cli-config.private.json"))
 
-        # Process env (or injected env dict) overrides dotenv files.
-        src_env = env if env is not None else os.environ
+        priv_cfg_raw = str(src_env.get("STRIX_PRIVATE_CONFIG") or "").strip()
+        if priv_cfg_raw:
+            merged_env.update(_load_private_json_env(Path(priv_cfg_raw).expanduser()))
+
+        # Process env (or injected env dict) overrides dotenv and private JSON files.
         for k, v in src_env.items():
             merged_env[str(k)] = str(v)
 

@@ -506,15 +506,17 @@ class CTFKnowledgeRetriever:
         self.index.build(docs)
 
     def _open_readonly(self, db_path: Path | None, slot: str) -> sqlite3.Connection | None:
+        del slot  # fresh per-call read-only connection avoids leaking TLS SQLite FDs/page caches across worker threads
         if db_path is None or not db_path.is_file():
             return None
-        cached: sqlite3.Connection | None = getattr(self._tls, slot, None)
-        if cached is not None:
-            return cached
         uri = f"file:{db_path.resolve()}?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=3.0)
         conn.row_factory = sqlite3.Row
-        setattr(self._tls, slot, conn)
+        try:
+            conn.execute("PRAGMA cache_size = -1024")
+            conn.execute("PRAGMA temp_store = MEMORY")
+        except sqlite3.Error:
+            pass
         return conn
 
     def _open_kb_readonly(self) -> sqlite3.Connection | None:
@@ -608,14 +610,21 @@ class CTFKnowledgeRetriever:
             conn = self._open_kb_readonly()
         except sqlite3.Error:
             return []
-        return self._query_fts_db(
-            conn,
-            query,
-            source_name="strix_kb.db",
-            kind_label="kb_doc",
-            limit=limit,
-            exclude_metadata_stubs=exclude_metadata_stubs,
-        )
+        try:
+            return self._query_fts_db(
+                conn,
+                query,
+                source_name="strix_kb.db",
+                kind_label="kb_doc",
+                limit=limit,
+                exclude_metadata_stubs=exclude_metadata_stubs,
+            )
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
 
     def query_expanded_kb_readonly(
         self,
@@ -629,14 +638,21 @@ class CTFKnowledgeRetriever:
             conn = self._open_expanded_kb_readonly()
         except sqlite3.Error:
             return []
-        return self._query_fts_db(
-            conn,
-            query,
-            source_name="strix_ctf_expanded_kb.db",
-            kind_label="expanded_kb_doc",
-            limit=limit,
-            exclude_metadata_stubs=exclude_metadata_stubs,
-        )
+        try:
+            return self._query_fts_db(
+                conn,
+                query,
+                source_name="strix_ctf_expanded_kb.db",
+                kind_label="expanded_kb_doc",
+                limit=limit,
+                exclude_metadata_stubs=exclude_metadata_stubs,
+            )
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
 
     def query_all_kb_readonly(
         self,
@@ -998,6 +1014,7 @@ class CTFKnowledgeRetriever:
         }
 
     def _db_stats(self, db_path: Path | None, slot: str) -> dict[str, Any]:
+        conn: sqlite3.Connection | None = None
         try:
             conn = self._open_readonly(db_path, slot)
             if conn is None:
@@ -1014,6 +1031,12 @@ class CTFKnowledgeRetriever:
             }
         except sqlite3.Error as exc:
             return {"available": False, "doc_count": 0, "error": str(exc)[:120]}
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
 
     def kb_stats(self) -> dict[str, Any]:
         """Inspect read-only `strix_kb.db` metadata without modifying it."""

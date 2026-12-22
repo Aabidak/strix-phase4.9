@@ -2580,7 +2580,8 @@ def _sync_ctf_session_from_native_run(
     """
     from ctf.session_documentation import CTFSessionDocumentationManager
 
-    mgr = CTFSessionDocumentationManager()
+    desk_override = os.environ.get("STRIX_CTF_DESKTOP_DIR", "").strip() or None
+    mgr = CTFSessionDocumentationManager(desktop_dir=desk_override)
     mgr.create_or_resume_session(session_name)
 
     run_dir: Path | None = None

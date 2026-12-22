@@ -21,7 +21,20 @@ from pathlib import Path
 from typing import Any
 
 HOME = Path.home()
-STRIX_DIR = HOME / ".strix"
+
+
+def _resolve_selector_strix_dir() -> Path:
+    repo_root = Path(__file__).resolve().parent
+    for env_key in ("STRIX_CTF_HOME", "STRIX_HOME"):
+        raw = os.environ.get(env_key, "").strip()
+        if raw and "/.strix" not in raw.replace("\\", "/") and not raw.rstrip("/").endswith(".strix") and "strix-portable" not in raw:
+            return Path(raw).expanduser().resolve()
+    if os.environ.get("STRIX_CTF_MODE", "1").strip() == "1":
+        return repo_root
+    return HOME / ".strix"
+
+
+STRIX_DIR = _resolve_selector_strix_dir()
 DEFAULT_SKILLS_DIR = STRIX_DIR / "skills"
 REGISTRY_PATH = STRIX_DIR / "skill-registry" / "registry.json"
 VAPT_METHODOLOGY = STRIX_DIR / "prompts" / "default_full_vapt_methodology.txt"
@@ -395,6 +408,13 @@ def analyze_instruction(instruction: str) -> set[str]:
         "mobile": r"\b(mobile|android|ios|apk|ipa|aab|masvs|mastg|flutter|react\s*native|app_testing|apktool|jadx|frida|objection)\b",
         "privacy": r"\b(privacy|gdpr|hipaa|pii|linddun|compliance|grc|soc2|pci)\b",
         "waf_ddos": r"\b(waf|ddos|cloudflare|akamai|edge|cdn|cache\s*poison)\b",
+        "ctf_sqli": r"\b(sqli|sql\s*inject|union\s+select|sqlite|mysql|postgres)\b",
+        "ctf_xss": r"\b(xss|cross[- ]?site\s*script|dom\s*xss|stored\s*xss|reflected\s*xss)\b",
+        "ctf_jwt": r"\b(jwt|json\s*web\s*token|alg\s*none|bearer\s*token|jwk|hmac)\b",
+        "ctf_lfi": r"\b(lfi|rfi|path\s*traversal|directory\s*traversal|\.\./|file\s*inclu)\b",
+        "ctf_deser": r"\b(deserializ|pickle|yaml\.load|unserialize|gadget\s*chain|marshal)\b",
+        "ctf_python": r"\b(python|\.py\b|flask|django|fastapi|jinja|ssti|eval\()\b",
+        "ctf_crypto": r"\b(ctf|crypto|cipher|rsa|aes|xor|caesar|base64|rot13|hash|modulo|lattice)\b",
     }
 
     for tag, rx in patterns.items():
@@ -450,15 +470,16 @@ def select_skills(
             or resolved in BUILTIN_USER_SELECTABLE_SKILL_REL_PATHS
         )
 
-    # Determine primary operating mode (supports dual operating modes: ENTERPRISE VAPT vs BUG BOUNTY HUNTING)
+    # Determine primary operating mode (CTF mode never drifts into bug_bounty from generic words like "chain")
     op = (operating_mode or "auto").strip().lower().replace("-", "_")
+    is_ctf_env = os.environ.get("STRIX_CTF_MODE", "0").strip() == "1"
     is_tm_focused = (
         "threat_model" in intents
         and "full_vapt" not in intents
         and "blueteam" not in intents
         and op not in ("bug_bounty", "enterprise_vapt")
     )
-    if op == "bug_bounty" or (op == "auto" and "bugbounty" in intents and "full_vapt" not in intents and "blueteam" not in intents):
+    if op == "bug_bounty" or (not is_ctf_env and op == "auto" and "bugbounty" in intents and "full_vapt" not in intents and "blueteam" not in intents):
         mode = "bug_bounty"
         methodology = BUG_BOUNTY_METHODOLOGY if BUG_BOUNTY_METHODOLOGY.is_file() else VAPT_METHODOLOGY
     elif op == "enterprise_vapt":
@@ -569,6 +590,29 @@ def select_skills(
     if "injection" in all_tags:
         boost("bugbounty/high_impact_vuln_hunting_checklist", 72.0)
         boost("custom/advanced_database_and_data_layer_audit", 62.0)
+
+    # CTF domain-specific automatic built-in skill boosts
+    if "ctf_sqli" in all_tags:
+        boost("sql_injection", 118.0)
+    if "ctf_xss" in all_tags:
+        boost("xss", 118.0)
+    if "ctf_jwt" in all_tags:
+        boost("authentication_jwt", 118.0)
+    if "ssrf" in all_tags:
+        boost("ssrf", 116.0)
+    if "ctf_lfi" in all_tags:
+        boost("path_traversal_lfi_rfi", 118.0)
+    if "ctf_deser" in all_tags:
+        boost("insecure_deserialization", 118.0)
+    if "graphql" in all_tags:
+        boost("graphql", 118.0)
+    if "ctf_python" in all_tags:
+        boost("python", 114.0)
+    if "code_sast" in all_tags or "code_repo" in all_tags:
+        boost("source_aware_sast", 104.0)
+    if "ctf_crypto" in all_tags:
+        boost("custom/advanced_cryptography_and_session_audit", 112.0)
+        boost("python", 102.0)
 
     if "ai_llm" in all_tags:
         boost("threatmodel/ai_agentic_cloud_zero_trust_threat_model", 88.0)
@@ -826,14 +870,20 @@ def build_specialist_agent_map(
 
 
 def _has_web_search_keys() -> tuple[bool, bool]:
-    """Return (has_exa, has_perplexity) by checking env and ~/.strix/cli-config.json."""
+    """Return (has_exa, has_perplexity) by checking env and isolated config JSON."""
     cfg_env: dict = {}
-    cfg_path = STRIX_DIR / "cli-config.json"
-    if cfg_path.is_file():
-        try:
-            cfg_env = json.loads(cfg_path.read_text(encoding="utf-8", errors="ignore")).get("env", {}) or {}
-        except Exception:
-            cfg_env = {}
+    for cand in (
+        STRIX_DIR / "config" / "cli-config.private.json",
+        STRIX_DIR / "config" / "cli-config.json",
+        STRIX_DIR / "cli-config.json",
+    ):
+        if cand.is_file():
+            try:
+                cfg_env = json.loads(cand.read_text(encoding="utf-8", errors="ignore")).get("env", {}) or {}
+                if cfg_env:
+                    break
+            except Exception:
+                continue
     has_exa = bool((os.environ.get("EXA_API_KEY") or cfg_env.get("EXA_API_KEY") or "").strip())
     has_pplx = bool((os.environ.get("PERPLEXITY_API_KEY") or cfg_env.get("PERPLEXITY_API_KEY") or "").strip())
     return has_exa, has_pplx
@@ -1022,6 +1072,7 @@ def main() -> int:
     ap.add_argument("--desktop-dir", default="")
     ap.add_argument("--operating-mode", default="auto", choices=("auto", "enterprise_vapt", "enterprise-vapt", "bug_bounty", "bug-bounty"))
     ap.add_argument("--program", default="", help="Optional bug bounty program profile slug")
+    ap.add_argument("--ctf-category", default="", help="Optional CTF domain category hint (web, crypto, forensics, rev, pwn, misc, network)")
     args = ap.parse_args()
 
     targets = list(args.target)
@@ -1058,7 +1109,14 @@ def main() -> int:
 
     catalog = discover_custom_skills(Path(args.skills_dir).expanduser())
     signals = analyze_targets(targets)
-    intents = analyze_instruction(user_instr)
+    intents = analyze_instruction(f"{user_instr} {args.ctf_category or ''}".strip())
+    ctf_cat_low = str(args.ctf_category or "").strip().lower()
+    if ctf_cat_low:
+        intents.add("ctf_crypto" if "crypt" in ctf_cat_low else f"ctf_{ctf_cat_low}")
+        if ctf_cat_low == "web":
+            intents.update({"client_web", "injection", "ctf_sqli", "ctf_xss", "ctf_jwt"})
+        elif ctf_cat_low in ("rev", "reverse", "pwn", "forensics"):
+            intents.add("ctf_python")
     if op_mode in ("bug_bounty", "bug-bounty"):
         intents.add("bugbounty")
     skill_mults = load_skill_prior_multipliers(signals | intents)

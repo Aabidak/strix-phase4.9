@@ -57,10 +57,19 @@ DEFAULT_PROD_STATE_FILE = os.path.join(_STRIX_ROOT_DIR, "logs", "router_slot_sta
 LOG_FILE = DEFAULT_PROD_LOG_FILE
 _ACTIVE_PORT = get_port("router")
 STRIX_LAUNCHER = os.path.join(_STRIX_ROOT_DIR, "bin/strix")
+_PRIV_CLI_CFG = os.environ.get("STRIX_PRIVATE_CONFIG", "").strip()
 STRIX_CLI_CFG = (
-    os.path.join(_STRIX_ROOT_DIR, "config/cli-config.json")
-    if os.path.exists(os.path.join(_STRIX_ROOT_DIR, "config/cli-config.json"))
-    else os.path.join(_STRIX_ROOT_DIR, "cli-config.json")
+    os.path.expanduser(_PRIV_CLI_CFG)
+    if (_PRIV_CLI_CFG and os.path.exists(os.path.expanduser(_PRIV_CLI_CFG)))
+    else (
+        os.path.join(_STRIX_ROOT_DIR, "config/cli-config.private.json")
+        if os.path.exists(os.path.join(_STRIX_ROOT_DIR, "config/cli-config.private.json"))
+        else (
+            os.path.join(_STRIX_ROOT_DIR, "config/cli-config.json")
+            if os.path.exists(os.path.join(_STRIX_ROOT_DIR, "config/cli-config.json"))
+            else os.path.join(_STRIX_ROOT_DIR, "cli-config.json")
+        )
+    )
 )
 LAST_CONFIG_ERRORS: list[str] = []
 

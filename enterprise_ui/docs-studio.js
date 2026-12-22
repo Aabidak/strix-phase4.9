@@ -418,7 +418,7 @@
         const pocCount = findings.filter((f) => Boolean(f.poc_description || f.poc_script_code)).length;
         panel.innerHTML = `
           <div class="card u-mb-3">
-            <h2 class="card-title u-mb-3">Canonical Report Snapshot — ${esc(_redDoc(snap.project_id || effPid || "Project"))}</h2>
+            <h2 class="card-title u-mb-3">Canonical Report Snapshot — ${esc((() => { const v = String(_redDoc(snap.project_id || effPid || "") || "").trim(); return (!v || v.toUpperCase() === "UNKNOWN") ? "No Active Session" : v; })())}</h2>
             ${snap.synthetic_demonstration ? `<div class="notice-warn u-mb-3"><strong>SYNTHETIC DEMONSTRATION DATA</strong> — Not a live production assessment.</div>` : ""}
             <div class="kpi-grid-4">
               <div class="kpi-card"><div class="kpi-label">Unique Findings</div><div class="kpi-value">${findings.length}</div><div class="kpi-sub">Deduplicated canonical count · <strong>${pocCount}</strong> with PoC</div></div>

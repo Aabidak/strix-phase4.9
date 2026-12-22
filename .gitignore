@@ -61,3 +61,5 @@ enterprise_p65_state/
 sandbox_tool_inventory_cache.json
 skill-registry/tool_health.json
 skill-registry/toolchain_verified.json
+.agents/
+config/cli-config.private.json

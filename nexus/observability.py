@@ -839,6 +839,8 @@ def _probe_sqlite_ro(db_path: Path) -> dict[str, Any]:
                 return dict(hit[2])
         con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
         try:
+            con.execute("PRAGMA cache_size = -1024")
+            con.execute("PRAGMA temp_store = MEMORY")
             qc = con.execute("PRAGMA quick_check").fetchone()[0]
         finally:
             con.close()

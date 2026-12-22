@@ -319,8 +319,12 @@ def api_ctf_overview() -> dict[str, Any]:
         if dbp.is_file():
             try:
                 con = _sq_ctf.connect(f"file:{dbp}?mode=ro", uri=True, timeout=2.0)
-                kb_counts[label] = int(con.execute("SELECT COUNT(*) FROM docs").fetchone()[0])
-                con.close()
+                try:
+                    con.execute("PRAGMA cache_size = -1024")
+                    con.execute("PRAGMA temp_store = MEMORY")
+                    kb_counts[label] = int(con.execute("SELECT COUNT(*) FROM docs").fetchone()[0])
+                finally:
+                    con.close()
             except Exception:
                 kb_counts[label] = 0
         else:
@@ -3180,34 +3184,82 @@ def api_ctf_knowledge(category: str = "", query: str = "", limit: int = 20) -> d
         limit=lim,
     )
     edu_concepts: list[dict[str, Any]] = []
-    edu_db = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent))) / "external_knowledge/ctf_edu_library/strix_ctf_edu_kb.db")
+    total_curated_ctf_kb_docs = 0
+    _ctf_root = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent)))
+    edu_db = _ctf_root / "external_knowledge/ctf_edu_library/strix_ctf_edu_kb.db"
+    expanded_db = _ctf_root / "knowledge-base/strix_ctf_expanded_kb.db"
     if edu_db.exists():
         try:
+            import contextlib as _cl
             import sqlite3 as _sq3
-            con = _sq3.connect(f"file:{edu_db}?mode=ro", uri=True)
-            con.row_factory = _sq3.Row
-            kw = (category or query).strip().lower()
-            if kw:
-                rows = con.execute(
-                    "SELECT record_id, source_repository, knowledge_category, concept_name, educational_objective, difficulty "
-                    "FROM ctf_edu_records WHERE isolation_namespace='educational_ctf_concepts' AND production_execution_allowed=0 "
-                    "AND (lower(knowledge_category) LIKE ? OR lower(concept_name) LIKE ?) LIMIT ?",
-                    (f"%{kw}%", f"%{kw}%", min(lim, 12)),
-                ).fetchall()
-            else:
-                rows = con.execute(
-                    "SELECT record_id, source_repository, knowledge_category, concept_name, educational_objective, difficulty "
-                    "FROM ctf_edu_records WHERE isolation_namespace='educational_ctf_concepts' AND production_execution_allowed=0 LIMIT ?",
-                    (min(lim, 12),),
-                ).fetchall()
-            edu_concepts = [dict(r) for r in rows]
-            con.close()
+            with _cl.closing(_sq3.connect(f"file:{edu_db}?mode=ro", uri=True)) as con:
+                con.row_factory = _sq3.Row
+                con.execute("PRAGMA cache_size = -2048")
+                con.execute("PRAGMA temp_store = MEMORY")
+                kw = (category or query).strip().lower()
+                if kw:
+                    rows = con.execute(
+                        "SELECT record_id, source_repository, knowledge_category, concept_name, educational_objective, difficulty "
+                        "FROM ctf_edu_records WHERE isolation_namespace='educational_ctf_concepts' AND production_execution_allowed=0 "
+                        "AND (lower(knowledge_category) LIKE ? OR lower(concept_name) LIKE ?) LIMIT ?",
+                        (f"%{kw}%", f"%{kw}%", min(lim, 12)),
+                    ).fetchall()
+                else:
+                    rows = con.execute(
+                        "SELECT record_id, source_repository, knowledge_category, concept_name, educational_objective, difficulty "
+                        "FROM ctf_edu_records WHERE isolation_namespace='educational_ctf_concepts' AND production_execution_allowed=0 LIMIT ?",
+                        (min(lim, 12),),
+                    ).fetchall()
+                edu_concepts = [dict(r) for r in rows]
+                total_curated_ctf_kb_docs = int(con.execute(
+                    "SELECT COUNT(*) FROM ctf_edu_records WHERE isolation_namespace='educational_ctf_concepts' AND production_execution_allowed=0"
+                ).fetchone()[0])
+        except Exception:
+            edu_concepts = []
+    elif expanded_db.exists():
+        try:
+            import contextlib as _cl
+            import re as _re_kb
+            import sqlite3 as _sq3
+            with _cl.closing(_sq3.connect(f"file:{expanded_db}?mode=ro", uri=True)) as con:
+                con.row_factory = _sq3.Row
+                con.execute("PRAGMA cache_size = -2048")
+                con.execute("PRAGMA temp_store = MEMORY")
+                total_curated_ctf_kb_docs = int(con.execute("SELECT COUNT(*) FROM docs").fetchone()[0])
+                raw_kw = f"{category} {query}".strip()
+                toks = [t for t in _re_kb.findall(r"[A-Za-z0-9]{2,}", raw_kw)][:6]
+                if toks:
+                    match_q = " OR ".join(toks)
+                    rows = con.execute(
+                        "SELECT d.doc_key, d.source_repo, d.domain, d.title, substr(d.body, 1, 220) AS obj, d.kind "
+                        "FROM docs_fts f JOIN docs d ON d.id = f.rowid "
+                        "WHERE docs_fts MATCH ? ORDER BY bm25(docs_fts) LIMIT ?",
+                        (match_q, min(lim, 24)),
+                    ).fetchall()
+                else:
+                    rows = con.execute(
+                        "SELECT doc_key, source_repo, domain, title, substr(body, 1, 220) AS obj, kind "
+                        "FROM docs WHERE id % 973 = 1 LIMIT ?",
+                        (min(lim, 24),),
+                    ).fetchall()
+                edu_concepts = [
+                    {
+                        "record_id": str(r["doc_key"]),
+                        "source_repository": str(r["source_repo"] or "strix-ctf-kb"),
+                        "knowledge_category": str(r["domain"] or "ctf"),
+                        "concept_name": str(r["title"] or r["doc_key"]),
+                        "educational_objective": str(r["obj"] or ""),
+                        "difficulty": str(r["kind"] or "reference"),
+                    }
+                    for r in rows
+                ]
         except Exception:
             edu_concepts = []
     return {
         "count": len(lessons),
         "sanitized_only": True,
         "lessons": lessons,
+        "total_curated_ctf_kb_docs": total_curated_ctf_kb_docs,
         "educational_concepts_count": len(edu_concepts),
         "educational_concepts": edu_concepts,
     }
@@ -4145,6 +4197,73 @@ class StrixMultiSocketServer(uvicorn.Server):
                 pass
 
 
+def purge_all_dashboard_expired_caches() -> dict[str, Any]:
+    """Thread-safely purge expired entries across dashboard, UI, graph, and telemetry caches."""
+    now_m = _time_dash.monotonic()
+    stats: dict[str, Any] = {}
+    try:
+        from nexus.cache_utils import purge_all_expired_caches
+        stats["bounded_ttl"] = purge_all_expired_caches()
+    except Exception:
+        stats["bounded_ttl"] = {"error": True}
+    try:
+        from nexus.enterprise_ui_api import purge_expired_ui_caches
+        stats["ui_caches"] = purge_expired_ui_caches(max_age_sec=120.0)
+    except Exception:
+        stats["ui_caches"] = {"error": True}
+
+    exec_purged = 0
+    with _EXEC_STATE_TTL_CACHE_LOCK:
+        for k in [k for k, (ts, _) in list(_EXEC_STATE_TTL_CACHE.items()) if (now_m - ts) >= 5.0]:
+            _EXEC_STATE_TTL_CACHE.pop(k, None)
+            exec_purged += 1
+    util_purged = 0
+    with _UTIL_ACC_CACHE_LOCK:
+        for k in [k for k, (ts, _) in list(_UTIL_ACC_CACHE.items()) if (now_m - ts) >= 15.0]:
+            _UTIL_ACC_CACHE.pop(k, None)
+            util_purged += 1
+    stats["exec_state_purged"] = exec_purged
+    stats["util_acc_purged"] = util_purged
+
+    kb_graph_purged = 0
+    try:
+        from nexus import knowledge_brain_graph as _kbg
+        with _kbg._GRAPH_CACHE_LOCK:
+            for k in [k for k, tup in list(_kbg._GRAPH_CACHE.items()) if (now_m - tup[0]) >= 30.0]:
+                _kbg._GRAPH_CACHE.pop(k, None)
+                kb_graph_purged += 1
+    except Exception:
+        pass
+    stats["kb_graph_purged"] = kb_graph_purged
+
+    vb_purged = 0
+    try:
+        from nexus import visual_brain_telemetry as _vbt
+        with _vbt._VB_CACHE_LOCK:
+            for k in [k for k, tup in list(_vbt._LIVE_PROJECTS_CACHE.items()) if (now_m - tup[0]) >= 60.0]:
+                _vbt._LIVE_PROJECTS_CACHE.pop(k, None)
+                vb_purged += 1
+            for _m in (_vbt._VB_PROJECT_ROW_CACHE, _vbt._CTX_CACHE, _vbt._LITE_TELEM_CACHE):
+                while len(_m) > 64:
+                    _m.pop(next(iter(_m)), None)
+                    vb_purged += 1
+    except Exception:
+        pass
+    stats["vb_purged"] = vb_purged
+
+    ctf_graph_purged = 0
+    try:
+        from nexus import ctf_brain_graph as _cbg
+        for k, tup in list(_cbg._CTF_GRAPH_CACHE.items()):
+            if (now_m - tup[0]) >= 60.0:
+                _cbg._CTF_GRAPH_CACHE.pop(k, None)
+                ctf_graph_purged += 1
+    except Exception:
+        pass
+    stats["ctf_graph_purged"] = ctf_graph_purged
+    return stats
+
+
 def serve_dashboard(
     *,
     ports: list[int] | None = None,
@@ -4205,11 +4324,12 @@ def serve_dashboard(
         import gc as _gc_h
         import time as _t_h
         while True:
-            _t_h.sleep(180.0)
+            _t_h.sleep(90.0)
             try:
+                purge_all_dashboard_expired_caches()
                 _gc_h.collect()
                 from nexus.artex_p610.defensive_guards import trim_process_heap_bounded
-                trim_process_heap_bounded(min_interval_sec=120.0)
+                trim_process_heap_bounded(min_interval_sec=60.0)
             except Exception:
                 pass
 

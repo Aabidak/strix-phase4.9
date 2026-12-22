@@ -57,7 +57,32 @@ _is_running() {
   [[ -f "$pid_file" ]] || return 1
   local pid
   pid="$(cat "$pid_file" 2>/dev/null || true)"
-  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && grep -qa "$STRIX_CTF_HOME" "/proc/$pid/cmdline" 2>/dev/null
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null || return 1
+  "$VENV_PY" -c 'import os, sys
+from pathlib import Path
+pid, root = sys.argv[1], sys.argv[2].rstrip(os.sep)
+p = Path("/proc") / pid
+try:
+    raw = (p / "cmdline").read_bytes().split(b"\x00")
+except OSError:
+    sys.exit(1)
+for tok in raw:
+    s = tok.decode("utf-8", errors="ignore").strip().strip("\"\x27")
+    if not s:
+        continue
+    vals = [s]
+    if "=" in s:
+        vals.append(s.split("=", 1)[1].strip("\"\x27"))
+    for v in vals:
+        if v == root or v.startswith(root + os.sep):
+            sys.exit(0)
+try:
+    cwd = str((p / "cwd").resolve())
+    if cwd == root or cwd.startswith(root + os.sep):
+        sys.exit(0)
+except OSError:
+    pass
+sys.exit(1)' "$pid" "$STRIX_CTF_HOME"
 }
 
 _port_in_use() {
@@ -98,6 +123,7 @@ else
   _rpid="$(STRIX_CTF_HOME="$STRIX_CTF_HOME" \
     STRIX_HOME="$STRIX_CTF_HOME" \
     STRIX_CTF_MODE="1" \
+    MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}" \
     STRIX_CTF_ROUTER_PORT="$ROUTER_PORT" \
     STRIX_ROUTER_PORT="$ROUTER_PORT" \
     STRIX_ROUTER_LOG_FILE="$LOG_DIR/strix_ctf_router.log" \
@@ -129,6 +155,7 @@ else
   _dpid="$(STRIX_CTF_HOME="$STRIX_CTF_HOME" \
     STRIX_HOME="$STRIX_CTF_HOME" \
     STRIX_CTF_MODE="1" \
+    MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}" \
     STRIX_CTF_ROUTER_PORT="$ROUTER_PORT" \
     STRIX_ROUTER_PORT="$ROUTER_PORT" \
     STRIX_CTF_DASHBOARD_PORT="$DASH_PORT" \

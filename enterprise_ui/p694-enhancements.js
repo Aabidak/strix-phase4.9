@@ -1194,7 +1194,11 @@
   // =========================================================================
   async function renderActivityTimelineP694(container, ctx) {
     _disposeCharts();
-    const pid = (ctx && ctx.projectId) || "PRJ-1C6EB542";
+    const pid = String((ctx && ctx.projectId) || "").trim();
+    if (!pid || pid.toUpperCase() === "UNKNOWN") {
+      container.innerHTML = `<div class="state-box"><h4>No Active CTF Session Selected</h4><p>Start or select an operator CTF session (<code>bin/strix --session My_CTF_2026</code>) to inspect the activity timeline.</p></div>`;
+      return;
+    }
     let curPage = 1, curCat = "", curQ = "";
 
     container.innerHTML = `
