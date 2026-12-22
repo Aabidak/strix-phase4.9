@@ -20,12 +20,31 @@ Whether it is your **very first CTF challenge** or a multi-hour weekend competit
 
 ---
 
+## 60-Second Beginner Quick Start (Only 3 Commands!)
+
+No confusing manual steps — one script sets up Python, `.venv`, the verified native runtime binary (`bin/strix.real`), folders, config templates (`chmod 600`), your permanent `sctf` command, and local services:
+
+```bash
+# 1. One-time permanent setup (installs everything & starts services)
+git clone https://github.com/Aabidak/Strix-CTF-V1.git ~/strix-ctf && cd ~/strix-ctf && ./setup.sh
+
+# 2. Configure your API key (optional — free Gemini / Groq / NVIDIA NIM, or offline!)
+sctf keys
+
+# 3. Run STRIX Hybrid CTF from ANY folder!
+sctf
+```
+
+> **Quick Daily Commands:** `sctf` (start session) · `sctf keys` (manage keys) · `sctf ui` (Dashboard & Visual Brain URLs) · `sctf stop` (stop services) · `sctf doctor` (16-check health test) · `sctf --help` (beginner cheat sheet)
+
+---
+
 ## Table of Contents
 
 1. [What Is Inside (Complete Verified Inventory)](#1-what-is-inside-complete-verified-inventory)
 2. [How It Works (Architecture & Workflow Diagrams)](#2-how-it-works-architecture--workflow-diagrams)
 3. [Requirements](#3-requirements)
-4. [Step-by-Step Installation (Beginner Friendly)](#4-step-by-step-installation-beginner-friendly)
+4. [Manual Step-by-Step Setup (Optional Alternative to `./setup.sh`)](#4-step-by-step-installation-beginner-friendly)
 5. [Verify Your Installation (16-Check Health Doctor)](#5-verify-your-installation-16-check-health-doctor)
 6. [Configuring API Keys & LLMs (All 14 Providers)](#6-configuring-api-keys--llms-all-14-providers)
 7. [Starting, Opening & Stopping Services](#7-starting-opening--stopping-services)
@@ -180,13 +199,9 @@ mkdir -p run logs strix_runs sessions ctf_projects
 chmod +x bin/strix bin/strix-ctf start_strix_ctf.sh stop_strix_ctf.sh verify_install.sh
 ```
 
-> **Note about `bin/strix.real` (Important for Native Interactive TUI):**  
-> The compiled native runtime executable `bin/strix.real` (~`111 MB`) is larger than GitHub's `100 MB` file size limit, so it is intentionally **not** stored inside Git.  
-> - If you were provided the native `bin/strix.real` binary separately, place it at `~/strix-ctf/bin/strix.real` and run:
->   ```bash
->   chmod 755 ~/strix-ctf/bin/strix.real
->   ```
-> - Even before placing `bin/strix.real`, `./verify_install.sh`, the AI Router (`:9192`), Web Dashboard (`:9195`), Visual Brain (`:9196/brain`), all 5 MCP servers, the 33,755-doc Knowledge Base, and Python CTF tooling work directly.
+> **Note about `bin/strix.real` (Handled Automatically by `./setup.sh`):**  
+> The compiled native runtime executable `bin/strix.real` (~`111 MB`) exceeds GitHub's `100 MB` Git file limit, so `./setup.sh` automatically downloads it from [GitHub Release `v1.0.0`](https://github.com/Aabidak/Strix-CTF-V1/releases/tag/v1.0.0), verifies its exact SHA-256 (`4d1c8f24e191098c3c575fea34cea663cae3b6c557823927161e89cd0ef483e8`), and installs it at `~/strix-ctf/bin/strix.real`.  
+> *(Even without `bin/strix.real`, `./verify_install.sh`, the AI Router `:9192`, Web Dashboard `:9195`, Visual Brain `:9196/brain`, all 5 MCP servers, the 33,755-doc Knowledge Base, and Python CTF tooling work directly.)*
 
 ### Step 5 (Optional): Add `strix-ctf` to Your Terminal `PATH`
 
@@ -219,7 +234,18 @@ It checks Python packages, CLI version, read-only SQLite Knowledge Base (`strix_
 - **Free-tier keys = AI-Assisted Mode:** Providers like **Google Gemini**, **Groq**, and **NVIDIA NIM** offer free-tier developer keys that work great for learning and reasoning.
 - **100% Local AI = Ollama:** Run local open-source models on your own GPU/CPU with zero cloud traffic.
 
-### How to Add Your Keys Safely
+### Easiest Way: Interactive Key Manager (`sctf keys`)
+
+Run from any terminal — your pasted API key is **hidden**, saved atomically to `config/api_keys.env` (`chmod 600`), and the AI Router reloads automatically:
+
+```bash
+sctf keys                  # Interactive numbered menu (1-14)
+sctf keys status           # Check which providers are set (never prints keys)
+sctf keys set gemini <KEY> # One-line shortcut (or: sctf keys set ollama on)
+sctf keys clear gemini     # Reset a provider back to its placeholder
+```
+
+### Manual Way (If You Prefer `nano`)
 
 Open your private, gitignored key file:
 
@@ -493,7 +519,7 @@ Strix-CTF-V1/
 <details>
 <summary><b>2. <code>bin/strix.real: No such file or directory</code></b></summary>
 
-The native runtime binary (`bin/strix.real`, ~`111 MB`) exceeds GitHub's `100 MB` file limit and is excluded from Git. Place your authorized `bin/strix.real` executable at `~/strix-ctf/bin/strix.real` and run `chmod 755 ~/strix-ctf/bin/strix.real`.
+Simply re-run `./setup.sh` with internet access — it automatically downloads the verified native runtime binary (`bin/strix.real`) from [GitHub Release `v1.0.0`](https://github.com/Aabidak/Strix-CTF-V1/releases/tag/v1.0.0) and validates its SHA-256 checksum.
 </details>
 
 <details>

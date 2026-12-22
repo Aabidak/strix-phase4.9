@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# STRIX Hybrid CTF V1 (V1.0.0) [Strix_Hybrid-CTF_V1] — Simple Global Launcher
+# ==============================================================================
+# Works from any folder after running ./setup.sh once!
+# Commands: sctf | sctf keys | sctf ui | sctf stop | sctf doctor | sctf --help
+# ==============================================================================
+set -euo pipefail
+
+# Resolve real installation root even when invoked via ~/.local/bin/sctf symlink
+SELF_REAL="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "${BASH_SOURCE[0]}")"
+STRIX_CTF_HOME="$(cd "$(dirname "$SELF_REAL")/.." && pwd)"
+export STRIX_CTF_HOME
+export STRIX_HOME="$STRIX_CTF_HOME"
+export STRIX_CTF_MODE="1"
+
+VENV_PY="$STRIX_CTF_HOME/.venv/bin/python"
+[[ -x "$VENV_PY" ]] || VENV_PY="$(command -v python3)"
+ROUTER_PORT="${STRIX_CTF_ROUTER_PORT:-9192}"
+DASH_PORT="${STRIX_CTF_DASHBOARD_PORT:-9195}"
+BRAIN_PORT="${STRIX_CTF_BRAIN_PORT:-9196}"
+
+ensure_services() {
+  if ! curl -sf --max-time 1 "http://127.0.0.1:${ROUTER_PORT}/health" >/dev/null 2>&1; then
+    echo "[INFO] Starting STRIX Hybrid CTF services..."
+    bash "$STRIX_CTF_HOME/start_strix_ctf.sh" >/dev/null
+  fi
+}
+
+print_help() {
+  cat <<EOF
+STRIX Hybrid CTF V1 (V1.0.0) — Beginner Cheat Sheet
+
+  sctf                        Start interactively (auto-starts services & asks session name)
+  sctf --session My_CTF       Start or resume a named session directly
+  sctf -t <URL>               Analyze an authorized CTF lab URL
+  sctf --workspace-file <F>   Analyze a local challenge file (crypto/forensics/re/pwn/pcap)
+  sctf keys                   Add / manage API keys (hidden input, chmod 600, auto-reloads)
+  sctf keys status            Show which providers are configured (never prints raw keys)
+  sctf ui                     Show live Dashboard, Visual Brain & Token Monitor URLs
+  sctf status                 Same as 'sctf ui' (with live health check)
+  sctf start | stop | restart Control background services (:9192 / :9195 / :9196)
+  sctf doctor                 Run the 16-check installation health verification
+  sctf --full-help            View complete native STRIX CLI flags & options
+
+Reports save automatically to: ~/Desktop/Strix_Hybrid-CTF_V1/<SESSION_NAME>/
+EOF
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  keys)
+    shift
+    exec "$VENV_PY" "$STRIX_CTF_HOME/scripts/manage_keys.py" "$@"
+    ;;
+  start)
+    exec bash "$STRIX_CTF_HOME/start_strix_ctf.sh"
+    ;;
+  stop)
+    exec bash "$STRIX_CTF_HOME/stop_strix_ctf.sh"
+    ;;
+  restart)
+    bash "$STRIX_CTF_HOME/stop_strix_ctf.sh"
+    exec bash "$STRIX_CTF_HOME/start_strix_ctf.sh"
+    ;;
+  ui|status)
+    ensure_services
+    r_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${ROUTER_PORT}/health" || echo 000)"
+    d_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${DASH_PORT}/health" || echo 000)"
+    b_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:${BRAIN_PORT}/health" || echo 000)"
+    echo "STRIX Hybrid CTF V1 (V1.0.0) — Live Status"
+    echo "  Dashboard:     http://127.0.0.1:${DASH_PORT}          (HTTP ${d_code})"
+    echo "  Visual Brain:  http://127.0.0.1:${BRAIN_PORT}/brain    (HTTP ${b_code})"
+    echo "  AI Router:     http://127.0.0.1:${ROUTER_PORT}/status   (HTTP ${r_code})"
+    echo "  Token Monitor: http://127.0.0.1:${ROUTER_PORT}/tokens/ui"
+    echo "  Desktop Docs:  ~/Desktop/Strix_Hybrid-CTF_V1/"
+    exit 0
+    ;;
+  doctor|verify)
+    exec bash "$STRIX_CTF_HOME/verify_install.sh"
+    ;;
+  help|-h|--help)
+    print_help
+    exit 0
+    ;;
+  --full-help)
+    exec "$STRIX_CTF_HOME/bin/strix" --help
+    ;;
+esac
+
+# Default mode: auto-start services if needed, then launch native STRIX TUI
+ensure_services
+
+has_session=0
+for arg in "$@"; do
+  if [[ "$arg" == "--session" || "$arg" == --session=* ]]; then
+    has_session=1
+    break
+  fi
+done
+
+is_passthrough=0
+case "$cmd" in
+  tokens|--tokens|-T|pause|resume|settings|--settings|view|auth|cloud|completions|scope-update|scan|-v|--version)
+    is_passthrough=1
+    ;;
+esac
+
+if [[ -t 0 && -t 1 && "$has_session" -eq 0 && "$is_passthrough" -eq 0 ]]; then
+  printf "Session name [Practice_Session]: "
+  read -r _sess_name || _sess_name=""
+  _sess_name="${_sess_name:-Practice_Session}"
+  exec "$STRIX_CTF_HOME/bin/strix" --session "$_sess_name" "$@"
+fi
+
+exec "$STRIX_CTF_HOME/bin/strix" "$@"
