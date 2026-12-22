@@ -489,7 +489,8 @@ def _read_telemetry_log_bounded(path: Path, max_lines: int = 4000) -> list[dict[
         return []
 
 
-_CALL_GRAPH_DISK_CACHE = STRIX_ROOT / "nexus" / "p49_call_graph_cache.json"
+_CALL_GRAPH_SEED_CACHE = STRIX_ROOT / "nexus" / "p49_call_graph_cache.json"
+_CALL_GRAPH_DISK_CACHE = STRIX_ROOT / "run" / "p49_call_graph_cache.json"
 _CALL_GRAPH_CACHE: tuple[tuple[int, ...], dict[str, dict[str, Any]]] | None = None
 _TEL_SUMMARY_CACHE: tuple[tuple[int, ...], dict[str, Any]] | None = None
 
@@ -518,14 +519,15 @@ def inspect_defensive_call_graph() -> dict[str, dict[str, Any]]:
     )
     if _CALL_GRAPH_CACHE is not None and _CALL_GRAPH_CACHE[0] == mtimes_sig:
         return _CALL_GRAPH_CACHE[1]
-    if _CALL_GRAPH_DISK_CACHE.is_file():
-        try:
-            _dc = json.loads(_CALL_GRAPH_DISK_CACHE.read_text(encoding="utf-8"))
-            if isinstance(_dc, dict) and tuple(_dc.get("sig") or ()) == mtimes_sig and isinstance(_dc.get("graph"), dict):
-                _CALL_GRAPH_CACHE = (mtimes_sig, _dc["graph"])
-                return _dc["graph"]
-        except Exception:
-            pass
+    for _cache_path in (_CALL_GRAPH_DISK_CACHE, _CALL_GRAPH_SEED_CACHE):
+        if _cache_path.is_file():
+            try:
+                _dc = json.loads(_cache_path.read_text(encoding="utf-8"))
+                if isinstance(_dc, dict) and tuple(_dc.get("sig") or ()) == mtimes_sig and isinstance(_dc.get("graph"), dict):
+                    _CALL_GRAPH_CACHE = (mtimes_sig, _dc["graph"])
+                    return _dc["graph"]
+            except Exception:
+                pass
     graph: dict[str, dict[str, Any]] = {
         fn: {
             "defined_in": "nexus/phase49_defensive_integrations.py",

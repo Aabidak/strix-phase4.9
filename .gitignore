@@ -63,3 +63,4 @@ skill-registry/tool_health.json
 skill-registry/toolchain_verified.json
 .agents/
 config/cli-config.private.json
+*.quark.log

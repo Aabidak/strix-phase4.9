@@ -190,3 +190,24 @@ def test_v1_api_ctf_overview_identity_and_kb_count():
     assert data["version"] == "V1.0.0"
     assert data["desktop_root_name"] == "Strix_Hybrid-CTF_V1"
     assert data["knowledge_base_total"] == 33755
+
+
+def test_v1_call_graph_cache_writes_strictly_to_run_dir_zero_source_drift():
+    import hashlib
+    from nexus import phase49_utilization_tracker as trk
+
+    seed = REPO_ROOT / "nexus" / "p49_call_graph_cache.json"
+    runtime_cache = REPO_ROOT / "run" / "p49_call_graph_cache.json"
+    before_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
+    assert trk._CALL_GRAPH_DISK_CACHE == runtime_cache
+    assert trk._CALL_GRAPH_SEED_CACHE == seed
+
+    if runtime_cache.exists():
+        runtime_cache.unlink()
+    trk._CALL_GRAPH_CACHE = None
+    graph = trk.inspect_defensive_call_graph()
+    assert isinstance(graph, dict) and len(graph) > 0
+    assert runtime_cache.is_file()
+    after_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
+    assert before_sha == after_sha, "Source-tree nexus/p49_call_graph_cache.json must never be mutated at runtime"
+
