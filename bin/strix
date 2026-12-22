@@ -920,6 +920,27 @@ fi
 DESKTOP_SYNC="${STRIX_HOME}/desktop_sync.py"
 INTERACTIVE_BRIDGE="${STRIX_HOME}/nexus/interactive_session_bridge.py"
 HUD_BAR="${STRIX_HOME}/strix_hud_bar.py"
+if $has_resume && [[ -z "${STRIX_CTF_SESSION:-}" && -n "${resume_run_name:-}" && "${STRIX_CTF_MODE:-1}" == "1" ]] && [[ "${STRIX_DRY_RUN:-0}" != "1" || -n "${STRIX_CTF_DESKTOP_DIR:-}" ]]; then
+    _bound_json="$("$STRIX_PYTHON" -c '
+import json, sys
+from ctf.session_documentation import CTFSessionDocumentationManager, resolve_bound_session_for_run
+rn = sys.argv[1]
+sn = resolve_bound_session_for_run(rn)
+if sn:
+    m = CTFSessionDocumentationManager()
+    res = m.create_or_resume_session(sn, grouped_layout=True)
+    print(json.dumps({"session_name": res["session_name"], "session_dir": res["session_dir"]}))
+' "$resume_run_name" 2>/dev/null || true)"
+    if [[ -n "$_bound_json" ]]; then
+        _bound_name="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("session_name",""))' "$_bound_json" 2>/dev/null || true)"
+        _bound_dir="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("session_dir",""))' "$_bound_json" 2>/dev/null || true)"
+        if [[ -n "$_bound_name" && -n "$_bound_dir" ]]; then
+            export STRIX_CTF_SESSION="$_bound_name"
+            export STRIX_CTF_SESSION_DIR="$_bound_dir"
+            echo "[STRIX CTF] Auto-resumed bound project session: ${_bound_name} (${_bound_dir})" >&2
+        fi
+    fi
+fi
 if [[ -z "${STRIX_CTF_SESSION:-}" && "${STRIX_DESKTOP_SYNC:-1}" != "0" && "${STRIX_DRY_RUN:-0}" != "1" && -t 0 && -t 1 && -f "$INTERACTIVE_BRIDGE" ]] \
     && ! $is_non_interactive && ! $has_resume && [[ "${STRIX_CTF_MODE:-1}" == "1" ]]; then
     _need_cli_proj_prompt=false
@@ -1434,17 +1455,25 @@ if [[ "${STRIX_RAW:-0}" != "1" && "${STRIX_NO_UNIVERSAL:-0}" != "1" ]] && ! $has
     fi
 fi
 
-# Auto-attach PROJECT STRIX local MCP servers (run-scoped mcp-config.run.json binds project_id + run_id deterministically!)
-# Pass --mcp-config AT MOST ONCE pointing to the verified JSON list config.
+# Auto-attach isolated STRIX Hybrid CTF V1 MCP servers (all 5 servers by default in CTF mode).
+# Pass --mcp-config AT MOST ONCE pointing to the verified JSON list config so strix.real
+# NEVER falls back to ~/.strix/mcp-servers.json.
 STRIX_MCP_CONFIG=""
 if [[ -n "${uh_mcp_cfg:-}" && -f "${uh_mcp_cfg:-}" ]]; then
     STRIX_MCP_CONFIG="$uh_mcp_cfg"
-elif [[ -f "${STRIX_HOME}/mcp-servers.json" ]]; then
-    STRIX_MCP_CONFIG="${STRIX_HOME}/mcp-servers.json"
-elif [[ -f "${STRIX_HOME}/mcp-config.json" ]]; then
-    STRIX_MCP_CONFIG="${STRIX_HOME}/mcp-config.json"
+else
+    STRIX_MCP_CONFIG="$("$STRIX_PYTHON" -c 'from strix_paths import ensure_canonical_mcp_config_files; print(ensure_canonical_mcp_config_files())' 2>/dev/null || true)"
+    if [[ -z "$STRIX_MCP_CONFIG" || ! -f "$STRIX_MCP_CONFIG" ]]; then
+        if [[ -f "${STRIX_HOME}/mcp-servers.json" ]]; then
+            STRIX_MCP_CONFIG="${STRIX_HOME}/mcp-servers.json"
+        elif [[ -f "${STRIX_HOME}/config/mcp-config.json" ]]; then
+            STRIX_MCP_CONFIG="${STRIX_HOME}/config/mcp-config.json"
+        elif [[ -f "${STRIX_HOME}/mcp-config.json" ]]; then
+            STRIX_MCP_CONFIG="${STRIX_HOME}/mcp-config.json"
+        fi
+    fi
 fi
-if ! $has_mcp_config && [[ -f "$STRIX_MCP_CONFIG" ]] && ( $has_target || $has_resume || [[ -n "${INTERACTIVE_SESSION_FILE:-}" ]] ); then
+if ! $has_mcp_config && ! $resume_list_json && [[ -f "$STRIX_MCP_CONFIG" ]]; then
     has_mcp_cfg=false
     for a in "${args[@]}"; do
         if [[ "$a" == "--mcp-config" || "$a" == --mcp-config=* ]]; then
@@ -1498,7 +1527,7 @@ if [[ -f "$TOKEN_MONITOR" ]] && ( $has_target || $has_resume || [[ -n "${INTERAC
 fi
 
 if [[ "${STRIX_DRY_RUN:-0}" == "1" ]]; then
-    "$STRIX_PYTHON" - "$uh_mcp_cfg" "$INTERACTIVE_SESSION_FILE" "$universal_project_dir" "$universal_run_id" "$RUNS_DIR" "$@" <<'DRYPY'
+    "$STRIX_PYTHON" - "${STRIX_MCP_CONFIG:-${uh_mcp_cfg:-}}" "$INTERACTIVE_SESSION_FILE" "$universal_project_dir" "$universal_run_id" "$RUNS_DIR" "$@" <<'DRYPY'
 import json, os, sys
 print(json.dumps({
     "dry_run": True,

@@ -143,28 +143,7 @@ CTF_INTERACTIVE_SKILLS = [
 # pure-Python math/crypto/PCAP parsing, independent verification, and session documentation.
 # Autonomous solver (ctf_solve_challenge) and specialized bulk/benchmark handlers remain
 # intentionally restricted by policy unless explicitly enabled by operator configuration.
-PERMITTED_CTF_NODE_TOOLS: tuple[str, ...] = (
-    "ctf_status",
-    "ctf_discover_tools",
-    "ctf_query_knowledge",
-    "ctf_knowledge_stats",
-    "ctf_classify_challenge",
-    "ctf_lookup_skill",
-    "ctf_discover_specialists",
-    "ctf_protocol_reference",
-    "ctf_inspect_artifact_deep",
-    "ctf_crypto_math_analyze",
-    "ctf_math_reasoning",
-    "ctf_binary_analyze",
-    "ctf_reverse_engineer_evidence",
-    "ctf_pcap_analyze",
-    "ctf_correlate_evidence",
-    "ctf_contradiction_check",
-    "ctf_validate_flag",
-    "ctf_independent_verify",
-    "ctf_manage_workspace",
-    "ctf_generate_report",
-)
+from strix_paths import PERMITTED_CTF_NODE_TOOLS
 
 _CTF_DOMAIN_KEYWORDS: tuple[tuple[str, str], ...] = (
     (r"\b(crypto|rsa|aes|xor|jwt|cipher|elliptic|ecc|hash|padding|lcg)\b", "ctf/cryptography"),

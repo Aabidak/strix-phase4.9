@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -223,3 +225,265 @@ def is_placeholder_secret(value: str | None) -> bool:
     if "YOUR_" in up and ("_HERE" in up or "_KEY" in up or "_TOKEN" in up):
         return True
     return False
+
+
+# Canonical security-reviewed 20-tool allowlist for strix-ctf-intelligence-node
+PERMITTED_CTF_NODE_TOOLS: tuple[str, ...] = (
+    "ctf_status",
+    "ctf_discover_tools",
+    "ctf_query_knowledge",
+    "ctf_knowledge_stats",
+    "ctf_classify_challenge",
+    "ctf_lookup_skill",
+    "ctf_discover_specialists",
+    "ctf_protocol_reference",
+    "ctf_inspect_artifact_deep",
+    "ctf_crypto_math_analyze",
+    "ctf_math_reasoning",
+    "ctf_binary_analyze",
+    "ctf_reverse_engineer_evidence",
+    "ctf_pcap_analyze",
+    "ctf_correlate_evidence",
+    "ctf_contradiction_check",
+    "ctf_validate_flag",
+    "ctf_independent_verify",
+    "ctf_manage_workspace",
+    "ctf_generate_report",
+)
+
+CORE_MCP_TOOL_LISTS: dict[str, tuple[str, ...]] = {
+    "strix-knowledge-base": (
+        "strix_kb_search",
+        "strix_kb_lookup_id",
+        "strix_route_skills",
+        "strix_methodology_lookup",
+        "strix_vrt_lookup",
+        "strix_cve_lookup",
+        "strix_dual_kb_query",
+    ),
+    "strix-tool-intelligence": (
+        "strix_kali_tools_discover",
+        "strix_select_tools",
+        "strix_plan_finding_investigation",
+        "strix_check_missing_tools",
+    ),
+    "strix-live-intelligence": (
+        "strix_get_domain_intelligence",
+        "strix_get_specialist_dispatch_plan",
+        "strix_get_specialist_context",
+        "strix_investigate_finding",
+        "strix_coordinate_specialist_work",
+        "strix_check_methodology_coverage",
+        "strix_reason_attack_surface",
+        "strix_manage_attack_chains",
+        "strix_verify_finding_independently",
+        "strix_manage_endpoint_inventory",
+        "strix_check_budget_and_depth",
+    ),
+    "strix-ctf-top100": (
+        "ctf100_status",
+        "ctf100_query_skills",
+        "ctf100_query_ttps",
+        "ctf100_re_pwn_triage",
+    ),
+}
+
+_NO_PROXY_ENV: dict[str, str] = {
+    "HTTP_PROXY": "",
+    "HTTPS_PROXY": "",
+    "http_proxy": "",
+    "https_proxy": "",
+    "ALL_PROXY": "",
+    "all_proxy": "",
+}
+
+
+def build_canonical_mcp_servers(
+    *,
+    strix_home: Path | None = None,
+    project_id: str = "",
+    run_id: str = "",
+    session_file: str = "",
+    ctf_enabled: bool | None = None,
+    allow_intrusive: bool = False,
+    include_top100: bool | None = None,
+) -> list[dict[str, Any]]:
+    """Build the canonical isolated STRIX Hybrid CTF V1 MCP server JSON list."""
+    home = Path(strix_home).expanduser().resolve() if strix_home is not None else get_strix_home()
+    if _is_forbidden_enterprise_path(str(home)):
+        raise ValueError(f"Refusing forbidden Enterprise path for MCP config: {home}")
+    cand_py = home / ".venv" / "bin" / "python"
+    py_exe = str(cand_py) if (cand_py.is_file() and os.access(cand_py, os.X_OK)) else get_venv_python()
+    if _is_forbidden_enterprise_path(py_exe):
+        py_exe = sys.executable
+
+    eff_ctf = (os.environ.get("STRIX_CTF_MODE", "1").strip() == "1") if ctf_enabled is None else bool(ctf_enabled)
+    eff_top100 = (
+        (os.environ.get("STRIX_CTF_TOP100_MCP", "1").strip() != "0")
+        if include_top100 is None
+        else bool(include_top100)
+    )
+    ctf_session = str(os.environ.get("STRIX_CTF_SESSION") or "").strip()
+    ctf_session_dir = str(os.environ.get("STRIX_CTF_SESSION_DIR") or "").strip()
+
+    base_env: dict[str, str] = {
+        "STRIX_CTF_HOME": str(home),
+        "STRIX_HOME": str(home),
+        "STRIX_CTF_MODE": "1" if eff_ctf else "0",
+        "STRIX_CTF_ROUTER_PORT": str(get_active_port("router")),
+        "STRIX_CTF_DASHBOARD_PORT": str(get_active_port("dashboard")),
+        "STRIX_CTF_BRAIN_PORT": str(get_active_port("brain")),
+    }
+    if project_id:
+        base_env["STRIX_ACTIVE_PROJECT_ID"] = project_id
+    if run_id:
+        base_env["STRIX_ACTIVE_RUN_ID"] = run_id
+    if session_file:
+        base_env["STRIX_INTERACTIVE_SESSION_FILE"] = session_file
+    if ctf_session:
+        base_env["STRIX_CTF_SESSION"] = ctf_session
+    if ctf_session_dir:
+        base_env["STRIX_CTF_SESSION_DIR"] = ctf_session_dir
+    if allow_intrusive:
+        base_env["STRIX_ALLOW_INTRUSIVE"] = "1"
+
+    stdio_env = {**base_env, **_NO_PROXY_ENV}
+    pr_args = ["--project-id", project_id, "--run-id", run_id] if (project_id and run_id) else []
+
+    entries: list[dict[str, Any]] = [
+        {
+            "name": "strix-knowledge-base",
+            "transport": "stdio",
+            "command": py_exe,
+            "args": [str(home / "mcp_kb_server.py"), *pr_args],
+            "allowed_tools": list(CORE_MCP_TOOL_LISTS["strix-knowledge-base"]),
+            "env": dict(stdio_env),
+            "notes": "Local read-only STRIX Knowledge Base (33,755 docs across strix_kb.db + strix_ctf_expanded_kb.db), Methodology Library & Contextual Skill Router",
+        },
+        {
+            "name": "strix-tool-intelligence",
+            "transport": "stdio",
+            "command": py_exe,
+            "args": [str(home / "mcp_tool_intel_server.py"), *pr_args],
+            "allowed_tools": list(CORE_MCP_TOOL_LISTS["strix-tool-intelligence"]),
+            "env": dict(stdio_env),
+            "notes": "Read-only Local Tool Discovery, Adapter Schemas & Investigation Planner",
+        },
+        {
+            "name": "strix-live-intelligence",
+            "transport": "stdio",
+            "command": py_exe,
+            "args": [str(home / "mcp_live_intel_server.py"), *pr_args],
+            "allowed_tools": list(CORE_MCP_TOOL_LISTS["strix-live-intelligence"]),
+            "env": dict(stdio_env),
+            "notes": "Run-scoped live Domain Intelligence, Attack-Chain Intelligence, AG-12 Verification, Endpoint Inventory & Budget Control",
+        },
+    ]
+
+    ctf_py = home / "mcp_ctf_server.py"
+    if eff_ctf and ctf_py.is_file():
+        entries.append({
+            "name": "strix-ctf-intelligence-node",
+            "transport": "stdio",
+            "command": py_exe,
+            "args": [str(ctf_py)],
+            "allowed_tools": list(PERMITTED_CTF_NODE_TOOLS),
+            "env": dict(stdio_env),
+            "notes": "Isolated CTF Intelligence Node (20 security-reviewed read-only/static/verification/session tools permitted; 36 restricted by policy)",
+        })
+        ctf100_py = home / "mcp_ctf_top100" / "mcp_ctf_top100_server.py"
+        if eff_top100 and ctf100_py.is_file():
+            entries.append({
+                "name": "strix-ctf-top100",
+                "transport": "stdio",
+                "command": py_exe,
+                "args": [str(ctf100_py)],
+                "allowed_tools": list(CORE_MCP_TOOL_LISTS["strix-ctf-top100"]),
+                "env": dict(stdio_env),
+                "notes": "STRIX Top-100 CTF Skills, Methods, TTPs & Static RE/Pwn MCP Server",
+            })
+
+    for ent in entries:
+        if _is_forbidden_enterprise_path(str(ent.get("command") or "")):
+            raise ValueError(f"Forbidden Enterprise path in MCP command: {ent['name']}")
+        for a in ent.get("args") or []:
+            if _is_forbidden_enterprise_path(str(a)):
+                raise ValueError(f"Forbidden Enterprise path in MCP args: {ent['name']}")
+    return entries
+
+
+def _is_valid_canonical_mcp_file(path: Path, home: Path, *, expected_names: set[str]) -> bool:
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(data, list) or not data:
+        return False
+    home_str = str(home.resolve())
+    seen: set[str] = set()
+    for ent in data:
+        if not isinstance(ent, dict):
+            return False
+        nm = str(ent.get("name") or "")
+        cmd = str(ent.get("command") or "")
+        args = [str(x) for x in (ent.get("args") or [])]
+        if not nm or not cmd or not args:
+            return False
+        if _is_forbidden_enterprise_path(cmd) or any(_is_forbidden_enterprise_path(a) for a in args):
+            return False
+        if not Path(args[0]).is_file() or not args[0].startswith(home_str):
+            return False
+        if nm == "strix-ctf-intelligence-node" and len(ent.get("allowed_tools") or []) < len(PERMITTED_CTF_NODE_TOOLS):
+            return False
+        seen.add(nm)
+    return expected_names.issubset(seen)
+
+
+def ensure_canonical_mcp_config_files(strix_home: Path | None = None, *, ctf_enabled: bool | None = None) -> str:
+    """Ensure `<home>/config/mcp-config.json` (valid JSON list) and `<home>/mcp-servers.json` exist and are isolated."""
+    home = Path(strix_home).expanduser().resolve() if strix_home is not None else get_strix_home()
+    if _is_forbidden_enterprise_path(str(home)):
+        raise ValueError(f"Refusing forbidden Enterprise path: {home}")
+    eff_ctf = (os.environ.get("STRIX_CTF_MODE", "1").strip() == "1") if ctf_enabled is None else bool(ctf_enabled)
+    entries = build_canonical_mcp_servers(strix_home=home, ctf_enabled=eff_ctf)
+    expected = {str(e["name"]) for e in entries}
+
+    cfg_dir = home / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    cfg_file = cfg_dir / "mcp-config.json"
+    link_file = home / "mcp-servers.json"
+
+    if not _is_valid_canonical_mcp_file(cfg_file, home, expected_names=expected):
+        fd, tmp_name = tempfile.mkstemp(prefix=".mcp-config.", suffix=".tmp", dir=str(cfg_dir))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(entries, indent=2) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp_name, 0o600)
+            os.replace(tmp_name, str(cfg_file))
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+
+    need_link = True
+    if link_file.is_symlink():
+        try:
+            if Path(os.path.realpath(str(link_file))) == cfg_file.resolve():
+                need_link = False
+        except OSError:
+            need_link = True
+    if need_link:
+        try:
+            if link_file.exists() or link_file.is_symlink():
+                link_file.unlink(missing_ok=True)
+            os.symlink(str(cfg_file), str(link_file))
+        except OSError:
+            link_file.write_text(cfg_file.read_text(encoding="utf-8"), encoding="utf-8")
+            os.chmod(link_file, 0o600)
+    return str(link_file)

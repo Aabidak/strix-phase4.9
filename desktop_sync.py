@@ -2577,7 +2577,10 @@ _PLACEHOLDER_FLAG_TOKENS = (
     "<", ">", "..", "your_flag", "flag_here", "placeholder", "example",
     "24hex", "unique_token", "theme", "xxxx", "token_here",
 )
+_REPEATED_DUMMY_FLAG_RX = re.compile(r"_(?:0{16,}|1{16,}|f{16,}|x{6,}|\?{4,})\}$", re.IGNORECASE)
 _LAB_CODE_RX = re.compile(r"\b(LAB-\d{3,4})\b", re.IGNORECASE)
+_URL_LAB_CODE_RX = re.compile(r"/(?:c|labs|challenge|challenges)/(LAB-\d{3,4})\b", re.IGNORECASE)
+_WORKER_LAB_LABEL_RX = re.compile(r"\bworker[-_ ]+lab[-_ ]*\d{3,4}\b", re.IGNORECASE)
 _URL_IN_TEXT_RX = re.compile(r"https?://[^\s<>\"'`)\]]+", re.IGNORECASE)
 _KNOWN_TOOL_RX = re.compile(
     r"\b(curl|python3?|requests|httpx|sqlmap|ffuf|gobuster|dirsearch|wfuzz|nmap|nikto|nuclei|agent-browser|playwright|openssl|john|hashcat|radare2|gdb|objdump|strings|binwalk|exiftool|tshark|wireshark|zsteg|steghide|jq|nc|socat)\b",
@@ -2601,6 +2604,8 @@ def _extract_real_flags(text: str) -> list[str]:
         low = fl.lower()
         if any(tok in low for tok in _PLACEHOLDER_FLAG_TOKENS):
             continue
+        if _REPEATED_DUMMY_FLAG_RX.search(low):
+            continue
         if fl not in seen:
             seen.add(fl)
             out.append(fl)
@@ -2617,6 +2622,40 @@ def _extract_lab_code(*texts: str) -> str:
     return ""
 
 
+def _extract_authoritative_lab_code(
+    *,
+    target_url: str = "",
+    task_text: str = "",
+    title: str = "",
+    body_text: str = "",
+    commands_text: str = "",
+    chal_id: str = "",
+    agent_name: str = "",
+) -> str:
+    """Resolve the true target LAB-XXX ID, preferring URL paths and task text over sequential Worker-LAB-NNN names."""
+    # 1. Explicit challenge URL path is the single highest-authority identifier
+    for txt in (target_url, task_text, commands_text, title, body_text):
+        if not txt:
+            continue
+        m = _URL_LAB_CODE_RX.search(str(txt))
+        if m:
+            return m.group(1).upper()
+    # 2. Textual LAB-XXX references with Worker-LAB-NNN self-references stripped out
+    for txt in (task_text, title, body_text):
+        if not txt:
+            continue
+        cleaned = _WORKER_LAB_LABEL_RX.sub(" ", str(txt))
+        m = _LAB_CODE_RX.search(cleaned)
+        if m:
+            return m.group(1).upper()
+    if chal_id and chal_id != agent_name and not chal_id.lower().startswith("worker-"):
+        m = _LAB_CODE_RX.search(str(chal_id))
+        if m:
+            return m.group(1).upper()
+    # 3. Last resort only: fall back to agent name
+    return _extract_lab_code(agent_name)
+
+
 def _normalize_title_key(title: str) -> str:
     s = re.sub(r"\s+", " ", str(title or "").strip()).lower()
     s = re.sub(r"[^a-z0-9]+", " ", s).strip()
@@ -2629,8 +2668,20 @@ def _canonical_finding_key(
     agent_name: str,
     target: str,
     cand_flag: str,
+    *,
+    task_text: str = "",
+    body_text: str = "",
+    commands_text: str = "",
 ) -> str:
-    lab = _extract_lab_code(agent_name, title, target, chal_id)
+    lab = _extract_authoritative_lab_code(
+        target_url=target,
+        task_text=task_text,
+        title=title,
+        body_text=body_text,
+        commands_text=commands_text,
+        chal_id=chal_id,
+        agent_name=agent_name,
+    )
     if lab:
         return f"LAB:{lab}"
     nt = _normalize_title_key(title)
@@ -3095,6 +3146,13 @@ def _sync_ctf_session_from_native_run_locked(
         mgr.export_session_reports(session_name)
         return {"ok": True, "session_name": session_name, "recorded": 0, "run_dir": ""}
 
+    # Record authoritative run_name -> session_name binding so `sctf -r <run_name>` auto-resumes this session
+    try:
+        from ctf.session_documentation import record_run_session_binding
+        record_run_session_binding(run_dir.name, session_name)
+    except Exception:
+        pass
+
     # Mirror readable logs, run artifacts & generated markdown summaries into grouped subfolders
     logs_dir = session_dir / "Logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
@@ -3201,6 +3259,8 @@ def _sync_ctf_session_from_native_run_locked(
             for f_item in rec["findings_list"]:
                 if f_item not in prev["findings_list"]:
                     prev["findings_list"].append(f_item)
+            if rec.get("contributor_id") and rec["contributor_id"] not in prev.get("contributing_agents", [prev["contributor_id"]]):
+                prev.setdefault("contributing_agents", [prev["contributor_id"]]).append(rec["contributor_id"])
             if prev["contributor_id"] == "RecordedNativeAgent" and rec["contributor_id"] != "RecordedNativeAgent":
                 prev["contributor_id"] = rec["contributor_id"]
             if prev["candidate_flag"]:
@@ -3237,13 +3297,30 @@ def _sync_ctf_session_from_native_run_locked(
             or agent_names.get(aid, "")
             or "RecordedNativeAgent"
         ).strip()
-        lab_code = _extract_lab_code(contrib, title, target_u, native_id)
-        sid_match = aid if aid in by_sid else (by_lab.get(lab_code, "") if lab_code else "")
-        stel = by_sid.get(sid_match, {})
-
         ev_text = str(v.get("supporting_output") or v.get("evidence") or v.get("poc") or "").strip()
         summary_txt = str(v.get("description") or v.get("summary") or "").strip()
         poc_script = str(v.get("poc_script_code") or "").strip()
+        lab_code = _extract_authoritative_lab_code(
+            target_url=target_u,
+            task_text=agent_tasks.get(aid, ""),
+            title=title,
+            body_text=f"{summary_txt}\n{ev_text}\n{poc_script}",
+            chal_id=str(v.get("challenge_id") or native_id),
+            agent_name=contrib,
+        )
+        sid_match = aid if aid in by_sid else (by_lab.get(lab_code, "") if lab_code else "")
+        stel = by_sid.get(sid_match, {})
+        if not lab_code:
+            lab_code = _extract_authoritative_lab_code(
+                target_url=target_u,
+                task_text=agent_tasks.get(sid_match, ""),
+                title=title,
+                body_text=f"{summary_txt}\n{ev_text}\n{poc_script}",
+                commands_text="\n".join(stel.get("commands") or []),
+                chal_id=str(v.get("challenge_id") or native_id),
+                agent_name=contrib,
+            )
+
         poc_steps = str(v.get("poc_description") or "").strip()
         tech_txt = str(v.get("technical_analysis") or "").strip()
         impact_txt = str(v.get("impact") or "").strip()
@@ -3293,8 +3370,17 @@ def _sync_ctf_session_from_native_run_locked(
             if ti not in tools:
                 tools.append(ti)
 
-        chal_id = str(v.get("challenge_id") or lab_code or native_id)
-        ckey = _canonical_finding_key(chal_id, title, contrib, target_u, cand_flag)
+        chal_id = str(lab_code or v.get("challenge_id") or native_id)
+        ckey = _canonical_finding_key(
+            chal_id,
+            title,
+            contrib,
+            target_u,
+            cand_flag,
+            task_text=agent_tasks.get(sid_match, ""),
+            body_text=f"{summary_txt}\n{ev_text}",
+            commands_text="\n".join(exec_cmds),
+        )
         _register_candidate({
             "canonical_key": ckey,
             "sort_key": (0, lab_code or chal_id),
@@ -3302,6 +3388,7 @@ def _sync_ctf_session_from_native_run_locked(
             "title": title,
             "category": str(v.get("category") or v.get("type") or "web").strip(),
             "contributor_id": contrib,
+            "contributing_agents": [contrib],
             "target_url": target_u or _extract_target_url(summary_txt, poc_script, "\n".join(exec_cmds)),
             "cwe": cwe_s,
             "cvss": cvss_s,
@@ -3354,8 +3441,15 @@ def _sync_ctf_session_from_native_run_locked(
         f_list = [str(x).strip() for x in (fin_obj.get("findings") or []) if str(x).strip()]
         recs_list = [str(x).strip() for x in (fin_obj.get("final_recommendations") or []) if str(x).strip()]
         task_txt = agent_tasks.get(sid_s, "")
-        lab_code = _extract_lab_code(contrib, task_txt, res_sum, "\n".join(f_list))
         target_u = _extract_target_url(res_sum, task_txt, "\n".join(stel.get("commands") or []))
+        lab_code = _extract_authoritative_lab_code(
+            target_url=target_u,
+            task_text=task_txt,
+            title=f_list[0] if f_list else "",
+            body_text=f"{res_sum}\n" + "\n".join(f_list),
+            commands_text="\n".join(stel.get("commands") or []),
+            agent_name=contrib,
+        )
 
         if f_list:
             title = f_list[0].split(" — flag")[0].split(" - flag")[0].strip()[:150]
@@ -3363,8 +3457,13 @@ def _sync_ctf_session_from_native_run_locked(
             title = res_sum.splitlines()[0].split(". ")[0].strip()[:150]
         else:
             title = f"Recovered Flag — {contrib}"
-        if lab_code and lab_code not in title.upper():
-            title = f"{lab_code}: {title}"[:160]
+        # Strip bogus leading worker LAB prefix (e.g., "LAB-041: LAB-007: ...") when it mismatches authoritative lab_code
+        if lab_code:
+            m_lead = re.match(r"^(LAB-\d{3,4})\s*[:\-]\s*(.+)$", title, re.IGNORECASE)
+            if m_lead and m_lead.group(1).upper() != lab_code:
+                title = m_lead.group(2).strip()[:150]
+            if lab_code not in title.upper():
+                title = f"{lab_code}: {title}"[:160]
 
         cwe_m = re.search(r"\bCWE-\d{2,4}\b", f"{res_sum}\n{task_txt}\n{' '.join(f_list)}", re.IGNORECASE)
         cwe_s = cwe_m.group(0).upper() if cwe_m else ""
@@ -3378,7 +3477,16 @@ def _sync_ctf_session_from_native_run_locked(
         exec_cmds = list(stel.get("commands") or [])
         tools = _infer_tools_from_text("\n".join(exec_cmds), res_sum)
         chal_id = lab_code or contrib
-        ckey = _canonical_finding_key(chal_id, title, contrib, target_u, cand_flag)
+        ckey = _canonical_finding_key(
+            chal_id,
+            title,
+            contrib,
+            target_u,
+            cand_flag,
+            task_text=task_txt,
+            body_text=res_sum,
+            commands_text="\n".join(exec_cmds),
+        )
 
         _register_candidate({
             "canonical_key": ckey,
@@ -3387,6 +3495,7 @@ def _sync_ctf_session_from_native_run_locked(
             "title": title,
             "category": "web",
             "contributor_id": contrib,
+            "contributing_agents": [contrib],
             "target_url": target_u,
             "cwe": cwe_s,
             "cvss": "",
@@ -3599,7 +3708,7 @@ def _sync_ctf_session_from_native_run_locked(
 
     manifest = mgr.get_session(session_name)
     migrated = False
-    if int(manifest.get("native_sync_version") or 1) < 3 or manifest.get("layout_mode") != "grouped":
+    if int(manifest.get("native_sync_version") or 1) < 4 or manifest.get("layout_mode") != "grouped":
         old_chals = list(manifest.get("challenges") or [])
         only_native = all(
             str(ch.get("provenance_source") or "").startswith(("native_run:", "native_sarif:", "native_note:", "native_finish:"))
@@ -3624,6 +3733,16 @@ def _sync_ctf_session_from_native_run_locked(
                             cp.unlink(missing_ok=True)
                     except OSError:
                         pass
+            # Also prune stale native writeups & empty By_Category dirs
+            by_cat_dir = session_dir / "02_Challenge_Writeups" / "By_Category"
+            if by_cat_dir.is_dir() and not by_cat_dir.is_symlink():
+                for cdir in list(by_cat_dir.iterdir()):
+                    if cdir.is_dir() and not cdir.is_symlink():
+                        try:
+                            if not any(cdir.iterdir()):
+                                cdir.rmdir()
+                        except OSError:
+                            pass
             for stale_root in ("Session_Summary.md", "Session_Report.html", "Session_Report.pdf", ".sync.lock"):
                 sp = session_dir / stale_root
                 try:
@@ -3635,7 +3754,7 @@ def _sync_ctf_session_from_native_run_locked(
             manifest["next_challenge_number"] = 1
         manifest["layout_mode"] = "grouped"
         manifest["disclosure_mode"] = desired_disclosure
-        manifest["native_sync_version"] = 3
+        manifest["native_sync_version"] = 4
         mgr._save_manifest(session_dir, manifest)
         legacy_mp = session_dir / "Evidence_Manifest.json"
         if legacy_mp.is_file() and not legacy_mp.is_symlink():
@@ -3700,6 +3819,7 @@ def _sync_ctf_session_from_native_run_locked(
             title=rec["title"],
             category=rec["category"],
             contributor_id=rec["contributor_id"],
+            contributing_agents=rec.get("contributing_agents"),
             description=desc_md,
             observations=obs_list,
             local_artifacts=rec["local_artifacts"],

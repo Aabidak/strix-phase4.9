@@ -280,11 +280,23 @@ g = build_ctf_full_graph()
 ids = [n[\"id\"] for n in g[\"nodes\"]]
 assert any(i.startswith(\"ctf_ws:\") for i in ids) and any(i.startswith(\"ctf_todo:\") for i in ids)"' _ "$VENV_PY" "$STRIX_CTF_HOME"
 
-check "14. MCP server interfaces import cleanly & expose >= 50 CTF tool definitions" \
-  "$VENV_PY" -c "import sys
+check "14. MCP server interfaces & canonical 5-server CTF config (0 .strix paths)" \
+  "$VENV_PY" -c "import json, sys
+from pathlib import Path
 sys.path.insert(0, '$STRIX_CTF_HOME')
 import mcp_ctf_server, mcp_kb_server, mcp_tool_intel_server
-assert len(getattr(mcp_ctf_server, 'TOOLS', ())) >= 50"
+from strix_paths import ensure_canonical_mcp_config_files, PERMITTED_CTF_NODE_TOOLS
+assert len(getattr(mcp_ctf_server, 'TOOLS', ())) >= 50
+cfg_path = ensure_canonical_mcp_config_files(strix_home=Path('$STRIX_CTF_HOME'), ctf_enabled=True)
+entries = json.loads(Path(cfg_path).read_text(encoding='utf-8'))
+assert isinstance(entries, list) and len(entries) == 5, entries
+names = {e['name'] for e in entries}
+expected = {'strix-knowledge-base', 'strix-tool-intelligence', 'strix-live-intelligence', 'strix-ctf-intelligence-node', 'strix-ctf-top100'}
+assert names == expected, (names, expected)
+raw = json.dumps(entries)
+assert '/.strix' not in raw and 'strix-portable' not in raw, raw
+by_name = {e['name']: e for e in entries}
+assert len(by_name['strix-ctf-intelligence-node']['allowed_tools']) == len(PERMITTED_CTF_NODE_TOOLS)"
 
 # 15. Optional live HTTP checks on :$ROUTER_PORT / :$DASH_PORT / :$BRAIN_PORT when services are running
 if [[ "${VERIFY_LIVE_SERVICES:-0}" == "1" ]] || [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$DASH_PORT/health" 2>/dev/null || echo 000)" == "200" ]]; then

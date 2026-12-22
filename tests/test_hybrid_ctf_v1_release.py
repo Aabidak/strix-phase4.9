@@ -401,7 +401,7 @@ def test_v1_live_agent_finish_extraction_sarif_dedup_and_no_placeholders(tmp_pat
     assert res["ok"] is True and res["total"] == 2
     sdir = fake_desk / "Strix_Hybrid-CTF_V1" / "SyncV2_Test"
     manifest = json.loads((sdir / "evidence" / "Evidence_Manifest.json").read_text(encoding="utf-8"))
-    assert manifest["native_sync_version"] == 3
+    assert manifest["native_sync_version"] == 4
     assert manifest["layout_mode"] == "grouped"
     assert manifest["disclosure_mode"] == "plaintext"
     by_id = {c["challenge_id"]: c for c in manifest["challenges"]}
@@ -502,3 +502,161 @@ def test_v1_terminate_session_backends_never_targets_unrelated_processes(tmp_pat
     assert 501 not in res["terminated_pids"]
     assert 601 not in res["terminated_pids"]
     assert 500 in res["other_live_sessions"] and 501 in res["other_live_sessions"]
+
+
+def test_v1_five_mcp_servers_across_all_modes_and_worker_lab_dedup(tmp_path: Path):
+    """Verify canonical 5-server CTF MCP attachment across CLI modes, bound-session auto-resume, Worker-LAB dedup, and zero-filled placeholder rejection."""
+    import sqlite3
+    import sys
+
+    stage_root = str(REPO_ROOT)
+    if stage_root not in sys.path:
+        sys.path.insert(0, stage_root)
+    import desktop_sync
+    from ctf.session_documentation import record_run_session_binding, resolve_bound_session_for_run
+    from strix_paths import (
+        PERMITTED_CTF_NODE_TOOLS,
+        build_canonical_mcp_servers,
+        ensure_canonical_mcp_config_files,
+    )
+
+    # 1. Canonical builder emits all 5 CTF MCP servers (7, 4, 11, 20, 4 tools) with zero /.strix paths
+    expected_counts = {
+        "strix-knowledge-base": 7,
+        "strix-tool-intelligence": 4,
+        "strix-live-intelligence": 11,
+        "strix-ctf-intelligence-node": len(PERMITTED_CTF_NODE_TOOLS),
+        "strix-ctf-top100": 4,
+    }
+    mc_list = build_canonical_mcp_servers(strix_home=REPO_ROOT, ctf_enabled=True)
+    assert {e["name"]: len(e["allowed_tools"]) for e in mc_list} == expected_counts
+    assert "/.strix" not in json.dumps(mc_list) and "strix-portable" not in json.dumps(mc_list)
+    # Non-CTF mode keeps exactly 3 core servers
+    mc_core = build_canonical_mcp_servers(strix_home=REPO_ROOT, ctf_enabled=False)
+    assert len(mc_core) == 3
+
+    # 2. Materialized config/mcp-config.json & mcp-servers.json in isolated fake_home self-repair legacy dict
+    fake_home = tmp_path / "fake_ctf"
+    (fake_home / "config").mkdir(parents=True)
+    (fake_home / "mcp_ctf_top100").mkdir(parents=True)
+    for rel in (
+        "mcp_kb_server.py",
+        "mcp_tool_intel_server.py",
+        "mcp_live_intel_server.py",
+        "mcp_ctf_server.py",
+        "mcp_ctf_top100/mcp_ctf_top100_server.py",
+    ):
+        (fake_home / rel).write_text("# stub\n", encoding="utf-8")
+    (fake_home / "config" / "mcp-config.json").write_text(json.dumps({"mcpServers": {"legacy": {}}}), encoding="utf-8")
+    link_p = Path(ensure_canonical_mcp_config_files(strix_home=fake_home, ctf_enabled=True))
+    repaired = json.loads(link_p.read_text(encoding="utf-8"))
+    assert isinstance(repaired, list) and {e["name"]: len(e["allowed_tools"]) for e in repaired} == expected_counts
+
+    # 3. config/mcp-config.example.json ships as canonical 5-server JSON list with portable placeholders
+    ex_raw = (REPO_ROOT / "config" / "mcp-config.example.json").read_text(encoding="utf-8")
+    assert "/.strix" not in ex_raw and "${STRIX_CTF_HOME}" in ex_raw
+    ex_obj = json.loads(ex_raw)
+    assert isinstance(ex_obj, list) and {e["name"]: len(e["allowed_tools"]) for e in ex_obj} == expected_counts
+
+    # 4. Dry-run CLI attaches 5 MCP servers across -t, -r (auto-resuming bound session), and --workspace-file
+    fake_desk = tmp_path / "Desktop"
+    (fake_desk / "Strix_Hybrid-CTF_V1" / "Bound_Lab").mkdir(parents=True)
+    record_run_session_binding("unit_resume_run_99", "Bound_Lab", strix_home=REPO_ROOT)
+    assert resolve_bound_session_for_run("unit_resume_run_99", desktop_dir=fake_desk, strix_home=REPO_ROOT) == "Bound_Lab"
+    chal_file = tmp_path / "chal.bin"
+    chal_file.write_bytes(b"ELF-stub")
+
+    try:
+        for label, cli_args in (
+            ("target", ["-t", "http://127.0.0.1:9", "-n"]),
+            ("resume", ["-r", "unit_resume_run_99"]),
+            ("workspace", ["--workspace-file", str(chal_file), "-n"]),
+        ):
+            env = dict(os.environ)
+            env.update({
+                "STRIX_DRY_RUN": "1",
+                "STRIX_NO_UNIVERSAL": "1",
+                "STRIX_CTF_MODE": "1",
+                "STRIX_CTF_DESKTOP_DIR": str(fake_desk),
+                "STRIX_CTF_HOME": str(REPO_ROOT),
+                "STRIX_HOME": str(REPO_ROOT),
+            })
+            proc = subprocess.run(["bash", str(REPO_ROOT / "bin" / "strix"), *cli_args], env=env, text=True, capture_output=True, timeout=20)
+            assert proc.returncode == 0, (label, proc.stderr, proc.stdout)
+            obj = json.loads(proc.stdout)
+            mc = json.loads(Path(obj["mcp_config"]).read_text(encoding="utf-8"))
+            assert {e["name"]: len(e["allowed_tools"]) for e in mc} == expected_counts, label
+            if label == "resume":
+                assert obj["ctf_session"] == "Bound_Lab", obj
+    finally:
+        # Clean synthetic binding from REPO_ROOT/run so test leaves zero state residue
+        bfile = REPO_ROOT / "run" / "ctf_session_bindings.json"
+        if bfile.is_file():
+            cur = json.loads(bfile.read_text(encoding="utf-8"))
+            cur.pop("unit_resume_run_99", None)
+            if cur:
+                bfile.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
+            else:
+                bfile.unlink(missing_ok=True)
+
+    # 5. Zero-filled placeholder flag rejected & Worker-LAB-041 targeting /c/LAB-007/ collapses into LAB-007
+    assert desktop_sync._extract_real_flags("CTF{auth_predictable_reset_000000000000000000000000}") == []
+    assert desktop_sync._extract_authoritative_lab_code(
+        target_url="https://example.test/c/LAB-007/directory",
+        agent_name="Worker-LAB-041",
+        title="LAB-041: LAB-007 LDAP Injection",
+    ) == "LAB-007"
+
+    runs_dir = tmp_path / "strix_runs"
+    rdir = runs_dir / "dedup_worker_001"
+    st_dir = rdir / ".state"
+    st_dir.mkdir(parents=True)
+    (st_dir / "agents.json").write_text(
+        json.dumps({
+            "names": {"w7": "Worker-LAB-007", "w41": "Worker-LAB-041"},
+            "metadata": {
+                "w7": {"task": "Solve https://example.test/c/LAB-007/"},
+                "w41": {"task": "Re-test https://example.test/c/LAB-007/"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    conn = sqlite3.connect(str(st_dir / "agents.db"))
+    conn.execute("CREATE TABLE agent_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, message_data TEXT)")
+    msgs = [
+        ("w7", json.dumps({"name": "exec_command", "call_id": "c1", "arguments": json.dumps({"cmd": "curl -s https://example.test/c/LAB-007/directory"})})),
+        ("w7", json.dumps({"type": "function_call_output", "call_id": "c1", "output": '{"valid":true,"accepted":true,"flag":"CTF{ldap_support_lookup_111122223333444455556666}"}'})),
+        ("w7", json.dumps({"name": "agent_finish", "arguments": json.dumps({"result_summary": "Solved /c/LAB-007/ with CTF{ldap_support_lookup_111122223333444455556666}. VALID FLAG — Original.", "findings": ["LAB-007 LDAP Injection"], "success": True})})),
+        ("w41", json.dumps({"name": "agent_finish", "arguments": json.dumps({"result_summary": "Re-tested /c/LAB-007/ with CTF{ldap_support_lookup_aaaabbbbccccddddeeeeffff}.", "findings": ["LAB-041: LAB-007 LDAP Injection variant"], "success": True})})),
+    ]
+    conn.executemany("INSERT INTO agent_messages (session_id, message_data) VALUES (?, ?)", msgs)
+    conn.commit()
+    conn.close()
+
+    old_desk = os.environ.get("STRIX_CTF_DESKTOP_DIR")
+    os.environ["STRIX_CTF_DESKTOP_DIR"] = str(fake_desk)
+    try:
+        res = desktop_sync._sync_ctf_session_from_native_run("Dedup_Test", runs_dir, set(), "dedup_worker_001")
+    finally:
+        if old_desk is None:
+            os.environ.pop("STRIX_CTF_DESKTOP_DIR", None)
+        else:
+            os.environ["STRIX_CTF_DESKTOP_DIR"] = old_desk
+        # Clean test binding from REPO_ROOT/run
+        bfile = REPO_ROOT / "run" / "ctf_session_bindings.json"
+        if bfile.is_file():
+            cur = json.loads(bfile.read_text(encoding="utf-8"))
+            cur.pop("dedup_worker_001", None)
+            if cur:
+                bfile.write_text(json.dumps(cur, indent=2) + "\n", encoding="utf-8")
+            else:
+                bfile.unlink(missing_ok=True)
+
+    assert res["ok"] is True and res["total"] == 1
+    m = json.loads((fake_desk / "Strix_Hybrid-CTF_V1" / "Dedup_Test" / "evidence" / "Evidence_Manifest.json").read_text(encoding="utf-8"))
+    assert len(m["challenges"]) == 1
+    ch = m["challenges"][0]
+    assert ch["challenge_id"] == "LAB-007"
+    assert ch["flag_display"] == "CTF{ldap_support_lookup_111122223333444455556666}"
+    assert ch["verification_status"] == "SOLVED_VERIFIED"
+    assert set(ch["contributing_agents"]) == {"Worker-LAB-007", "Worker-LAB-041"}

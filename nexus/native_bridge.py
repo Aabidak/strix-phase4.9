@@ -1975,252 +1975,304 @@ def compile_native_methodology_package(
             run_di_file = ""
     run_mcp_cfg_file = ""
     try:
+        from strix_paths import (
+            PERMITTED_CTF_NODE_TOOLS as _CANON_CTF_TOOLS,
+            build_canonical_mcp_servers as _build_canon_mcp,
+            get_active_port as _get_act_port,
+            get_venv_python as _get_vpy,
+        )
+
         strix_home = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
-        base_mcp = strix_home / "mcp-servers.json"
-        if not base_mcp.is_file():
-            base_mcp = strix_home / "mcp-config.json"
-        if base_mcp.is_file():
-            mcp_entries = json.loads(base_mcp.read_text(encoding="utf-8"))
-            if isinstance(mcp_entries, list):
-                run_entries = []
-                for ent in mcp_entries:
-                    if not isinstance(ent, dict):
-                        continue
-                    e_copy = dict(ent)
-                    e_args = [str(x) for x in (e_copy.get("args") or [])]
-                    if any(("mcp_tool_intel_server.py" in a or "mcp_kb_server.py" in a) for a in e_args):
-                        cleaned_args: list[str] = []
-                        skip_next = False
-                        for a in e_args:
-                            if skip_next:
-                                skip_next = False
-                                continue
-                            if a in ("--project-id", "--run-id"):
-                                skip_next = True
-                                continue
-                            if a.startswith(("--project-id=", "--run-id=")):
-                                continue
-                            cleaned_args.append(a)
-                        cleaned_args.extend(["--project-id", manifest.project_id, "--run-id", eff_run_id])
-                        e_copy["args"] = cleaned_args
-                        env_map = dict(e_copy.get("env") or {})
-                        env_map["STRIX_ACTIVE_PROJECT_ID"] = manifest.project_id
-                        env_map["STRIX_ACTIVE_RUN_ID"] = eff_run_id
-                        if getattr(manifest, "allow_intrusive_testing", False):
-                            env_map["STRIX_ALLOW_INTRUSIVE"] = "1"
-                        # Local read-only MCP servers must never inherit broken external/egress proxy variables
-                        for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
-                            env_map[_pk] = ""
-                        e_copy["env"] = env_map
-                    run_entries.append(e_copy)
-                # Append run-scoped strix-live-intelligence MCP server (bridges live domain intel,
-                # bounded DynamicInvestigationOrchestrator follow-ups & CollaborationBus coordination to strix.real)
-                live_mcp_py = strix_home / "mcp_live_intel_server.py"
-                if live_mcp_py.is_file() and not any(e.get("name") == "strix-live-intelligence" for e in run_entries):
-                    _live_env = {
-                        "STRIX_ACTIVE_PROJECT_ID": manifest.project_id,
-                        "STRIX_ACTIVE_RUN_ID": eff_run_id,
-                    }
-                    if getattr(manifest, "allow_intrusive_testing", False):
-                        _live_env["STRIX_ALLOW_INTRUSIVE"] = "1"
+        _ctf_on = os.environ.get("STRIX_CTF_MODE", "0").strip() == "1"
+        _base_ctf_env = {
+            "STRIX_CTF_HOME": str(strix_home),
+            "STRIX_HOME": str(strix_home),
+            "STRIX_CTF_MODE": "1" if _ctf_on else "0",
+            "STRIX_CTF_ROUTER_PORT": str(_get_act_port("router")),
+            "STRIX_CTF_DASHBOARD_PORT": str(_get_act_port("dashboard")),
+            "STRIX_CTF_BRAIN_PORT": str(_get_act_port("brain")),
+        }
+        mcp_entries = None
+        for _cand_mcp in (strix_home / "mcp-servers.json", strix_home / "config" / "mcp-config.json", strix_home / "mcp-config.json"):
+            if _cand_mcp.is_file():
+                try:
+                    _loaded = json.loads(_cand_mcp.read_text(encoding="utf-8"))
+                    if isinstance(_loaded, list) and _loaded:
+                        mcp_entries = _loaded
+                        break
+                except Exception:
+                    continue
+        if not isinstance(mcp_entries, list) or not mcp_entries:
+            mcp_entries = _build_canon_mcp(
+                strix_home=strix_home,
+                project_id=manifest.project_id,
+                run_id=eff_run_id,
+                ctf_enabled=_ctf_on,
+                allow_intrusive=bool(getattr(manifest, "allow_intrusive_testing", False)),
+            )
+        if isinstance(mcp_entries, list):
+            run_entries = []
+            for ent in mcp_entries:
+                if not isinstance(ent, dict):
+                    continue
+                e_copy = dict(ent)
+                e_args = [str(x) for x in (e_copy.get("args") or [])]
+                if any(("mcp_tool_intel_server.py" in a or "mcp_kb_server.py" in a or "mcp_live_intel_server.py" in a) for a in e_args):
+                    cleaned_args: list[str] = []
+                    skip_next = False
+                    for a in e_args:
+                        if skip_next:
+                            skip_next = False
+                            continue
+                        if a in ("--project-id", "--run-id"):
+                            skip_next = True
+                            continue
+                        if a.startswith(("--project-id=", "--run-id=")):
+                            continue
+                        cleaned_args.append(a)
+                    cleaned_args.extend(["--project-id", manifest.project_id, "--run-id", eff_run_id])
+                    e_copy["args"] = cleaned_args
+                env_map = {**_base_ctf_env, **dict(e_copy.get("env") or {})}
+                env_map["STRIX_ACTIVE_PROJECT_ID"] = manifest.project_id
+                env_map["STRIX_ACTIVE_RUN_ID"] = eff_run_id
+                if getattr(manifest, "allow_intrusive_testing", False):
+                    env_map["STRIX_ALLOW_INTRUSIVE"] = "1"
+                # Local read-only MCP servers must never inherit broken external/egress proxy variables
+                for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+                    env_map[_pk] = ""
+                e_copy["env"] = env_map
+                if e_copy.get("name") == "strix-ctf-intelligence-node":
+                    e_copy["allowed_tools"] = list(_CANON_CTF_TOOLS)
+                run_entries.append(e_copy)
+            # Filter out CTF servers if STRIX_CTF_MODE != 1
+            if not _ctf_on:
+                run_entries = [
+                    e for e in run_entries
+                    if e.get("name") not in ("strix-ctf-intelligence-node", "strix-ctf-top100")
+                ]
+            # Append run-scoped strix-live-intelligence MCP server (bridges live domain intel,
+            # bounded DynamicInvestigationOrchestrator follow-ups & CollaborationBus coordination to strix.real)
+            live_mcp_py = strix_home / "mcp_live_intel_server.py"
+            if live_mcp_py.is_file() and not any(e.get("name") == "strix-live-intelligence" for e in run_entries):
+                _live_env = {
+                    **_base_ctf_env,
+                    "STRIX_ACTIVE_PROJECT_ID": manifest.project_id,
+                    "STRIX_ACTIVE_RUN_ID": eff_run_id,
+                }
+                if getattr(manifest, "allow_intrusive_testing", False):
+                    _live_env["STRIX_ALLOW_INTRUSIVE"] = "1"
+                for _bk in (
+                    "STRIX_MAX_SCAN_BUDGET_USD",
+                    "STRIX_MAX_AGENT_BUDGET_USD",
+                    "STRIX_MAX_INVESTIGATION_DEPTH",
+                    "STRIX_MAX_FOLLOWUP_TASKS",
+                    "STRIX_MAX_TOOL_EXEC_SEC",
+                    "STRIX_MAX_HTTP_REQUESTS",
+                    "STRIX_SCAN_TIMEOUT_SEC",
+                    "STRIX_SCAN_TIMEOUT",
+                    "STRIX_SCAN_MODE",
+                    "STRIX_EFFECTIVE_MAX_TURNS",
+                    "STRIX_AUTH_MODE",
+                    "STRIX_GLOBAL_MEMORY_PATH",
+                    "STRIX_CTF_SHARED_DB",
+                    "STRIX_KNOWLEDGE_OUTCOMES_PATH",
+                    "STRIX_DISABLE_GLOBAL_LEARNING",
+                    "STRIX_TEST_ISOLATION",
+                    "STRIX_TEST_MODE",
+                ):
+                    if os.environ.get(_bk):
+                        _live_env[_bk] = str(os.environ[_bk])
+                for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+                    _live_env[_pk] = ""
+                run_entries.append({
+                    "name": "strix-live-intelligence",
+                    "transport": "stdio",
+                    "command": _get_vpy(),
+                    "args": [str(live_mcp_py), "--project-id", manifest.project_id, "--run-id", eff_run_id],
+                    "env": _live_env,
+                    "allowed_tools": [
+                        "strix_get_domain_intelligence",
+                        "strix_get_specialist_dispatch_plan",
+                        "strix_get_specialist_context",
+                        "strix_investigate_finding",
+                        "strix_coordinate_specialist_work",
+                        "strix_check_methodology_coverage",
+                        "strix_reason_attack_surface",
+                        "strix_manage_attack_chains",
+                        "strix_verify_finding_independently",
+                        "strix_manage_endpoint_inventory",
+                        "strix_check_budget_and_depth",
+                    ],
+                    "notes": "Run-scoped live Domain Intelligence, Phase 3 Attack-Chain Intelligence, AG-12 Verification, Endpoint Inventory & Budget Control",
+                })
+            # Attach isolated CTF MCP servers under STRIX_CTF_MODE=1 with all 20 reviewed tools
+            ctf_mcp_py = strix_home / "mcp_ctf_server.py"
+            if (
+                _ctf_on
+                and ctf_mcp_py.is_file()
+                and not any(e.get("name") == "strix-ctf-intelligence-node" for e in run_entries)
+            ):
+                _ctf_mcp_env = {
+                    **_base_ctf_env,
+                    "STRIX_CTF_MODE": "1",
+                    "STRIX_ACTIVE_PROJECT_ID": manifest.project_id,
+                    "STRIX_ACTIVE_RUN_ID": eff_run_id,
+                }
+                for _ck in ("STRIX_CTF_SHARED_DB", "STRIX_GLOBAL_MEMORY_PATH", "STRIX_DISABLE_GLOBAL_LEARNING", "STRIX_TEST_ISOLATION", "STRIX_TEST_MODE"):
+                    if os.environ.get(_ck):
+                        _ctf_mcp_env[_ck] = str(os.environ[_ck])
+                for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+                    _ctf_mcp_env[_pk] = ""
+                run_entries.append({
+                    "name": "strix-ctf-intelligence-node",
+                    "transport": "stdio",
+                    "command": _get_vpy(),
+                    "args": [str(ctf_mcp_py)],
+                    "env": _ctf_mcp_env,
+                    "allowed_tools": list(_CANON_CTF_TOOLS),
+                    "notes": "Isolated CTF Intelligence Node (20 security-reviewed tools permitted; 36 restricted by policy)",
+                })
+            ctf100_mcp_py = strix_home / "mcp_ctf_top100" / "mcp_ctf_top100_server.py"
+            if (
+                _ctf_on
+                and os.environ.get("STRIX_CTF_TOP100_MCP", "1").strip() != "0"
+                and ctf100_mcp_py.is_file()
+                and not any(e.get("name") == "strix-ctf-top100" for e in run_entries)
+            ):
+                _ctf100_env = {
+                    **_base_ctf_env,
+                    "STRIX_CTF_MODE": "1",
+                    "STRIX_ACTIVE_PROJECT_ID": manifest.project_id,
+                    "STRIX_ACTIVE_RUN_ID": eff_run_id,
+                }
+                for _tk in ("STRIX_TEST_ISOLATION", "STRIX_TEST_MODE"):
+                    if os.environ.get(_tk):
+                        _ctf100_env[_tk] = str(os.environ[_tk])
+                for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+                    _ctf100_env[_pk] = ""
+                run_entries.append({
+                    "name": "strix-ctf-top100",
+                    "transport": "stdio",
+                    "command": _get_vpy(),
+                    "args": [str(ctf100_mcp_py)],
+                    "env": _ctf100_env,
+                    "allowed_tools": [
+                        "ctf100_status",
+                        "ctf100_query_skills",
+                        "ctf100_query_ttps",
+                        "ctf100_re_pwn_triage",
+                    ],
+                    "notes": "Top-100 CTF Skills, Methods, TTPs & Static RE/Pwn MCP Server",
+                })
+            # Ensure run-scoped budget/mode/auth env keys propagate to strix-live-intelligence even when seeded from base file
+            for _re_ent in run_entries:
+                if _re_ent.get("name") == "strix-live-intelligence":
+                    _le = dict(_re_ent.get("env") or {})
                     for _bk in (
-                        "STRIX_MAX_SCAN_BUDGET_USD",
-                        "STRIX_MAX_AGENT_BUDGET_USD",
-                        "STRIX_MAX_INVESTIGATION_DEPTH",
-                        "STRIX_MAX_FOLLOWUP_TASKS",
-                        "STRIX_MAX_TOOL_EXEC_SEC",
-                        "STRIX_MAX_HTTP_REQUESTS",
-                        "STRIX_SCAN_TIMEOUT_SEC",
-                        "STRIX_SCAN_TIMEOUT",
-                        "STRIX_SCAN_MODE",
-                        "STRIX_EFFECTIVE_MAX_TURNS",
-                        "STRIX_AUTH_MODE",
-                        "STRIX_GLOBAL_MEMORY_PATH",
-                        "STRIX_CTF_SHARED_DB",
-                        "STRIX_KNOWLEDGE_OUTCOMES_PATH",
-                        "STRIX_DISABLE_GLOBAL_LEARNING",
-                        "STRIX_TEST_ISOLATION",
-                        "STRIX_TEST_MODE",
+                        "STRIX_MAX_SCAN_BUDGET_USD", "STRIX_MAX_AGENT_BUDGET_USD", "STRIX_MAX_INVESTIGATION_DEPTH",
+                        "STRIX_MAX_FOLLOWUP_TASKS", "STRIX_MAX_TOOL_EXEC_SEC", "STRIX_MAX_HTTP_REQUESTS",
+                        "STRIX_SCAN_TIMEOUT_SEC", "STRIX_SCAN_TIMEOUT", "STRIX_SCAN_MODE", "STRIX_EFFECTIVE_MAX_TURNS",
+                        "STRIX_AUTH_MODE", "STRIX_GLOBAL_MEMORY_PATH", "STRIX_CTF_SHARED_DB",
+                        "STRIX_KNOWLEDGE_OUTCOMES_PATH", "STRIX_DISABLE_GLOBAL_LEARNING",
+                        "STRIX_TEST_ISOLATION", "STRIX_TEST_MODE",
                     ):
                         if os.environ.get(_bk):
-                            _live_env[_bk] = str(os.environ[_bk])
-                    for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
-                        _live_env[_pk] = ""
-                    run_entries.append({
-                        "name": "strix-live-intelligence",
-                        "transport": "stdio",
-                        "command": __import__("strix_paths").get_venv_python(),
-                        "args": [str(live_mcp_py), "--project-id", manifest.project_id, "--run-id", eff_run_id],
-                        "env": _live_env,
-                        "allowed_tools": [
-                            "strix_get_domain_intelligence",
-                            "strix_get_specialist_dispatch_plan",
-                            "strix_get_specialist_context",
-                            "strix_investigate_finding",
-                            "strix_coordinate_specialist_work",
-                            "strix_check_methodology_coverage",
-                            "strix_reason_attack_surface",
-                            "strix_manage_attack_chains",
-                            "strix_verify_finding_independently",
-                            "strix_manage_endpoint_inventory",
-                            "strix_check_budget_and_depth",
-                        ],
-                        "notes": "Run-scoped live Domain Intelligence, Phase 3 Attack-Chain Intelligence, AG-12 Verification, Endpoint Inventory & Budget Control",
-                    })
-                # Phase 4.7 GAP-05: Attach isolated CTF MCP server ONLY when STRIX_CTF_MODE=1 is explicitly opted in!
-                ctf_mcp_py = strix_home / "mcp_ctf_server.py"
-                if (
-                    os.environ.get("STRIX_CTF_MODE", "0").strip() == "1"
-                    and ctf_mcp_py.is_file()
-                    and not any(e.get("name") == "strix-ctf-intelligence-node" for e in run_entries)
-                ):
-                    _ctf_mcp_env = {
-                        "STRIX_CTF_MODE": "1",
-                        "STRIX_ACTIVE_PROJECT_ID": manifest.project_id,
-                        "STRIX_ACTIVE_RUN_ID": eff_run_id,
-                    }
-                    for _ck in ("STRIX_CTF_SHARED_DB", "STRIX_GLOBAL_MEMORY_PATH", "STRIX_DISABLE_GLOBAL_LEARNING", "STRIX_TEST_ISOLATION", "STRIX_TEST_MODE"):
-                        if os.environ.get(_ck):
-                            _ctf_mcp_env[_ck] = str(os.environ[_ck])
-                    for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
-                        _ctf_mcp_env[_pk] = ""
-                    run_entries.append({
-                        "name": "strix-ctf-intelligence-node",
-                        "transport": "stdio",
-                        "command": __import__("strix_paths").get_venv_python(),
-                        "args": [str(ctf_mcp_py)],
-                        "env": _ctf_mcp_env,
-                        "allowed_tools": [
-                            "ctf_status",
-                            "ctf_discover_tools",
-                            "ctf_query_knowledge",
-                            "ctf_solve_challenge",
-                        ],
-                        "notes": "Opt-in isolated CTF Intelligence Node (enabled strictly under STRIX_CTF_MODE=1)",
-                    })
-                ctf100_mcp_py = strix_home / "mcp_ctf_top100" / "mcp_ctf_top100_server.py"
-                if (
-                    os.environ.get("STRIX_CTF_MODE", "0").strip() == "1"
-                    and os.environ.get("STRIX_CTF_TOP100_MCP", "0").strip() == "1"
-                    and ctf100_mcp_py.is_file()
-                    and not any(e.get("name") == "strix-ctf-top100" for e in run_entries)
-                ):
-                    _ctf100_env = {
-                        "STRIX_CTF_MODE": "1",
-                        "STRIX_ACTIVE_PROJECT_ID": manifest.project_id,
-                        "STRIX_ACTIVE_RUN_ID": eff_run_id,
-                    }
-                    for _tk in ("STRIX_TEST_ISOLATION", "STRIX_TEST_MODE"):
-                        if os.environ.get(_tk):
-                            _ctf100_env[_tk] = str(os.environ[_tk])
-                    for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
-                        _ctf100_env[_pk] = ""
-                    run_entries.append({
-                        "name": "strix-ctf-top100",
-                        "transport": "stdio",
-                        "command": __import__("strix_paths").get_venv_python(),
-                        "args": [str(ctf100_mcp_py)],
-                        "env": _ctf100_env,
-                        "allowed_tools": [
-                            "ctf100_status",
-                            "ctf100_query_skills",
-                            "ctf100_query_ttps",
-                            "ctf100_re_pwn_triage",
-                        ],
-                        "notes": "Opt-in Top-100 CTF Skills, Methods, TTPs & Static RE/Pwn MCP Server",
-                    })
-                # Opt-in 20-tool Security Ecosystem MCP Server (preserve default 4-server contract unless opted in)
-                eco_mcp_py = strix_home / "mcp_ecosystem" / "strix_ecosystem_mcp_server.py"
-                if (
-                    os.environ.get("STRIX_ECOSYSTEM_MCP", "0").strip() == "1"
-                    and eco_mcp_py.is_file()
-                    and not any(e.get("name") == "strix-security-ecosystem-20" for e in run_entries)
-                ):
-                    from strix_paths import load_optional_module
-                    _eco = load_optional_module('mcp_ecosystem.strix_ecosystem_mcp_server')
-                    _ECO_TOOLS = getattr(_eco, 'TOOLS', [])
-                    _eco_env = {
-                        "STRIX_ACTIVE_PROJECT_ID": manifest.project_id,
-                        "STRIX_ACTIVE_RUN_ID": eff_run_id,
-                    }
-                    for _tk in ("STRIX_TEST_ISOLATION", "STRIX_TEST_MODE"):
-                        if os.environ.get(_tk):
-                            _eco_env[_tk] = str(os.environ[_tk])
-                    for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
-                        _eco_env[_pk] = ""
-                    run_entries.append({
-                        "name": "strix-security-ecosystem-20",
-                        "transport": "stdio",
-                        "command": __import__("strix_paths").get_venv_python(),
-                        "args": [str(eco_mcp_py), "--project-id", manifest.project_id, "--run-id", eff_run_id],
-                        "env": _eco_env,
-                        "allowed_tools": [t["name"] for t in _ECO_TOOLS],
-                        "notes": "Unified 20-Tool Security Ecosystem MCP Server (SAST, SCA, Secrets, IaC/K8s, Scope-Gated Recon, Mobile MASVS, MCP Security Audit & 200/500 Knowledge Navigator)",
-                    })
-                # Conditional Android & iOS 300 Mobile Security MCP Server (preserves 4-server default on non-mobile web runs)
-                mob_mcp_py = strix_home / "mcp_mobile" / "mcp_mobile_server.py"
-                _mob_hint_text = " ".join([
-                    str(getattr(manifest, "cli_target", "") or ""),
-                    str(os.environ.get("STRIX_CLI_TARGET", "") or ""),
-                    str(getattr(manifest, "primary_domain", "") or ""),
-                    str(getattr(manifest, "seed_url", "") or ""),
-                    str(getattr(manifest, "program_slug", "") or ""),
-                    str(getattr(manifest, "operator_instruction", "") or ""),
-                    " ".join(str(x) for x in (getattr(manifest, "authorized_subdomains", []) or [])),
-                ]).lower()
-                _has_mobile_artifact = False
-                for _cand_src in (getattr(manifest, "cli_target", ""), getattr(manifest, "seed_url", ""), os.environ.get("STRIX_CLI_TARGET", "")):
-                    _cs = str(_cand_src or "").strip()
-                    if not _cs or "://" in _cs:
-                        continue
-                    try:
-                        _cp = Path(_cs).expanduser()
-                        if _cp.is_file() and _cp.suffix.lower() in (".apk", ".ipa", ".aab"):
-                            _has_mobile_artifact = True
-                            break
-                        if _cp.is_dir():
-                            for _pat in ("*.apk", "*.ipa", "*.aab", "AndroidManifest.xml", "Info.plist"):
-                                if next(_cp.glob(_pat), None) is not None or next(_cp.glob(f"*/{_pat}"), None) is not None:
-                                    _has_mobile_artifact = True
-                                    break
-                        if _has_mobile_artifact:
-                            break
-                    except Exception:
-                        pass
-                _wants_mobile_mcp = (
-                    os.environ.get("STRIX_MOBILE_MCP", "0").strip() == "1"
-                    or _has_mobile_artifact
-                    or any(tok in _mob_hint_text for tok in (".apk", ".ipa", ".aab", "android", "ios ", "iphone", "masvs", "mastg", "mobile"))
-                )
-                if (
-                    _wants_mobile_mcp
-                    and mob_mcp_py.is_file()
-                    and not any(e.get("name") == "strix-mobile-security" for e in run_entries)
-                ):
-                    from strix_paths import load_optional_module
-                    _mob = load_optional_module('mcp_mobile.mcp_mobile_server')
-                    _MOB_TOOLS = getattr(_mob, 'TOOLS', [])
-                    _mob_env = {
-                        "STRIX_ACTIVE_PROJECT_ID": manifest.project_id,
-                        "STRIX_ACTIVE_RUN_ID": eff_run_id,
-                    }
-                    for _tk in ("STRIX_TEST_ISOLATION", "STRIX_TEST_MODE"):
-                        if os.environ.get(_tk):
-                            _mob_env[_tk] = str(os.environ[_tk])
-                    for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
-                        _mob_env[_pk] = ""
-                    run_entries.append({
-                        "name": "strix-mobile-security",
-                        "transport": "stdio",
-                        "command": __import__("strix_paths").get_venv_python(),
-                        "args": [str(mob_mcp_py)],
-                        "env": _mob_env,
-                        "allowed_tools": [t["name"] for t in _MOB_TOOLS],
-                        "notes": "Dedicated Android & iOS Mobile Security MCP Server (300/300/300 Methodologies/TTPs/Skills + APK/IPA/Mach-O/Plist Static Analyzers)",
-                    })
-                rcfg = run_dir_ws / "mcp-config.run.json"
-                rcfg.write_text(json.dumps(run_entries, indent=2) + "\n", encoding="utf-8")
-                run_mcp_cfg_file = str(rcfg)
+                            _le[_bk] = str(os.environ[_bk])
+                    _re_ent["env"] = _le
+            # Opt-in 20-tool Security Ecosystem MCP Server (preserve default 5-server CTF contract unless opted in)
+            eco_mcp_py = strix_home / "mcp_ecosystem" / "strix_ecosystem_mcp_server.py"
+            if (
+                os.environ.get("STRIX_ECOSYSTEM_MCP", "0").strip() == "1"
+                and eco_mcp_py.is_file()
+                and not any(e.get("name") == "strix-security-ecosystem-20" for e in run_entries)
+            ):
+                from strix_paths import load_optional_module
+                _eco = load_optional_module('mcp_ecosystem.strix_ecosystem_mcp_server')
+                _ECO_TOOLS = getattr(_eco, 'TOOLS', [])
+                _eco_env = {
+                    **_base_ctf_env,
+                    "STRIX_ACTIVE_PROJECT_ID": manifest.project_id,
+                    "STRIX_ACTIVE_RUN_ID": eff_run_id,
+                }
+                for _tk in ("STRIX_TEST_ISOLATION", "STRIX_TEST_MODE"):
+                    if os.environ.get(_tk):
+                        _eco_env[_tk] = str(os.environ[_tk])
+                for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+                    _eco_env[_pk] = ""
+                run_entries.append({
+                    "name": "strix-security-ecosystem-20",
+                    "transport": "stdio",
+                    "command": _get_vpy(),
+                    "args": [str(eco_mcp_py), "--project-id", manifest.project_id, "--run-id", eff_run_id],
+                    "env": _eco_env,
+                    "allowed_tools": [t["name"] for t in _ECO_TOOLS],
+                    "notes": "Unified 20-Tool Security Ecosystem MCP Server (SAST, SCA, Secrets, IaC/K8s, Scope-Gated Recon, Mobile MASVS, MCP Security Audit & 200/500 Knowledge Navigator)",
+                })
+            # Conditional Android & iOS 300 Mobile Security MCP Server
+            mob_mcp_py = strix_home / "mcp_mobile" / "mcp_mobile_server.py"
+            _mob_hint_text = " ".join([
+                str(getattr(manifest, "cli_target", "") or ""),
+                str(os.environ.get("STRIX_CLI_TARGET", "") or ""),
+                str(getattr(manifest, "primary_domain", "") or ""),
+                str(getattr(manifest, "seed_url", "") or ""),
+                str(getattr(manifest, "program_slug", "") or ""),
+                str(getattr(manifest, "operator_instruction", "") or ""),
+                " ".join(str(x) for x in (getattr(manifest, "authorized_subdomains", []) or [])),
+            ]).lower()
+            _has_mobile_artifact = False
+            for _cand_src in (getattr(manifest, "cli_target", ""), getattr(manifest, "seed_url", ""), os.environ.get("STRIX_CLI_TARGET", "")):
+                _cs = str(_cand_src or "").strip()
+                if not _cs or "://" in _cs:
+                    continue
+                try:
+                    _cp = Path(_cs).expanduser()
+                    if _cp.is_file() and _cp.suffix.lower() in (".apk", ".ipa", ".aab"):
+                        _has_mobile_artifact = True
+                        break
+                    if _cp.is_dir():
+                        for _pat in ("*.apk", "*.ipa", "*.aab", "AndroidManifest.xml", "Info.plist"):
+                            if next(_cp.glob(_pat), None) is not None or next(_cp.glob(f"*/{_pat}"), None) is not None:
+                                _has_mobile_artifact = True
+                                break
+                    if _has_mobile_artifact:
+                        break
+                except Exception:
+                    pass
+            _wants_mobile_mcp = (
+                os.environ.get("STRIX_MOBILE_MCP", "0").strip() == "1"
+                or _has_mobile_artifact
+                or any(tok in _mob_hint_text for tok in (".apk", ".ipa", ".aab", "android", "ios ", "iphone", "masvs", "mastg", "mobile"))
+            )
+            if (
+                _wants_mobile_mcp
+                and mob_mcp_py.is_file()
+                and not any(e.get("name") == "strix-mobile-security" for e in run_entries)
+            ):
+                from strix_paths import load_optional_module
+                _mob = load_optional_module('mcp_mobile.mcp_mobile_server')
+                _MOB_TOOLS = getattr(_mob, 'TOOLS', [])
+                _mob_env = {
+                    **_base_ctf_env,
+                    "STRIX_ACTIVE_PROJECT_ID": manifest.project_id,
+                    "STRIX_ACTIVE_RUN_ID": eff_run_id,
+                }
+                for _tk in ("STRIX_TEST_ISOLATION", "STRIX_TEST_MODE"):
+                    if os.environ.get(_tk):
+                        _mob_env[_tk] = str(os.environ[_tk])
+                for _pk in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy"):
+                    _mob_env[_pk] = ""
+                run_entries.append({
+                    "name": "strix-mobile-security",
+                    "transport": "stdio",
+                    "command": _get_vpy(),
+                    "args": [str(mob_mcp_py)],
+                    "env": _mob_env,
+                    "allowed_tools": [t["name"] for t in _MOB_TOOLS],
+                    "notes": "Dedicated Android & iOS Mobile Security MCP Server (300/300/300 Methodologies/TTPs/Skills + APK/IPA/Mach-O/Plist Static Analyzers)",
+                })
+            rcfg = run_dir_ws / "mcp-config.run.json"
+            rcfg.write_text(json.dumps(run_entries, indent=2) + "\n", encoding="utf-8")
+            run_mcp_cfg_file = str(rcfg)
     except Exception:
         run_mcp_cfg_file = ""
     # Phase 3: Seed structured 15-field Endpoint Intelligence Inventory from preflight domain intel

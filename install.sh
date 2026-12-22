@@ -238,7 +238,7 @@ for priv in config/api_keys.env config/cli-config.json config/cli-config.private
 done
 
 STRIX_DIR_ENV="${STRIX_DIR}" CORE_PY_ENV="${CORE_PY}" DESKTOP_ENV="${DESKTOP_ROOT}" TARGET_HOME_ENV="${TARGET_HOME}" "${CORE_PY}" - <<'PY'
-import json, os
+import json, os, sys
 from pathlib import Path
 
 strix_dir = Path(os.environ["STRIX_DIR_ENV"])
@@ -257,6 +257,8 @@ for mcp_path in mcp_candidates:
     raw = (
         raw.replace("$STRIX_CTF_HOME", str(strix_dir))
         .replace("${STRIX_CTF_HOME}", str(strix_dir))
+        .replace("$STRIX_HOME", str(strix_dir))
+        .replace("${STRIX_HOME}", str(strix_dir))
         .replace("~/.strix", str(strix_dir))
         .replace("/home/kali/.strix", str(strix_dir))
     )
@@ -268,13 +270,14 @@ for mcp_path in mcp_candidates:
         for item in data:
             if isinstance(item, dict) and item.get("command") in ("python3", "/usr/bin/python3"):
                 item["command"] = core_py
+        mcp_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     elif isinstance(data, dict):
-        servers = data.get("mcpServers") or data
-        if isinstance(servers, dict):
-            for item in servers.values():
-                if isinstance(item, dict) and item.get("command") in ("python3", "/usr/bin/python3"):
-                    item["command"] = core_py
-    mcp_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        # Legacy dict format will be replaced cleanly by ensure_canonical_mcp_config_files below
+        mcp_path.unlink(missing_ok=True)
+
+sys.path.insert(0, str(strix_dir))
+from strix_paths import ensure_canonical_mcp_config_files
+ensure_canonical_mcp_config_files(strix_home=strix_dir, ctf_enabled=True)
 
 reg_dir = strix_dir / "skill-registry"
 if reg_dir.is_dir():

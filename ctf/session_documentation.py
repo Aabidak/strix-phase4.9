@@ -1035,3 +1035,79 @@ class CTFSessionDocumentationManager:
             "pdf_meta": pdf_meta,
             "status_counts": counts,
         }
+
+
+def record_run_session_binding(run_name: str, session_name: str, *, strix_home: str | Path | None = None) -> None:
+    """Atomically record `<run_name> -> <session_name>` under `<STRIX_CTF_HOME>/run/ctf_session_bindings.json` (0600)."""
+    from strix_paths import get_strix_home
+
+    rn = str(run_name or "").strip()
+    if not rn or not session_name:
+        return
+    try:
+        sn = sanitize_identifier(session_name, kind="session")
+    except ValueError:
+        return
+    home = Path(strix_home).expanduser().resolve() if strix_home is not None else get_strix_home()
+    run_dir = home / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    bpath = run_dir / "ctf_session_bindings.json"
+    if bpath.is_symlink():
+        return
+    cur: dict[str, Any] = {}
+    if bpath.is_file():
+        try:
+            loaded = json.loads(bpath.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cur = loaded
+        except Exception:
+            cur = {}
+    if cur.get(rn) == sn:
+        return
+    cur[rn] = sn
+    _atomic_write_json(bpath, cur, mode=0o600)
+
+
+def resolve_bound_session_for_run(
+    run_name: str,
+    *,
+    desktop_dir: str | Path | None = None,
+    strix_home: str | Path | None = None,
+) -> str:
+    """Look up the CTF Desktop session bound to `<run_name>` via bindings map or `<phase_root>/*/Logs/run.json`."""
+    from strix_paths import get_strix_home
+
+    rn = str(run_name or "").strip()
+    if not rn:
+        return ""
+    home = Path(strix_home).expanduser().resolve() if strix_home is not None else get_strix_home()
+    mgr = CTFSessionDocumentationManager(desktop_dir=desktop_dir)
+
+    bpath = home / "run" / "ctf_session_bindings.json"
+    if bpath.is_file() and not bpath.is_symlink():
+        try:
+            cur = json.loads(bpath.read_text(encoding="utf-8"))
+            if isinstance(cur, dict):
+                cand = str(cur.get(rn) or "").strip()
+                if cand:
+                    safe_cand = sanitize_identifier(cand, kind="session")
+                    sdir = mgr.phase_root / safe_cand
+                    if sdir.is_dir() and not sdir.is_symlink():
+                        return safe_cand
+        except Exception:
+            pass
+
+    if mgr.phase_root.is_dir():
+        for child in sorted(mgr.phase_root.iterdir()):
+            if not child.is_dir() or child.is_symlink():
+                continue
+            rj = child / "Logs" / "run.json"
+            if not rj.is_file() or rj.is_symlink():
+                continue
+            try:
+                meta = json.loads(rj.read_text(encoding="utf-8", errors="ignore"))
+                if str(meta.get("run_name") or "").strip() == rn:
+                    return sanitize_identifier(child.name, kind="session")
+            except Exception:
+                continue
+    return ""
