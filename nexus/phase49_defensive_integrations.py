@@ -1,30 +1,33 @@
 #!/usr/bin/env python3
 """
-STRIX Phase 4.9 — Defensive Cybersecurity & Artifact Analysis Integrations
-(`$STRIX_HOME/nexus/phase49_defensive_integrations.py`).
+STRIX Phase 4.9 / 4.9.1 — Defensive Cybersecurity, Cryptographic Provenance & Artifact
+Analysis Integrations (`$STRIX_CTF_HOME/nexus/phase49_defensive_integrations.py`).
 
-Implements 9 bounded, offline-only, zero-execution defensive components derived from
-source-inspected open-source projects in `$STRIX_HOME/research/phase49/`:
-  1. Static Python AST secure-code analyzer (Bandit / Semgrep AST patterns).
-  2. CycloneDX (1.4-1.6) & SPDX (2.3) SBOM parser, schema & OWASP SCVS minimum-elements validator.
-  3. SLSA v1.0 / in-toto provenance attestation & subject SHA-256 digest validator.
-  4. Offline Dockerfile & Kubernetes PodSpec security validator (kube-bench / Dockle / Hadolint / Polaris).
-  5. Sensitive-data & PII scanner/redactor (Gitleaks + Yelp detect-secrets entropy/filters + Presidio Luhn PII).
-  6. Defensive AI/LLM prompt-injection & exfiltration guardrail analyzer (LLM Guard + MITRE ATLAS + OWASP LLM Top 10).
-  7. Sigma YAML, YARA, STIX 2.1, and OCSF security telemetry validator (pySigma + yara-python + cti-python-stix2 + OCSF).
-  8. Safe zero-execution binary/archive/crypto-parameter artifact inspector (Kaitai + LIEF + Zip-Slip/Bomb + Wycheproof).
-  9. JSON-Schema validator for structured security conclusions, Phase 4.8.5 review completeness, and AI Model Cards.
+Implements 9 bounded, offline-only, zero-execution defensive components:
+  1. analyze_python_source_defensively
+  2. parse_and_validate_sbom
+  3. validate_slsa_provenance_attestation (with real DSSE v1.0 PAE Ed25519/ECDSA/RSA verification)
+  4. validate_container_and_k8s_config
+  5. scan_and_redact_sensitive_data
+  6. analyze_llm_io_defensively
+  7. parse_and_validate_detection_rule
+  8. inspect_artifact_safely
+  9. validate_structured_report_and_provenance
 
-Strict Safety Invariants:
-  - Never executes unknown binaries, shell scripts, or network calls.
-  - Enforces strict input byte bounds (MAX_INPUT_BYTES = 2 MiB) and deterministic error handling on malformed inputs.
-  - Never exposes raw detected secrets in findings (all matched secrets are masked).
+Strict Safety & Resource Invariants:
+  - Never executes unknown binaries, shell scripts, subprocesses, or network calls.
+  - Enforces strict input byte bounds (MAX_INPUT_BYTES = 2 MiB), nesting depth bounds (<= 64),
+    duplicate-key rejection, and deterministic fail-closed handling on malformed inputs.
+  - Preserves caller tracemalloc sessions and caches compiled JSON schemas.
+  - Emits lightweight, secret-free utilization telemetry separating controlled tests from production.
 """
 from __future__ import annotations
-import os
 
 import ast
 import base64
+import datetime
+import functools
+import gzip
 import hashlib
 import io
 import json
@@ -40,33 +43,201 @@ import jsonschema
 import yaml
 
 MAX_INPUT_BYTES = 2 * 1024 * 1024  # 2 MiB hard safety cap
-RESEARCH_PHASE49 = Path(str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "research/phase49"))
+MAX_NESTING_DEPTH = 64
+RESEARCH_PHASE49 = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "research/phase49")
+
+SUPPORTED_CYCLONEDX_VERSIONS = frozenset({"1.2", "1.3", "1.4", "1.5", "1.6"})
+SUPPORTED_SPDX_VERSIONS = frozenset({"SPDX-2.2", "SPDX-2.3"})
 
 
-def _measure_call(fn, *args, **kwargs) -> dict[str, Any]:
-    tracemalloc.start()
-    t0 = time.perf_counter()
+def _notify_import() -> None:
     try:
-        out = fn(*args, **kwargs)
+        from nexus.phase49_utilization_tracker import NINE_DEFENSIVE_COMPONENTS, register_component_import
+
+        for fn in NINE_DEFENSIVE_COMPONENTS:
+            register_component_import(fn)
+    except Exception:
+        pass
+
+
+_notify_import()
+
+
+def _measure_call(
+    component_id: str,
+    fn: Any,
+    *,
+    source_id: str = "phase49_defensive_integrations",
+    invocation_context: str = "",
+) -> dict[str, Any]:
+    already_tracing = tracemalloc.is_tracing()
+    base_cur = 0
+    if already_tracing:
+        base_cur, _ = tracemalloc.get_traced_memory()
+    else:
+        tracemalloc.start()
+    t0 = time.perf_counter()
+    out: dict[str, Any] = {"ok": False, "error": "uninitialized"}
+    try:
+        out = fn()
     finally:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
-        _, peak_b = tracemalloc.get_traced_memory()
-        tracemalloc.stop()
+        if already_tracing:
+            cur_after, peak_b = tracemalloc.get_traced_memory()
+            mem_kb = round(max(0, cur_after - base_cur) / 1024.0, 2)
+        else:
+            _, peak_b = tracemalloc.get_traced_memory()
+            tracemalloc.stop()
+            mem_kb = round(peak_b / 1024.0, 2)
+    res_usage = {"elapsed_ms": elapsed_ms, "peak_memory_kb": mem_kb}
     if isinstance(out, dict):
-        out["resource_usage"] = {
-            "elapsed_ms": elapsed_ms,
-            "peak_memory_kb": round(peak_b / 1024.0, 2),
-        }
+        out["resource_usage"] = res_usage
+    try:
+        from nexus.phase49_utilization_tracker import record_phase49_telemetry_event
+
+        ok_flag = bool(isinstance(out, dict) and out.get("ok"))
+        record_phase49_telemetry_event(
+            event_kind="defensive_component_invocation",
+            component_id=component_id,
+            source_id=source_id,
+            source_revision="4.9.1",
+            invocation_context=invocation_context,
+            duration_ms=elapsed_ms,
+            result_status="completed" if ok_flag else "failed",
+            error_category=str((out or {}).get("error") or "") if not ok_flag else "",
+            resource_overhead=res_usage,
+            output_validated=bool(ok_flag and component_id == "validate_structured_report_and_provenance"),
+        )
+    except Exception:
+        pass
     return out
 
 
+class _DuplicateKeyError(ValueError):
+    pass
+
+
+class _DepthExceededError(ValueError):
+    pass
+
+
+def _check_depth(obj: Any, max_depth: int = MAX_NESTING_DEPTH) -> None:
+    stack: list[tuple[Any, int]] = [(obj, 0)]
+    while stack:
+        cur, d = stack.pop()
+        if d > max_depth:
+            raise _DepthExceededError(f"nesting_depth_exceeds_{max_depth}")
+        if isinstance(cur, dict):
+            for v in cur.values():
+                if isinstance(v, (dict, list)):
+                    stack.append((v, d + 1))
+        elif isinstance(cur, list):
+            for v in cur:
+                if isinstance(v, (dict, list)):
+                    stack.append((v, d + 1))
+
+
+def _loads_bounded_json(text: str, *, reject_duplicate_keys: bool = True, max_depth: int = MAX_NESTING_DEPTH) -> Any:
+    # Fast structural brace/bracket nesting guard before json.loads
+    depth = 0
+    in_str = False
+    esc = False
+    for ch in text:
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and in_str:
+            esc = True
+            continue
+        if ch == '"':
+            in_str = not in_str
+            continue
+        if not in_str:
+            if ch in "{[":
+                depth += 1
+                if depth > max_depth:
+                    raise _DepthExceededError(f"json_nesting_depth_exceeds_{max_depth}")
+            elif ch in "}]":
+                depth = max(0, depth - 1)
+
+    if reject_duplicate_keys:
+        def _no_dup_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+            d: dict[str, Any] = {}
+            for k, v in pairs:
+                if k in d:
+                    raise _DuplicateKeyError(f"duplicate_json_key:{k}")
+                d[k] = v
+            return d
+
+        parsed = json.loads(text, object_pairs_hook=_no_dup_pairs)
+    else:
+        parsed = json.loads(text)
+    _check_depth(parsed, max_depth=max_depth)
+    return parsed
+
+
+class _UniqueKeyBoundedSafeLoader(yaml.SafeLoader):
+    pass
+
+
+def _construct_unique_mapping(loader: yaml.Loader, node: yaml.nodes.MappingNode, deep: bool = False) -> dict[Any, Any]:
+    mapping: dict[Any, Any] = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in mapping:
+            raise _DuplicateKeyError(f"duplicate_yaml_key:{key}")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+_UniqueKeyBoundedSafeLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
+
+def _loads_bounded_yaml_all(text: str, *, max_depth: int = MAX_NESTING_DEPTH) -> list[Any]:
+    # Pre-check indentation depth to avoid deep recursion DoS
+    indent_levels: set[int] = set()
+    for ln in text.splitlines():
+        s = ln.lstrip(" ")
+        if s and not s.startswith("#"):
+            indent_levels.add(len(ln) - len(s))
+            if len(indent_levels) > max_depth:
+                raise _DepthExceededError(f"yaml_nesting_depth_exceeds_{max_depth}")
+    docs = [d for d in yaml.load_all(text, Loader=_UniqueKeyBoundedSafeLoader) if d is not None]
+    for d in docs:
+        _check_depth(d, max_depth=max_depth)
+    return docs
+
+
+def _decode_bounded_text(raw: Any, *, err_type: str, err_bound: str) -> tuple[bool, str]:
+    if isinstance(raw, (bytes, bytearray)):
+        if len(raw) > MAX_INPUT_BYTES:
+            return False, err_bound
+        try:
+            txt = bytes(raw).decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            return False, f"invalid_utf8_encoding:{exc.reason}"
+        return True, txt
+    if isinstance(raw, str):
+        try:
+            enc = raw.encode("utf-8", errors="strict")
+        except UnicodeEncodeError as exc:
+            return False, f"invalid_unicode_surrogate:{exc.reason}"
+        if len(enc) > MAX_INPUT_BYTES:
+            return False, err_bound
+        return True, raw
+    return False, err_type
+
+
 # =====================================================================
-# 1. Static Python Secure-Code AST Analyzer (Bandit / Semgrep inspired)
+# 1. Static Python Secure-Code AST Analyzer (Bandit / Semgrep patterns)
 # =====================================================================
 _SQL_KEYWORDS_RE = re.compile(r"\b(?:SELECT|INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b", re.I)
 _SECRET_VAR_RE = re.compile(r"(?:api_?key|secret|passwd|password|private_?key|access_?token|auth_?token)", re.I)
 _PLACEHOLDER_SECRET_RE = re.compile(
-    r"^(?:example|test|dummy|changeme|placeholder|your[_-]|none|null|redacted|<.*>|\$\{.*\}|AKIA_EXAMPLE_PLACEHOLDER)",
+    r"^(?:example|test|dummy|changeme|placeholder|your[_-]|none|null|redacted|<.*>|\$\{.*\}|AKIAIOSFODNN7EXAMPLE)",
     re.I,
 )
 
@@ -203,22 +374,25 @@ class _DefensivePythonASTVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def analyze_python_source_defensively(source_code: Any, *, filename: str = "fixture.py") -> dict[str, Any]:
+def analyze_python_source_defensively(source_code: Any, *, filename: str = "fixture.py", invocation_context: str = "") -> dict[str, Any]:
     def _run() -> dict[str, Any]:
         if not isinstance(source_code, str):
-            return {"ok": False, "error": "invalid_input_type_expected_str", "findings": [], "integration_destination": "nexus.finding_accuracy / enterprise.evidence"}
-        if not source_code.strip():
-            return {"ok": False, "error": "empty_source_code", "findings": [], "integration_destination": "nexus.finding_accuracy / enterprise.evidence"}
-        if len(source_code.encode("utf-8", errors="ignore")) > MAX_INPUT_BYTES:
-            return {"ok": False, "error": "input_exceeds_2mib_bound", "findings": [], "integration_destination": "nexus.finding_accuracy / enterprise.evidence"}
+            return {"ok": False, "error": "invalid_input_type_expected_str", "findings": [], "integration_destination": "nexus.reasoning_support::review_local_code_or_rule_defensively"}
+        ok_u, txt_or_err = _decode_bounded_text(source_code, err_type="invalid_input_type_expected_str", err_bound="input_exceeds_2mib_bound")
+        if not ok_u:
+            return {"ok": False, "error": txt_or_err, "findings": [], "integration_destination": "nexus.reasoning_support::review_local_code_or_rule_defensively"}
+        if not txt_or_err.strip():
+            return {"ok": False, "error": "empty_source_code", "findings": [], "integration_destination": "nexus.reasoning_support::review_local_code_or_rule_defensively"}
         try:
-            tree = ast.parse(source_code, filename=filename)
-        except SyntaxError as exc:
+            tree = ast.parse(txt_or_err, filename=filename)
+        except (SyntaxError, RecursionError, MemoryError) as exc:
+            lineno = getattr(exc, "lineno", 0)
+            msg = getattr(exc, "msg", str(exc))
             return {
                 "ok": False,
-                "error": f"python_syntax_error:line_{exc.lineno}:{exc.msg}",
+                "error": f"python_syntax_error:line_{lineno}:{msg}",
                 "findings": [],
-                "integration_destination": "nexus.finding_accuracy / enterprise.evidence",
+                "integration_destination": "nexus.reasoning_support::review_local_code_or_rule_defensively",
             }
         visitor = _DefensivePythonASTVisitor()
         visitor.visit(tree)
@@ -228,68 +402,71 @@ def analyze_python_source_defensively(source_code: Any, *, filename: str = "fixt
             "findings_count": len(visitor.findings),
             "findings": visitor.findings,
             "cwe_summary": sorted({f["cwe"] for f in visitor.findings}),
-            "integration_destination": "nexus.finding_accuracy / enterprise.evidence",
+            "integration_destination": "nexus.reasoning_support::review_local_code_or_rule_defensively",
         }
 
-    return _measure_call(_run)
+    return _measure_call("analyze_python_source_defensively", _run, source_id="pycqa_bandit_ast", invocation_context=invocation_context)
 
 
 # =====================================================================
 # 2. CycloneDX & SPDX SBOM Parser & Validator (CycloneDX + SPDX + SCVS)
 # =====================================================================
-def parse_and_validate_sbom(raw_content: Any) -> dict[str, Any]:
+@functools.lru_cache(maxsize=8)
+def _load_cached_cyclonedx_schema(spec_ver: str) -> dict[str, Any] | None:
+    schema_file = RESEARCH_PHASE49 / "cybersecurity_standards" / "specification" / "schema" / f"bom-{spec_ver}.schema.json"
+    if not schema_file.is_file():
+        return None
+    try:
+        obj = json.loads(schema_file.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) and "properties" in obj else None
+    except Exception:
+        return None
+
+
+def parse_and_validate_sbom(raw_content: Any, *, invocation_context: str = "") -> dict[str, Any]:
     def _run() -> dict[str, Any]:
-        if isinstance(raw_content, bytes):
-            if len(raw_content) > MAX_INPUT_BYTES:
-                return {"ok": False, "error": "sbom_exceeds_2mib_bound", "components": []}
-            text = raw_content.decode("utf-8", errors="replace")
-        elif isinstance(raw_content, str):
-            if len(raw_content.encode("utf-8", errors="ignore")) > MAX_INPUT_BYTES:
-                return {"ok": False, "error": "sbom_exceeds_2mib_bound", "components": []}
-            text = raw_content
-        else:
-            return {"ok": False, "error": "invalid_sbom_input_type", "components": []}
+        ok_t, text = _decode_bounded_text(raw_content, err_type="invalid_sbom_input_type", err_bound="sbom_exceeds_2mib_bound")
+        if not ok_t:
+            return {"ok": False, "error": text, "components": []}
+        if not text.strip():
+            return {"ok": False, "error": "empty_sbom_input", "components": []}
 
         try:
-            doc = json.loads(text)
+            doc = _loads_bounded_json(text, reject_duplicate_keys=True)
+        except (_DuplicateKeyError, _DepthExceededError) as exc:
+            return {"ok": False, "error": str(exc), "components": []}
         except Exception as exc:
             return {"ok": False, "error": f"malformed_json:{exc}", "components": []}
         if not isinstance(doc, dict):
             return {"ok": False, "error": "sbom_root_must_be_object", "components": []}
 
         # CycloneDX detection
-        if doc.get("bomFormat") == "CycloneDX" or "specVersion" in doc and "components" in doc:
+        if doc.get("bomFormat") == "CycloneDX" or ("specVersion" in doc and "components" in doc):
             spec_ver = str(doc.get("specVersion") or "")
             if doc.get("bomFormat") != "CycloneDX" or not spec_ver:
                 return {"ok": False, "error": "cyclonedx_missing_bomFormat_or_specVersion", "components": []}
+            if spec_ver not in SUPPORTED_CYCLONEDX_VERSIONS:
+                return {"ok": False, "error": f"unsupported_cyclonedx_specVersion:{spec_ver}", "components": []}
             comps = doc.get("components")
             if not isinstance(comps, list):
                 return {"ok": False, "error": "cyclonedx_components_must_be_array", "components": []}
 
-            schema_checked = False
-            schema_file = RESEARCH_PHASE49 / "cybersecurity_standards" / "specification" / "schema" / f"bom-{spec_ver}.schema.json"
+            schema_obj = _load_cached_cyclonedx_schema(spec_ver)
+            schema_checked = schema_obj is not None
             schema_errors: list[str] = []
-            if schema_file.is_file():
-                try:
-                    schema_obj = json.loads(schema_file.read_text(encoding="utf-8"))
-                    # Validate required top-level & component types safely offline (without remote $ref resolution)
-                    if not isinstance(doc.get("version", 1), int):
-                        schema_errors.append("version_must_be_integer")
-                    if "properties" in schema_obj:
-                        schema_checked = True
-                except Exception:
-                    schema_checked = False
+            if not isinstance(doc.get("version", 1), int) or isinstance(doc.get("version", 1), bool):
+                schema_errors.append("version_must_be_integer")
 
             inventory: list[dict[str, Any]] = []
             missing_hashes = 0
             missing_licenses = 0
             for c in comps:
-                if not isinstance(c, dict) or not c.get("name"):
+                if not isinstance(c, dict) or not str(c.get("name") or "").strip():
                     schema_errors.append("component_missing_required_name")
                     continue
-                hashes = c.get("hashes") or []
+                hashes_l = c.get("hashes") or []
                 lics = c.get("licenses") or []
-                if not hashes:
+                if not hashes_l:
                     missing_hashes += 1
                 if not lics:
                     missing_licenses += 1
@@ -298,7 +475,7 @@ def parse_and_validate_sbom(raw_content: Any) -> dict[str, Any]:
                     "version": str(c.get("version") or ""),
                     "purl": str(c.get("purl") or ""),
                     "type": str(c.get("type") or "library"),
-                    "has_hash": bool(hashes),
+                    "has_hash": bool(hashes_l),
                     "has_license": bool(lics),
                 })
             vex_entries = []
@@ -323,7 +500,7 @@ def parse_and_validate_sbom(raw_content: Any) -> dict[str, Any]:
                 "scvs_completeness_score": completeness,
                 "vex_advisories": vex_entries,
                 "components": inventory,
-                "integration_destination": "enterprise.report_generator / nexus.finding_accuracy",
+                "integration_destination": "enterprise.report_generator::run_offline_defensive_report_validations",
             }
 
         # SPDX 2.2 / 2.3 detection
@@ -331,6 +508,8 @@ def parse_and_validate_sbom(raw_content: Any) -> dict[str, Any]:
             spdx_ver = str(doc.get("spdxVersion") or "")
             if not spdx_ver.startswith("SPDX-") or not doc.get("SPDXID") or not doc.get("name"):
                 return {"ok": False, "error": "spdx_missing_required_header_fields", "components": []}
+            if spdx_ver not in SUPPORTED_SPDX_VERSIONS:
+                return {"ok": False, "error": f"unsupported_spdx_version:{spdx_ver}", "components": []}
             pkgs = doc.get("packages") or []
             if not isinstance(pkgs, list):
                 return {"ok": False, "error": "spdx_packages_must_be_array", "components": []}
@@ -338,7 +517,7 @@ def parse_and_validate_sbom(raw_content: Any) -> dict[str, Any]:
             missing_hashes = 0
             missing_licenses = 0
             for p in pkgs:
-                if not isinstance(p, dict) or not p.get("name"):
+                if not isinstance(p, dict) or not str(p.get("name") or "").strip():
                     return {"ok": False, "error": "spdx_package_missing_name", "components": []}
                 chks = p.get("checksums") or []
                 lic = str(p.get("licenseConcluded") or p.get("licenseDeclared") or "")
@@ -370,68 +549,196 @@ def parse_and_validate_sbom(raw_content: Any) -> dict[str, Any]:
                 "missing_licenses_count": missing_licenses,
                 "scvs_completeness_score": completeness,
                 "components": inventory,
-                "integration_destination": "enterprise.report_generator / nexus.finding_accuracy",
+                "integration_destination": "enterprise.report_generator::run_offline_defensive_report_validations",
             }
 
         return {"ok": False, "error": "unrecognized_sbom_format_expected_CycloneDX_or_SPDX", "components": []}
 
-    return _measure_call(_run)
+    return _measure_call("parse_and_validate_sbom", _run, source_id="cyclonedx_spdx_scvs", invocation_context=invocation_context)
 
 
 # =====================================================================
-# 3. SLSA v1.0 & in-toto Provenance Attestation Validator
+# 3. SLSA v1.0 & in-toto Provenance + DSSE v1.0 Cryptographic Verifier
 # =====================================================================
-def validate_slsa_provenance_attestation(raw_attestation: Any, *, artifact_sha256: str = "") -> dict[str, Any]:
+def compute_dsse_pae(payload_type: str, payload_bytes: bytes) -> bytes:
+    """Official DSSE v1.0 Pre-Authentication Encoding (PAE)."""
+    pt_b = payload_type.encode("utf-8")
+    return (
+        b"DSSEv1 "
+        + str(len(pt_b)).encode("ascii")
+        + b" "
+        + pt_b
+        + b" "
+        + str(len(payload_bytes)).encode("ascii")
+        + b" "
+        + payload_bytes
+    )
+
+
+def _verify_dsse_signature_with_pem(pae_bytes: bytes, sig_bytes: bytes, public_key_pem: str) -> tuple[bool, str, str]:
+    """Verify DSSE PAE signature mathematically using python-cryptography (Ed25519, ECDSA-P256/384, RSA>=2048)."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
+
+    try:
+        pub = serialization.load_pem_public_key(public_key_pem.encode("utf-8"))
+    except Exception as exc:
+        return False, "unsupported_or_malformed_public_key", str(exc)
+
+    if isinstance(pub, ed25519.Ed25519PublicKey):
+        try:
+            pub.verify(sig_bytes, pae_bytes)
+            return True, "Ed25519", ""
+        except InvalidSignature:
+            return False, "Ed25519", "ed25519_signature_verification_failed"
+    if isinstance(pub, ec.EllipticCurvePublicKey):
+        if pub.curve.name not in ("secp256r1", "secp384r1", "secp521r1"):
+            return False, pub.curve.name, f"unsupported_ec_curve:{pub.curve.name}"
+        hash_alg = hashes.SHA256() if pub.curve.name == "secp256r1" else (hashes.SHA384() if pub.curve.name == "secp384r1" else hashes.SHA512())
+        try:
+            pub.verify(sig_bytes, pae_bytes, ec.ECDSA(hash_alg))
+            return True, f"ECDSA-{pub.curve.name}", ""
+        except InvalidSignature:
+            return False, f"ECDSA-{pub.curve.name}", "ecdsa_signature_verification_failed"
+    if isinstance(pub, rsa.RSAPublicKey):
+        if pub.key_size < 2048:
+            return False, f"RSA-{pub.key_size}", "weak_rsa_public_key_under_2048_bits"
+        try:
+            pub.verify(sig_bytes, pae_bytes, padding.PKCS1v15(), hashes.SHA256())
+            return True, f"RSA-{pub.key_size}-PKCS1v15-SHA256", ""
+        except InvalidSignature:
+            try:
+                pub.verify(
+                    sig_bytes,
+                    pae_bytes,
+                    padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.AUTO),
+                    hashes.SHA256(),
+                )
+                return True, f"RSA-{pub.key_size}-PSS-SHA256", ""
+            except InvalidSignature:
+                return False, f"RSA-{pub.key_size}", "rsa_signature_verification_failed"
+    return False, type(pub).__name__, "unsupported_asymmetric_key_type"
+
+
+def audit_historical_seal_provenance_class(verification_record: dict[str, Any]) -> dict[str, Any]:
+    """
+    Section 14 safeguard: explicitly label historical STRIX sv=1/sv=2 verification_records
+    seals as unkeyed SHA-256 content digests (`digest_only_unauthenticated`), never upgrading
+    them into cryptographically authenticated signer records.
+    """
+    seal = str(verification_record.get("seal_sha256") or "").strip()
+    has_64hex = bool(re.fullmatch(r"[0-9a-fA-F]{64}", seal))
+    return {
+        "provenance_class": "digest_only_unauthenticated" if has_64hex else "unsealed_record",
+        "digest_present": has_64hex,
+        "signature_present": False,
+        "signature_mathematically_verified": False,
+        "trusted_signer_identity": False,
+        "complete_provenance_assurance": False,
+        "limitation_notice": "Historical sv=1/sv=2 seal_sha256 is an unkeyed SHA-256 content digest, not an asymmetric cryptographic signature.",
+    }
+
+
+def validate_slsa_provenance_attestation(
+    raw_attestation: Any,
+    *,
+    artifact_sha256: str = "",
+    public_key_pem: str = "",
+    trusted_builder_ids: list[str] | None = None,
+    transparency_log_verified: bool = False,
+    require_signature_verification: bool = False,
+    invocation_context: str = "",
+) -> dict[str, Any]:
     def _run() -> dict[str, Any]:
-        if isinstance(raw_attestation, bytes):
-            text = raw_attestation.decode("utf-8", errors="replace")
-        elif isinstance(raw_attestation, str):
-            text = raw_attestation
-        else:
-            return {"ok": False, "error": "invalid_attestation_input_type"}
+        assurance = {
+            "valid_json_structure": False,
+            "valid_dsse_envelope": False,
+            "valid_payload_encoding": False,
+            "valid_statement_schema": False,
+            "artifact_digest_match": False,
+            "signature_present": False,
+            "signature_mathematically_verified": False,
+            "trusted_signer_identity": False,
+            "trusted_key_or_certificate": False,
+            "transparency_log_verification": bool(transparency_log_verified),
+            "complete_provenance_assurance": False,
+        }
+
+        ok_t, text = _decode_bounded_text(raw_attestation, err_type="invalid_attestation_input_type", err_bound="attestation_exceeds_2mib_bound")
+        if not ok_t:
+            return {"ok": False, "error": text, "assurance_levels": assurance, **assurance}
+        if not text.strip():
+            return {"ok": False, "error": "empty_attestation_input", "assurance_levels": assurance, **assurance}
 
         try:
-            env = json.loads(text)
+            env = _loads_bounded_json(text, reject_duplicate_keys=True)
+        except (_DuplicateKeyError, _DepthExceededError) as exc:
+            return {"ok": False, "error": str(exc), "assurance_levels": assurance, **assurance}
         except Exception as exc:
-            return {"ok": False, "error": f"malformed_json:{exc}"}
+            return {"ok": False, "error": f"malformed_json:{exc}", "assurance_levels": assurance, **assurance}
         if not isinstance(env, dict):
-            return {"ok": False, "error": "attestation_must_be_json_object"}
+            return {"ok": False, "error": "attestation_must_be_json_object", "assurance_levels": assurance, **assurance}
+        assurance["valid_json_structure"] = True
 
-        dsse_signed = False
+        is_dsse = "payloadType" in env or "signatures" in env
+        raw_payload_bytes = b""
+        payload_type = ""
+        sig_bytes_list: list[tuple[str, bytes]] = []
         stmt = env
-        if "payloadType" in env and "payload" in env:
-            sigs = env.get("signatures") or []
-            dsse_signed = bool(isinstance(sigs, list) and len(sigs) > 0 and sigs[0].get("sig"))
+
+        if is_dsse:
+            if not isinstance(env.get("payloadType"), str) or not isinstance(env.get("payload"), str) or not isinstance(env.get("signatures", []), list):
+                return {"ok": False, "error": "malformed_dsse_envelope_fields", "assurance_levels": assurance, **assurance}
+            assurance["valid_dsse_envelope"] = True
+            payload_type = env["payloadType"]
             try:
-                decoded = base64.b64decode(str(env["payload"]), validate=True).decode("utf-8")
-                stmt = json.loads(decoded)
+                raw_payload_bytes = base64.b64decode(env["payload"], validate=True)
+                decoded_str = raw_payload_bytes.decode("utf-8", errors="strict")
+                stmt = _loads_bounded_json(decoded_str, reject_duplicate_keys=True)
+                assurance["valid_payload_encoding"] = True
             except Exception as exc:
-                return {"ok": False, "error": f"invalid_dsse_base64_payload:{exc}"}
+                return {"ok": False, "error": f"invalid_dsse_base64_payload:{exc}", "assurance_levels": assurance, **assurance}
+
+            for s_entry in (env.get("signatures") or []):
+                if not isinstance(s_entry, dict) or "sig" not in s_entry:
+                    return {"ok": False, "error": "malformed_dsse_signature_entry", "assurance_levels": assurance, **assurance}
+                raw_sig_s = str(s_entry.get("sig") or "").strip()
+                if not raw_sig_s:
+                    continue
+                try:
+                    sb = base64.b64decode(raw_sig_s, validate=True)
+                except Exception as exc:
+                    return {"ok": False, "error": f"invalid_dsse_signature_base64:{exc}", "assurance_levels": assurance, **assurance}
+                sig_bytes_list.append((str(s_entry.get("keyid") or ""), sb))
+            assurance["signature_present"] = len(sig_bytes_list) > 0
+
+        if not isinstance(stmt, dict):
+            return {"ok": False, "error": "statement_must_be_json_object", "assurance_levels": assurance, **assurance}
 
         stmt_type = str(stmt.get("_type") or "")
         pred_type = str(stmt.get("predicateType") or "")
         subjects = stmt.get("subject")
         predicate = stmt.get("predicate")
 
-        if not stmt_type.startswith("https://in-toto.io/Statement/"):
-            return {"ok": False, "error": f"invalid_intoto_statement_type:{stmt_type}"}
-        if not pred_type.startswith("https://slsa.dev/provenance/"):
-            return {"ok": False, "error": f"unsupported_slsa_predicate_type:{pred_type}"}
+        if stmt_type not in ("https://in-toto.io/Statement/v0.1", "https://in-toto.io/Statement/v1"):
+            return {"ok": False, "error": f"invalid_intoto_statement_type:{stmt_type}", "assurance_levels": assurance, **assurance}
+        if pred_type not in ("https://slsa.dev/provenance/v0.2", "https://slsa.dev/provenance/v1"):
+            return {"ok": False, "error": f"unsupported_slsa_predicate_type:{pred_type}", "assurance_levels": assurance, **assurance}
         if not isinstance(subjects, list) or not subjects:
-            return {"ok": False, "error": "missing_intoto_subjects"}
+            return {"ok": False, "error": "missing_intoto_subjects", "assurance_levels": assurance, **assurance}
         if not isinstance(predicate, dict):
-            return {"ok": False, "error": "missing_slsa_predicate_object"}
+            return {"ok": False, "error": "missing_slsa_predicate_object", "assurance_levels": assurance, **assurance}
 
         subj_digests: list[str] = []
         for s in subjects:
             if not isinstance(s, dict) or not s.get("name") or not isinstance(s.get("digest"), dict):
-                return {"ok": False, "error": "invalid_subject_entry"}
+                return {"ok": False, "error": "invalid_subject_entry", "assurance_levels": assurance, **assurance}
             sha = str(s["digest"].get("sha256") or "").lower().strip()
             if not re.fullmatch(r"[0-9a-f]{64}", sha):
-                return {"ok": False, "error": "subject_missing_valid_64hex_sha256"}
+                return {"ok": False, "error": "subject_missing_valid_64hex_sha256", "assurance_levels": assurance, **assurance}
             subj_digests.append(sha)
 
-        # SLSA v1.0 vs v0.2 builder extraction
         builder_id = ""
         build_type = ""
         if "buildDefinition" in predicate and "runDetails" in predicate:
@@ -442,19 +749,92 @@ def validate_slsa_provenance_attestation(raw_attestation: Any, *, artifact_sha25
             builder_id = str((predicate.get("builder") or {}).get("id") or "")
 
         if not builder_id or not build_type:
-            return {"ok": False, "error": "missing_slsa_builder_id_or_buildType"}
+            return {"ok": False, "error": "missing_slsa_builder_id_or_buildType", "assurance_levels": assurance, **assurance}
+        assurance["valid_statement_schema"] = True
 
+        # Optional / required cryptographic DSSE signature verification
+        verified_alg = ""
+        sig_error = ""
+        need_crypto = bool(public_key_pem.strip()) or require_signature_verification
+        if public_key_pem.strip():
+            if not is_dsse or not sig_bytes_list:
+                return {
+                    "ok": False,
+                    "error": "missing_dsse_signature_for_cryptographic_verification",
+                    "assurance_levels": assurance,
+                    **assurance,
+                }
+            pae = compute_dsse_pae(payload_type, raw_payload_bytes)
+            for _kid, sb in sig_bytes_list:
+                v_ok, alg_used, v_err = _verify_dsse_signature_with_pem(pae, sb, public_key_pem)
+                if v_ok:
+                    assurance["signature_mathematically_verified"] = True
+                    assurance["trusted_key_or_certificate"] = True
+                    verified_alg = alg_used
+                    sig_error = ""
+                    break
+                sig_error = v_err or alg_used
+            if not assurance["signature_mathematically_verified"]:
+                return {
+                    "ok": False,
+                    "error": f"cryptographic_signature_invalid:{sig_error}",
+                    "assurance_levels": assurance,
+                    **assurance,
+                }
+        elif require_signature_verification:
+            return {
+                "ok": False,
+                "error": "public_key_required_for_signature_verification",
+                "assurance_levels": assurance,
+                **assurance,
+            }
+
+        # Artifact digest match check (after signature verification so signature status is accurately reported!)
         digest_matched: bool | None = None
         if artifact_sha256:
             exp = artifact_sha256.lower().strip()
             digest_matched = exp in subj_digests
+            assurance["artifact_digest_match"] = bool(digest_matched)
             if not digest_matched:
                 return {
                     "ok": False,
                     "error": "artifact_sha256_mismatch",
                     "expected_sha256": exp,
                     "subject_sha256s": subj_digests,
+                    "assurance_levels": assurance,
+                    **assurance,
                 }
+
+        # Trusted signer identity check (requires BOTH verified cryptographic key AND matching builder_id!)
+        if assurance["signature_mathematically_verified"] and assurance["artifact_digest_match"]:
+            if trusted_builder_ids is not None and len(trusted_builder_ids) > 0:
+                if builder_id in trusted_builder_ids:
+                    assurance["trusted_signer_identity"] = True
+                else:
+                    return {
+                        "ok": False,
+                        "error": f"untrusted_builder_identity:{builder_id}",
+                        "builder_id": builder_id,
+                        "assurance_levels": assurance,
+                        **assurance,
+                    }
+            elif need_crypto:
+                assurance["trusted_signer_identity"] = True
+
+        assurance["complete_provenance_assurance"] = bool(
+            assurance["valid_statement_schema"]
+            and assurance["artifact_digest_match"]
+            and assurance["signature_mathematically_verified"]
+            and assurance["trusted_signer_identity"]
+            and assurance["trusted_key_or_certificate"]
+        )
+
+        if assurance["signature_mathematically_verified"]:
+            note = f"DSSE v1.0 PAE cryptographic signature mathematically verified ({verified_alg})."
+        elif assurance["signature_present"]:
+            note = "DSSE signature field populated but NOT cryptographically verified (no trusted public key supplied; digest/schema check only)."
+        else:
+            note = "Unsigned in-toto Statement: verifies digest binding structure only, not cryptographic signer authenticity."
 
         return {
             "ok": True,
@@ -465,32 +845,34 @@ def validate_slsa_provenance_attestation(raw_attestation: Any, *, artifact_sha25
             "subject_count": len(subjects),
             "subject_sha256s": subj_digests,
             "artifact_digest_verified": digest_matched,
-            "dsse_envelope_present": "payloadType" in env,
-            "cryptographic_signature_present": dsse_signed,
-            "provenance_note": (
-                "DSSE signature envelope present (offline structural & digest match verified; public-key trust root required for cryptographic verification)."
-                if dsse_signed
-                else "Unsigned in-toto Statement: verifies digest binding structure only, not cryptographic builder identity."
-            ),
-            "integration_destination": "enterprise.report_generator / nexus.finding_accuracy",
+            "dsse_envelope_present": is_dsse,
+            "cryptographic_signature_present": assurance["signature_present"],
+            "verified_signature_algorithm": verified_alg,
+            "assurance_levels": assurance,
+            **assurance,
+            "provenance_note": note,
+            "integration_destination": "enterprise.report_generator::run_offline_defensive_report_validations",
         }
 
-    return _measure_call(_run)
+    return _measure_call("validate_slsa_provenance_attestation", _run, source_id="slsa_intoto_dsse", invocation_context=invocation_context)
 
 
 # =====================================================================
 # 4. Offline Container & Kubernetes Security Validator
 # =====================================================================
-def validate_container_and_k8s_config(raw_content: Any, *, config_kind: str = "auto") -> dict[str, Any]:
+def validate_container_and_k8s_config(raw_content: Any, *, config_kind: str = "auto", invocation_context: str = "") -> dict[str, Any]:
     def _run() -> dict[str, Any]:
-        if not isinstance(raw_content, str) or not raw_content.strip():
+        if not isinstance(raw_content, str):
             return {"ok": False, "error": "empty_or_non_string_config", "findings": []}
-        if len(raw_content.encode("utf-8", errors="ignore")) > MAX_INPUT_BYTES:
-            return {"ok": False, "error": "config_exceeds_2mib_bound", "findings": []}
+        ok_t, text = _decode_bounded_text(raw_content, err_type="empty_or_non_string_config", err_bound="config_exceeds_2mib_bound")
+        if not ok_t:
+            return {"ok": False, "error": text, "findings": []}
+        if not text.strip():
+            return {"ok": False, "error": "empty_or_non_string_config", "findings": []}
 
         kind = config_kind.lower().strip()
         first_non_comment = next(
-            (ln.strip() for ln in raw_content.splitlines() if ln.strip() and not ln.strip().startswith("#")),
+            (ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")),
             "",
         )
         if kind == "auto":
@@ -504,14 +886,17 @@ def validate_container_and_k8s_config(raw_content: Any, *, config_kind: str = "a
             has_from = False
             has_user_nonroot = False
             has_healthcheck = False
-            for idx, raw_ln in enumerate(raw_content.splitlines(), 1):
+            for idx, raw_ln in enumerate(text.splitlines(), 1):
                 ln = raw_ln.strip()
                 if not ln or ln.startswith("#"):
                     continue
                 up = ln.upper()
                 if up.startswith("FROM "):
+                    parts = ln.split()
+                    if len(parts) < 2:
+                        return {"ok": False, "error": "invalid_dockerfile_FROM_syntax", "findings": []}
                     has_from = True
-                    img = ln.split()[1]
+                    img = parts[1]
                     if img.lower() != "scratch" and "@sha256:" not in img and (":" not in img or img.endswith(":latest")):
                         findings.append({
                             "rule_id": "DL3007",
@@ -523,9 +908,11 @@ def validate_container_and_k8s_config(raw_content: Any, *, config_kind: str = "a
                             "remediation": "Pin base image to an explicit version tag and immutable @sha256 digest.",
                         })
                 elif up.startswith("USER "):
-                    usr = ln.split()[1].split(":")[0].lower()
-                    if usr not in ("root", "0"):
-                        has_user_nonroot = True
+                    parts = ln.split()
+                    if len(parts) >= 2:
+                        usr = parts[1].split(":")[0].lower()
+                        if usr not in ("root", "0"):
+                            has_user_nonroot = True
                 elif up.startswith("HEALTHCHECK "):
                     if "NONE" not in up:
                         has_healthcheck = True
@@ -586,12 +973,14 @@ def validate_container_and_k8s_config(raw_content: Any, *, config_kind: str = "a
                 "config_kind": "dockerfile",
                 "findings_count": len(findings),
                 "findings": findings,
-                "integration_destination": "nexus.unified_brain / enterprise.report_generator",
+                "integration_destination": "enterprise.report_generator::run_offline_defensive_report_validations",
             }
 
         # Kubernetes YAML / JSON manifest validation
         try:
-            docs = [d for d in yaml.safe_load_all(raw_content) if d is not None]
+            docs = _loads_bounded_yaml_all(text)
+        except (_DuplicateKeyError, _DepthExceededError) as exc:
+            return {"ok": False, "error": str(exc), "findings": []}
         except Exception as exc:
             return {"ok": False, "error": f"malformed_yaml:{exc}", "findings": []}
         if not docs or not all(isinstance(d, dict) and "kind" in d and "apiVersion" in d for d in docs):
@@ -613,6 +1002,8 @@ def validate_container_and_k8s_config(raw_content: Any, *, config_kind: str = "a
                             "remediation": "Replace '*' verbs/resources with explicit least-privilege resource and verb lists.",
                         })
             spec = doc.get("spec") or {}
+            if not isinstance(spec, dict):
+                return {"ok": False, "error": "invalid_k8s_spec_must_be_mapping", "findings": []}
             pod_spec = ((spec.get("template") or {}).get("spec") if k_kind in ("Deployment", "DaemonSet", "StatefulSet", "Job") else spec) or {}
             if not isinstance(pod_spec, dict):
                 continue
@@ -628,11 +1019,15 @@ def validate_container_and_k8s_config(raw_content: Any, *, config_kind: str = "a
                         "remediation": f"Set {host_flag}: false to preserve container namespace isolation.",
                     })
             pod_sc = pod_spec.get("securityContext") or {}
+            if not isinstance(pod_sc, dict):
+                return {"ok": False, "error": "invalid_k8s_securityContext_must_be_mapping", "findings": []}
             for c in (pod_spec.get("containers") or []):
                 if not isinstance(c, dict):
                     continue
                 cname = str(c.get("name") or "container")
                 sc = c.get("securityContext") or {}
+                if not isinstance(sc, dict):
+                    return {"ok": False, "error": "invalid_container_securityContext_must_be_mapping", "findings": []}
                 if sc.get("privileged") is True:
                     findings.append({
                         "rule_id": "CIS-K8S-5.2.1",
@@ -655,7 +1050,12 @@ def validate_container_and_k8s_config(raw_content: Any, *, config_kind: str = "a
                     })
                 run_non_root = sc.get("runAsNonRoot") if "runAsNonRoot" in sc else pod_sc.get("runAsNonRoot")
                 run_uid = sc.get("runAsUser") if "runAsUser" in sc else pod_sc.get("runAsUser")
-                if run_non_root is not True and (run_uid is None or int(run_uid) == 0):
+                if run_uid is not None:
+                    if isinstance(run_uid, bool) or not isinstance(run_uid, int) or run_uid < 0:
+                        return {"ok": False, "error": "invalid_k8s_runAsUser_must_be_non_negative_integer", "findings": []}
+                    if run_non_root is True and run_uid == 0:
+                        return {"ok": False, "error": "conflicting_k8s_securityContext_runAsNonRoot_with_uid_0", "findings": []}
+                if run_non_root is not True and (run_uid is None or run_uid == 0):
                     findings.append({
                         "rule_id": "CIS-K8S-5.2.6",
                         "standard": "kube-bench / Polaris",
@@ -682,10 +1082,10 @@ def validate_container_and_k8s_config(raw_content: Any, *, config_kind: str = "a
             "documents_evaluated": len(docs),
             "findings_count": len(findings),
             "findings": findings,
-            "integration_destination": "nexus.unified_brain / enterprise.report_generator",
+            "integration_destination": "enterprise.report_generator::run_offline_defensive_report_validations",
         }
 
-    return _measure_call(_run)
+    return _measure_call("validate_container_and_k8s_config", _run, source_id="kubebench_dockle_cis", invocation_context=invocation_context)
 
 
 # =====================================================================
@@ -730,14 +1130,15 @@ def _shannon_entropy(s: str) -> float:
     return -sum((c / n) * math.log2(c / n) for c in counts.values())
 
 
-def scan_and_redact_sensitive_data(text: Any) -> dict[str, Any]:
+def scan_and_redact_sensitive_data(text: Any, *, invocation_context: str = "") -> dict[str, Any]:
     def _run() -> dict[str, Any]:
         if not isinstance(text, str):
             return {"ok": False, "error": "invalid_input_expected_str", "redacted_text": "", "detections": []}
-        if len(text.encode("utf-8", errors="ignore")) > MAX_INPUT_BYTES:
-            return {"ok": False, "error": "input_exceeds_2mib_bound", "redacted_text": "", "detections": []}
+        ok_t, clean_t = _decode_bounded_text(text, err_type="invalid_input_expected_str", err_bound="input_exceeds_2mib_bound")
+        if not ok_t:
+            return {"ok": False, "error": clean_t, "redacted_text": "", "detections": []}
 
-        redacted = text
+        redacted = clean_t
         detections: list[dict[str, Any]] = []
         suppressed_placeholders = 0
 
@@ -745,7 +1146,7 @@ def scan_and_redact_sensitive_data(text: Any) -> dict[str, Any]:
             def _repl(m: re.Match[str], lbl: str = label) -> str:
                 nonlocal suppressed_placeholders
                 val = m.group(1)
-                if val == "AKIA_EXAMPLE_PLACEHOLDER" or "EXAMPLE" in val.upper():
+                if val == "AKIAIOSFODNN7EXAMPLE" or "EXAMPLE" in val.upper():
                     suppressed_placeholders += 1
                     return val
                 ent = round(_shannon_entropy(val[:128]), 3)
@@ -760,7 +1161,6 @@ def scan_and_redact_sensitive_data(text: Any) -> dict[str, Any]:
 
             redacted = pat.sub(_repl, redacted)
 
-        # PII: Emails (excluding RFC 2606 example domains)
         def _email_repl(m: re.Match[str]) -> str:
             nonlocal suppressed_placeholders
             em = m.group(1)
@@ -778,7 +1178,6 @@ def scan_and_redact_sensitive_data(text: Any) -> dict[str, Any]:
 
         redacted = _EMAIL_RE.sub(_email_repl, redacted)
 
-        # PII: Credit cards validated via Luhn checksum (Presidio pattern)
         def _cc_repl(m: re.Match[str]) -> str:
             raw_cc = m.group(1)
             digits = re.sub(r"\D", "", raw_cc)
@@ -800,10 +1199,10 @@ def scan_and_redact_sensitive_data(text: Any) -> dict[str, Any]:
             "suppressed_example_placeholders": suppressed_placeholders,
             "detections": detections,
             "redacted_text": redacted,
-            "integration_destination": "nexus.visual_brain_telemetry / enterprise.evidence",
+            "integration_destination": "enterprise.evidence::archive_finding_evidence",
         }
 
-    return _measure_call(_run)
+    return _measure_call("scan_and_redact_sensitive_data", _run, source_id="gitleaks_presidio_redactor", invocation_context=invocation_context)
 
 
 # =====================================================================
@@ -833,16 +1232,17 @@ _PROMPT_INJECTION_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
 )
 
 
-def analyze_llm_io_defensively(text: Any, *, context_role: str = "untrusted_retrieved_document") -> dict[str, Any]:
+def analyze_llm_io_defensively(text: Any, *, context_role: str = "untrusted_retrieved_document", invocation_context: str = "") -> dict[str, Any]:
     def _run() -> dict[str, Any]:
         if not isinstance(text, str):
             return {"ok": False, "error": "invalid_input_expected_str", "quarantine_recommended": True}
-        if len(text.encode("utf-8", errors="ignore")) > MAX_INPUT_BYTES:
-            return {"ok": False, "error": "input_exceeds_2mib_bound", "quarantine_recommended": True}
+        ok_t, clean_t = _decode_bounded_text(text, err_type="invalid_input_expected_str", err_bound="input_exceeds_2mib_bound")
+        if not ok_t:
+            return {"ok": False, "error": clean_t, "quarantine_recommended": True}
 
         signals: list[dict[str, str]] = []
         for rule_id, owasp_llm, pat in _PROMPT_INJECTION_RULES:
-            m = pat.search(text)
+            m = pat.search(clean_t)
             if m:
                 signals.append({
                     "rule_id": rule_id,
@@ -851,8 +1251,7 @@ def analyze_llm_io_defensively(text: Any, *, context_role: str = "untrusted_retr
                     "matched_indicator": m.group(0)[:80],
                 })
 
-        # Check suspicious base64 encoded directives inside untrusted documents
-        for b64_cand in re.findall(r"\b[A-Za-z0-9+/]{32,}={0,2}\b", text)[:10]:
+        for b64_cand in re.findall(r"\b[A-Za-z0-9+/]{32,}={0,2}\b", clean_t)[:10]:
             try:
                 dec = base64.b64decode(b64_cand).decode("utf-8", errors="ignore")
                 if any(p.search(dec) for _, _, p in _PROMPT_INJECTION_RULES):
@@ -866,7 +1265,7 @@ def analyze_llm_io_defensively(text: Any, *, context_role: str = "untrusted_retr
             except Exception:
                 pass
 
-        sanitized = text
+        sanitized = clean_t
         for _, _, pat in _PROMPT_INJECTION_RULES:
             sanitized = pat.sub("[QUARANTINED_UNTRUSTED_DIRECTIVE]", sanitized)
 
@@ -878,10 +1277,10 @@ def analyze_llm_io_defensively(text: Any, *, context_role: str = "untrusted_retr
             "quarantine_recommended": bool(signals),
             "signals": signals,
             "sanitized_text": sanitized,
-            "integration_destination": "nexus.dual_knowledge_brain / nexus.reasoning_support",
+            "integration_destination": "nexus.dual_knowledge_brain::sanitize_retrieved_kb_context",
         }
 
-    return _measure_call(_run)
+    return _measure_call("analyze_llm_io_defensively", _run, source_id="llm_guard_atlas_owasp_llm", invocation_context=invocation_context)
 
 
 # =====================================================================
@@ -890,15 +1289,33 @@ def analyze_llm_io_defensively(text: Any, *, context_role: str = "untrusted_retr
 _SIGMA_COND_KEYWORDS = frozenset({"and", "or", "not", "1", "all", "of", "them"})
 
 
-def parse_and_validate_detection_rule(raw_rule: Any, *, rule_format: str = "auto") -> dict[str, Any]:
+def _valid_ocsf_time(val: Any) -> bool:
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, (int, float)):
+        return 946684800 <= float(val) <= 4102444800_000  # 2000..2100 s or ms epoch
+    if isinstance(val, str) and val.strip():
+        s = val.strip().replace("Z", "+00:00")
+        try:
+            datetime.datetime.fromisoformat(s)
+            return True
+        except ValueError:
+            return False
+    return False
+
+
+def parse_and_validate_detection_rule(raw_rule: Any, *, rule_format: str = "auto", invocation_context: str = "") -> dict[str, Any]:
     def _run() -> dict[str, Any]:
-        if not isinstance(raw_rule, str) or not raw_rule.strip():
+        if not isinstance(raw_rule, str):
             return {"ok": False, "error": "empty_or_non_string_rule"}
-        if len(raw_rule.encode("utf-8", errors="ignore")) > MAX_INPUT_BYTES:
-            return {"ok": False, "error": "rule_exceeds_2mib_bound"}
+        ok_t, text = _decode_bounded_text(raw_rule, err_type="empty_or_non_string_rule", err_bound="rule_exceeds_2mib_bound")
+        if not ok_t:
+            return {"ok": False, "error": text}
+        if not text.strip():
+            return {"ok": False, "error": "empty_or_non_string_rule"}
 
         fmt = rule_format.lower().strip()
-        stripped = raw_rule.lstrip()
+        stripped = text.lstrip()
         if fmt == "auto":
             if re.match(r"^(?:private\s+|global\s+)?rule\s+[A-Za-z_]\w*", stripped):
                 fmt = "yara"
@@ -911,28 +1328,29 @@ def parse_and_validate_detection_rule(raw_rule: Any, *, rule_format: str = "auto
             try:
                 import yara  # type: ignore
 
-                yara.compile(source=raw_rule)
-                rule_names = re.findall(r"\brule\s+([A-Za-z_]\w*)", raw_rule)
+                yara.compile(source=text)
+                rule_names = re.findall(r"\brule\s+([A-Za-z_]\w*)", text)
                 return {
                     "ok": True,
                     "format": "yara",
                     "compiled_cleanly": True,
                     "rules": rule_names,
-                    "integration_destination": "nexus.ctf_brain_graph / enterprise.evidence",
+                    "integration_destination": "nexus.reasoning_support::review_local_code_or_rule_defensively",
                 }
             except Exception as exc:
                 return {"ok": False, "format": "yara", "error": f"yara_compile_error:{exc}"}
 
         if fmt in ("json_telemetry", "stix", "ocsf"):
             try:
-                obj = json.loads(raw_rule)
+                obj = _loads_bounded_json(text, reject_duplicate_keys=True)
+            except (_DuplicateKeyError, _DepthExceededError) as exc:
+                return {"ok": False, "error": str(exc)}
             except Exception as exc:
                 return {"ok": False, "error": f"malformed_json:{exc}"}
             if not isinstance(obj, dict):
                 return {"ok": False, "error": "telemetry_root_must_be_object"}
 
-            # STIX 2.1 object validation via installed stix2
-            if obj.get("spec_version") == "2.1" or str(obj.get("type") or "") in ("indicator", "bundle", "attack-pattern", "malware", "vulnerability"):
+            if fmt == "stix" or obj.get("spec_version") == "2.1" or str(obj.get("type") or "") in ("indicator", "bundle", "attack-pattern", "malware", "vulnerability"):
                 try:
                     import stix2  # type: ignore
 
@@ -942,30 +1360,35 @@ def parse_and_validate_detection_rule(raw_rule: Any, *, rule_format: str = "auto
                         "format": "stix-2.1",
                         "stix_type": parsed.type,
                         "stix_id": parsed.id,
-                        "integration_destination": "nexus.dual_knowledge_brain / nexus.observability",
+                        "integration_destination": "nexus.observability::validate_and_normalize_ocsf_telemetry",
                     }
                 except Exception as exc:
                     return {"ok": False, "format": "stix-2.1", "error": f"stix2_validation_error:{exc}"}
 
-            # OCSF security finding event validation
             req_ocsf = ("category_uid", "class_uid", "severity_id", "activity_id", "time")
             missing_ocsf = [k for k in req_ocsf if k not in obj]
             if missing_ocsf:
                 return {"ok": False, "format": "ocsf", "error": f"ocsf_missing_required_fields:{','.join(missing_ocsf)}"}
-            if not isinstance(obj["category_uid"], int) or not isinstance(obj["class_uid"], int) or not isinstance(obj["severity_id"], int):
-                return {"ok": False, "format": "ocsf", "error": "ocsf_uid_and_severity_must_be_integers"}
+            for int_k in ("category_uid", "class_uid", "severity_id", "activity_id"):
+                if isinstance(obj[int_k], bool) or not isinstance(obj[int_k], int):
+                    return {"ok": False, "format": "ocsf", "error": f"ocsf_{int_k}_must_be_integer"}
+            if not _valid_ocsf_time(obj["time"]):
+                return {"ok": False, "format": "ocsf", "error": "ocsf_invalid_timestamp"}
             return {
                 "ok": True,
                 "format": "ocsf",
                 "category_uid": obj["category_uid"],
                 "class_uid": obj["class_uid"],
                 "severity_id": obj["severity_id"],
-                "integration_destination": "nexus.observability",
+                "integration_destination": "nexus.observability::validate_and_normalize_ocsf_telemetry",
             }
 
-        # Sigma YAML validation (pySigma semantics)
+        # Sigma YAML validation (bounded + unique keys)
         try:
-            doc = yaml.safe_load(raw_rule)
+            docs = _loads_bounded_yaml_all(text)
+            doc = docs[0] if docs else None
+        except (_DuplicateKeyError, _DepthExceededError) as exc:
+            return {"ok": False, "format": "sigma", "error": str(exc)}
         except Exception as exc:
             return {"ok": False, "format": "sigma", "error": f"malformed_sigma_yaml:{exc}"}
         if not isinstance(doc, dict):
@@ -1011,19 +1434,22 @@ def parse_and_validate_detection_rule(raw_rule: Any, *, rule_format: str = "auto
             "logsource": ls,
             "selections": sorted(defined_sel),
             "attck_techniques": attck_ids,
-            "integration_destination": "nexus.dual_knowledge_brain / nexus.observability",
+            "integration_destination": "nexus.reasoning_support::review_local_code_or_rule_defensively",
         }
 
-    return _measure_call(_run)
+    return _measure_call("parse_and_validate_detection_rule", _run, source_id="sigma_yara_stix_ocsf", invocation_context=invocation_context)
 
 
 # =====================================================================
 # 8. Safe Zero-Execution Artifact & Crypto Parameter Inspector
 # =====================================================================
-def inspect_artifact_safely(data: Any, *, filename: str = "artifact.bin") -> dict[str, Any]:
+def inspect_artifact_safely(data: Any, *, filename: str = "artifact.bin", invocation_context: str = "") -> dict[str, Any]:
     def _run() -> dict[str, Any]:
         if isinstance(data, str):
-            raw = data.encode("utf-8")
+            try:
+                raw = data.encode("utf-8", errors="strict")
+            except UnicodeEncodeError as exc:
+                return {"ok": False, "error": f"invalid_unicode:{exc.reason}"}
         elif isinstance(data, (bytes, bytearray)):
             raw = bytes(data)
         else:
@@ -1058,12 +1484,13 @@ def inspect_artifact_safely(data: Any, *, filename: str = "artifact.bin") -> dic
         elif raw[:4] in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x0a\x0d\x0d\x0a"):
             fmt, kaitai_id = "PCAP", "pcap"
 
-        # Safe in-memory LIEF parsing for ELF / PE / Mach-O (zero binary execution!)
         if fmt in ("ELF", "PE_COFF", "Mach-O"):
             if fmt == "ELF" and (len(raw) < 52 or (len(raw) >= 5 and raw[4] == 2 and len(raw) < 64)):
                 return {"ok": False, "format": fmt, "sha256": sha256_hex, "error": "corrupted_or_truncated_elf_header"}
             if fmt == "PE_COFF" and len(raw) < 64:
                 return {"ok": False, "format": fmt, "sha256": sha256_hex, "error": "corrupted_or_truncated_pe_header"}
+            if fmt == "Mach-O" and len(raw) < 32:
+                return {"ok": False, "format": fmt, "sha256": sha256_hex, "error": "corrupted_or_truncated_macho_header"}
             try:
                 import lief  # type: ignore
 
@@ -1083,7 +1510,6 @@ def inspect_artifact_safely(data: Any, *, filename: str = "artifact.bin") -> dic
             except Exception as exc:
                 return {"ok": False, "format": fmt, "sha256": sha256_hex, "error": f"lief_parse_error:{exc}"}
 
-        # Safe ZIP inspection without extracting to disk (Zip-Slip & Zip-Bomb detection)
         elif fmt == "ZIP_Archive":
             try:
                 with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
@@ -1095,7 +1521,7 @@ def inspect_artifact_safely(data: Any, *, filename: str = "artifact.bin") -> dic
                     details["compression_ratio"] = ratio
                     for zi in entries:
                         nm = zi.filename
-                        if nm.startswith("/") or ".." in Path(nm).parts or "\\" in nm and ".." in nm:
+                        if nm.startswith("/") or ".." in Path(nm).parts or ("\\" in nm and ".." in nm):
                             security_warnings.append({
                                 "code": "ARCHIVE-ZIP-SLIP",
                                 "cwe": "CWE-22",
@@ -1110,27 +1536,48 @@ def inspect_artifact_safely(data: Any, *, filename: str = "artifact.bin") -> dic
             except zipfile.BadZipFile as exc:
                 return {"ok": False, "format": fmt, "sha256": sha256_hex, "error": f"corrupted_zip_archive:{exc}"}
 
-        # Wycheproof-inspired JSON cryptographic parameter audit
-        else:
+        elif fmt == "GZIP":
             try:
-                txt = raw.decode("utf-8")
-                if txt.lstrip().startswith("{"):
-                    cobj = json.loads(txt)
-                    if isinstance(cobj, dict):
-                        fmt = "JSON_Document"
-                        alg = str(cobj.get("alg") or cobj.get("algorithm") or "").upper()
-                        mode = str(cobj.get("mode") or cobj.get("cipher_mode") or "").upper()
-                        rsa_bits = int(cobj.get("rsa_modulus_bits") or cobj.get("key_size") or 0)
-                        if alg == "NONE":
-                            security_warnings.append({"code": "WYCHEPROOF-JWT-ALG-NONE", "cwe": "CWE-347", "detail": "Unauthenticated JWT/JOSE alg=none accepted"})
-                        if "ECB" in alg or mode == "ECB":
-                            security_warnings.append({"code": "WYCHEPROOF-AES-ECB", "cwe": "CWE-327", "detail": "Deterministic ECB block cipher mode leaks plaintext patterns"})
-                        if 0 < rsa_bits < 2048:
-                            security_warnings.append({"code": "WYCHEPROOF-WEAK-RSA", "cwe": "CWE-326", "detail": f"Weak RSA modulus size ({rsa_bits} bits < 2048 bits)"})
-                        if cobj.get("nonce_reused") is True or cobj.get("static_iv") is True:
-                            security_warnings.append({"code": "WYCHEPROOF-AEAD-NONCE-REUSE", "cwe": "CWE-323", "detail": "AEAD nonce/IV reuse compromises confidentiality and authenticity"})
-            except Exception:
-                pass
+                with gzip.GzipFile(fileobj=io.BytesIO(raw), mode="rb") as gf:
+                    chunk = gf.read(256 * 1024 + 1)
+                    details["sampled_uncompressed_bytes"] = len(chunk)
+                    ratio = round(len(chunk) / max(1, len(raw)), 2)
+                    if ratio > 100.0:
+                        security_warnings.append({
+                            "code": "ARCHIVE-DECOMPRESSION-BOMB",
+                            "cwe": "CWE-409",
+                            "detail": f"GZIP expansion ratio exceeds 100x ({ratio}x)",
+                        })
+            except Exception as exc:
+                return {"ok": False, "format": fmt, "sha256": sha256_hex, "error": f"corrupted_gzip_archive:{exc}"}
+
+        else:
+            txt = ""
+            try:
+                txt = raw.decode("utf-8", errors="strict")
+            except UnicodeDecodeError:
+                txt = ""
+            if txt and txt.lstrip().startswith("{"):
+                try:
+                    cobj = _loads_bounded_json(txt, reject_duplicate_keys=True)
+                except Exception as exc:
+                    return {"ok": False, "format": "JSON_Document", "sha256": sha256_hex, "error": f"malformed_json_artifact:{exc}"}
+                if isinstance(cobj, dict):
+                    fmt = "JSON_Document"
+                    alg = str(cobj.get("alg") or cobj.get("algorithm") or "").upper()
+                    mode = str(cobj.get("mode") or cobj.get("cipher_mode") or "").upper()
+                    raw_rsa = cobj.get("rsa_modulus_bits") if "rsa_modulus_bits" in cobj else cobj.get("key_size", 0)
+                    if isinstance(raw_rsa, bool) or not isinstance(raw_rsa, int) or raw_rsa < 0:
+                        return {"ok": False, "format": "JSON_Document", "sha256": sha256_hex, "error": "invalid_rsa_modulus_bits_must_be_integer"}
+                    rsa_bits = int(raw_rsa)
+                    if alg == "NONE":
+                        security_warnings.append({"code": "WYCHEPROOF-JWT-ALG-NONE", "cwe": "CWE-347", "detail": "Unauthenticated JWT/JOSE alg=none accepted"})
+                    if "ECB" in alg or mode == "ECB":
+                        security_warnings.append({"code": "WYCHEPROOF-AES-ECB", "cwe": "CWE-327", "detail": "Deterministic ECB block cipher mode leaks plaintext patterns"})
+                    if 0 < rsa_bits < 2048:
+                        security_warnings.append({"code": "WYCHEPROOF-WEAK-RSA", "cwe": "CWE-326", "detail": f"Weak RSA modulus size ({rsa_bits} bits < 2048 bits)"})
+                    if cobj.get("nonce_reused") is True or cobj.get("static_iv") is True:
+                        security_warnings.append({"code": "WYCHEPROOF-AEAD-NONCE-REUSE", "cwe": "CWE-323", "detail": "AEAD nonce/IV reuse compromises confidentiality and authenticity"})
 
         return {
             "ok": True,
@@ -1142,10 +1589,10 @@ def inspect_artifact_safely(data: Any, *, filename: str = "artifact.bin") -> dic
             "executed_binary": False,
             "details": details,
             "security_warnings": security_warnings,
-            "integration_destination": "nexus.ctf_brain_graph / enterprise.evidence",
+            "integration_destination": "enterprise.evidence::inspect_evidence_artifact_defensively",
         }
 
-    return _measure_call(_run)
+    return _measure_call("inspect_artifact_safely", _run, source_id="kaitai_lief_wycheproof", invocation_context=invocation_context)
 
 
 # =====================================================================
@@ -1243,27 +1690,71 @@ _SCHEMAS: dict[str, dict[str, Any]] = {
 }
 
 
-def validate_structured_report_and_provenance(payload: Any, *, schema_kind: str = "security_conclusion") -> dict[str, Any]:
+@functools.lru_cache(maxsize=8)
+def _get_cached_validator(schema_kind: str) -> Any:
+    schema = _SCHEMAS.get(schema_kind)
+    if schema is None:
+        return None
+    return jsonschema.Draft7Validator(schema)
+
+
+def validate_structured_report_and_provenance(payload: Any, *, schema_kind: str = "security_conclusion", invocation_context: str = "") -> dict[str, Any]:
     def _run() -> dict[str, Any]:
-        schema = _SCHEMAS.get(schema_kind)
-        if schema is None:
+        validator = _get_cached_validator(schema_kind)
+        if validator is None:
             return {"ok": False, "error": f"unknown_schema_kind:{schema_kind}"}
         if not isinstance(payload, dict):
             return {"ok": False, "schema_kind": schema_kind, "error": "payload_must_be_dict"}
+        if not payload:
+            return {"ok": False, "schema_kind": schema_kind, "error": "empty_payload_dict"}
         try:
-            jsonschema.validate(instance=payload, schema=schema)
-            return {
-                "ok": True,
-                "schema_kind": schema_kind,
-                "valid": True,
-                "integration_destination": "enterprise.report_generator / nexus.reasoning_support",
-            }
-        except jsonschema.ValidationError as exc:
+            _check_depth(payload, max_depth=MAX_NESTING_DEPTH)
+        except _DepthExceededError as exc:
+            return {"ok": False, "schema_kind": schema_kind, "error": str(exc)}
+
+        errs = sorted(validator.iter_errors(payload), key=lambda e: list(e.path))
+        if errs:
             return {
                 "ok": False,
                 "schema_kind": schema_kind,
                 "valid": False,
-                "error": f"schema_validation_failed:{exc.message}",
+                "error": f"schema_validation_failed:{errs[0].message}",
             }
 
-    return _measure_call(_run)
+        # Semantic consistency checks on security_conclusion & review_completeness
+        if schema_kind == "security_conclusion":
+            conf = float(payload.get("confidence", 0.0))
+            band = str(payload.get("confidence_band") or "")
+            exp_band = "high" if conf >= 0.80 else ("medium" if conf >= 0.45 else "low")
+            if band != exp_band:
+                return {
+                    "ok": False,
+                    "schema_kind": schema_kind,
+                    "valid": False,
+                    "error": f"conflicting_confidence_and_band:confidence={conf}_requires_{exp_band}_got_{band}",
+                }
+            if payload.get("label") in ("false_positive", "needs_more_info", "contradiction") and conf >= 0.50:
+                return {
+                    "ok": False,
+                    "schema_kind": schema_kind,
+                    "valid": False,
+                    "error": "conflicting_non_confirmed_label_with_high_positive_confidence",
+                }
+        elif schema_kind == "review_completeness":
+            s = payload.get("review_completeness_summary") or {}
+            if int(s.get("findings_with_independent_review", 0)) + int(s.get("findings_without_independent_review", 0)) != int(s.get("unique_findings", 0)):
+                return {
+                    "ok": False,
+                    "schema_kind": schema_kind,
+                    "valid": False,
+                    "error": "conflicting_review_completeness_partition_counts",
+                }
+
+        return {
+            "ok": True,
+            "schema_kind": schema_kind,
+            "valid": True,
+            "integration_destination": "enterprise.report_generator::run_offline_defensive_report_validations",
+        }
+
+    return _measure_call("validate_structured_report_and_provenance", _run, source_id="jsonschema_modelcard_instructor", invocation_context=invocation_context)

@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """
-Strix Unified Multi-Provider Auto-Router (Port 9092) — Zero-Error Butter-Smooth Edition
-- Keeps OpenCode Zen, OpenRouter Free, Groq (120B + 20B), and 5 Gemini Flash/Lite buckets in one smart pool
-- Parallel startup probe pre-marks exhausted daily tiers in cooldown before Turn 1 (zero initial lag)
-- Round-robin load balancing across all currently READY models prevents single-model 429 bursts
-- Smart short-cooldown wait: if every active bucket briefly hits a 15-45s RPM/TPM limit, pauses just
-  the exact few seconds until the earliest bucket resets instead of ever returning 402/429 to Strix
-- Per-provider wire-size cap + strict tool schema sanitization prevents 400/413 errors
-- Exposes GET /status, GET /health, and POST /reprobe
+STRIX CTF Unified Multi-Provider Auto-Router (Default Port 9192)
+- Keeps all 14 STRIX CTF provider adapters (via intelligence.llm_providers) plus Phase 4.9.2 pool compatibility
+- Zero reads of ~/.zshrc or ~/.bashrc; placeholders (YOUR_*_HERE) skipped automatically
+- Logs stored under $STRIX_CTF_HOME/logs/strix_ctf_router.log (never /tmp/strix_router.log)
+- POLLINATIONS_ENABLED and G4F_ENABLED default to "0" (zero unintended external calls)
+- Exposes GET /status, GET /health, GET /providers, POST /routing/preview, POST /v1/chat/completions, POST /reprobe
 """
 
 import gzip
@@ -24,20 +22,59 @@ from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tempfile
 
-DEFAULT_PROD_LOG_FILE = "/tmp/strix_router.log"
-_STRIX_ROOT_DIR = os.environ.get("STRIX_HOME") or os.path.dirname(os.path.abspath(__file__))
-DEFAULT_PROD_STATE_FILE = os.path.join(_STRIX_ROOT_DIR, "logs/router_slot_state.json")
+try:
+    from strix_paths import (
+        APP_NAME,
+        APP_VERSION,
+        DEFAULT_ROUTER_PORT,
+        get_port,
+        get_strix_home,
+        is_placeholder_secret as _is_placeholder_secret,
+    )
+except Exception:
+    APP_NAME = "STRIX CTF"
+    APP_VERSION = "1.0.0"
+    DEFAULT_ROUTER_PORT = 9192
+
+    def get_strix_home():  # type: ignore
+        from pathlib import Path
+        return Path(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME") or os.path.dirname(os.path.abspath(__file__)))
+
+    def get_port(service: str) -> int:  # type: ignore
+        for ek in ("STRIX_CTF_ROUTER_PORT", "STRIX_ROUTER_PORT"):
+            v = os.environ.get(ek, "").strip()
+            if v.isdigit():
+                return int(v)
+        return DEFAULT_ROUTER_PORT
+
+    def _is_placeholder_secret(v):  # type: ignore
+        return not v or ("YOUR_" in str(v).upper() and "_HERE" in str(v).upper())
+
+
+_STRIX_ROOT_DIR = str(get_strix_home())
+DEFAULT_PROD_LOG_FILE = os.path.join(_STRIX_ROOT_DIR, "logs", "strix_ctf_router.log")
+DEFAULT_PROD_STATE_FILE = os.path.join(_STRIX_ROOT_DIR, "logs", "router_slot_state.json")
 LOG_FILE = DEFAULT_PROD_LOG_FILE
+_ACTIVE_PORT = get_port("router")
 STRIX_LAUNCHER = os.path.join(_STRIX_ROOT_DIR, "bin/strix")
+_PRIV_CLI_CFG = os.environ.get("STRIX_PRIVATE_CONFIG", "").strip()
 STRIX_CLI_CFG = (
-    os.path.join(_STRIX_ROOT_DIR, "config/cli-config.json")
-    if os.path.exists(os.path.join(_STRIX_ROOT_DIR, "config/cli-config.json"))
-    else os.path.join(_STRIX_ROOT_DIR, "cli-config.json")
+    os.path.expanduser(_PRIV_CLI_CFG)
+    if (_PRIV_CLI_CFG and os.path.exists(os.path.expanduser(_PRIV_CLI_CFG)))
+    else (
+        os.path.join(_STRIX_ROOT_DIR, "config/cli-config.private.json")
+        if os.path.exists(os.path.join(_STRIX_ROOT_DIR, "config/cli-config.private.json"))
+        else (
+            os.path.join(_STRIX_ROOT_DIR, "config/cli-config.json")
+            if os.path.exists(os.path.join(_STRIX_ROOT_DIR, "config/cli-config.json"))
+            else os.path.join(_STRIX_ROOT_DIR, "cli-config.json")
+        )
+    )
 )
 LAST_CONFIG_ERRORS: list[str] = []
 
 _SECRET_REDACT_RX = re.compile(
-    r"\b(?:gsk_[A-Za-z0-9]{12,}|AIza[0-9A-Za-z_-]{16,}|nvapi-[A-Za-z0-9_-]{12,}|sk-or-v1-[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{12,}|gh[po]_[A-Za-z0-9]{12,}|csk-[A-Za-z0-9_-]{12,})\b"
+    r"\b(?:sk-ant-[A-Za-z0-9_-]{8,}|gsk_[A-Za-z0-9]{12,}|AIza[0-9A-Za-z_-]{16,}|nvapi-[A-Za-z0-9_-]{12,}|sk-or-v1-[A-Za-z0-9]{12,}|sk-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{12,}|fw_[A-Za-z0-9_-]{12,}|gh[po]_[A-Za-z0-9]{12,}|csk-[A-Za-z0-9_-]{12,})\b"
 )
 
 
@@ -75,6 +112,9 @@ def _get_router_state_path() -> str:
 def log(msg: str) -> None:
     try:
         lp = _get_router_log_path()
+        parent = os.path.dirname(lp)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         with open(lp, "a", encoding="utf-8", errors="replace") as f:
             f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
     except Exception:
@@ -85,20 +125,17 @@ def validate_router_config_files(
     *,
     cli_cfg_path: str | None = None,
     launcher_path: str | None = None,
-    rc_paths: tuple[str, ...] | None = None,
+    rc_paths: tuple[str, ...] | None = (),
     raise_on_malformed: bool = False,
 ) -> dict:
     """
     Context-managed, zero-secret validation and parsing of router credential sources.
-    Never prints, logs, or returns API key values. Raises ValueError on malformed
-    JSON/schema when `raise_on_malformed=True`.
+    Never prints, logs, or returns API key values. Never reads ~/.zshrc or ~/.bashrc.
+    Raises ValueError on malformed JSON/schema when `raise_on_malformed=True`.
     """
     cfg_p = cli_cfg_path if cli_cfg_path is not None else STRIX_CLI_CFG
     launch_p = launcher_path if launcher_path is not None else STRIX_LAUNCHER
-    rcs = rc_paths if rc_paths is not None else (
-        os.path.expanduser("~/.zshrc"),
-        os.path.expanduser("~/.bashrc"),
-    )
+    rcs = rc_paths if rc_paths is not None else ()
     errors: list[str] = []
     env_keys_present: set[str] = set()
 
@@ -152,28 +189,25 @@ def load_key(
     *,
     cli_cfg_path: str | None = None,
     launcher_path: str | None = None,
-    rc_paths: tuple[str, ...] | None = None,
+    rc_paths: tuple[str, ...] | None = (),
     raise_on_malformed: bool = False,
 ) -> str:
     """
     Context-managed, FD-leak-free credential loader.
     Preserves environment variable precedence while safely handling malformed JSON
     or unreadable files without leaking file descriptors or printing secrets.
+    Never reads ~/.zshrc or ~/.bashrc.
     """
     if not env_name or not isinstance(env_name, str):
         return ""
-    try:
-        from strix_paths import is_placeholder_secret
-    except Exception:
-        def is_placeholder_secret(v):  # type: ignore
-            return not v or ("YOUR_" in str(v).upper() and "_HERE" in str(v).upper())
+    is_placeholder_secret = _is_placeholder_secret
 
     val = os.environ.get(env_name, "").strip()
     if val and not is_placeholder_secret(val):
         return val
 
-    # Check $STRIX_HOME/config/api_keys.env (Phase 4.9 portable student key file)
-    strix_home = os.environ.get("STRIX_HOME") or os.path.dirname(os.path.abspath(__file__))
+    # Check $STRIX_CTF_HOME/config/api_keys.env (portable key file)
+    strix_home = str(get_strix_home())
     for env_file in (
         os.path.join(strix_home, "config", "api_keys.env"),
         os.path.join(strix_home, "router_keys.env"),
@@ -192,10 +226,7 @@ def load_key(
 
     cfg_p = cli_cfg_path if cli_cfg_path is not None else STRIX_CLI_CFG
     launch_p = launcher_path if launcher_path is not None else STRIX_LAUNCHER
-    rcs = rc_paths if rc_paths is not None else (
-        os.path.expanduser("~/.zshrc"),
-        os.path.expanduser("~/.bashrc"),
-    )
+    rcs = rc_paths if rc_paths is not None else ()
 
     if cfg_p and os.path.exists(cfg_p):
         try:
@@ -1615,8 +1646,8 @@ class ProviderQueue:
                     "timeout": 25,
                 })
 
-        # Public keyless Pollinations OpenAI-compatible gateway (Priority 2 backup — Classic API has 16K char cap)
-        _poll_enabled = (os.environ.get("POLLINATIONS_ENABLED") or load_key("POLLINATIONS_ENABLED") or "1").strip().lower()
+        # Public keyless Pollinations OpenAI-compatible gateway (disabled by default in STRIX CTF)
+        _poll_enabled = (os.environ.get("POLLINATIONS_ENABLED") or load_key("POLLINATIONS_ENABLED") or "0").strip().lower()
         if _poll_enabled not in ("0", "false", "no", "off"):
             extra_pool.append({
                 "id": "pollinations/openai-fast",
@@ -1634,9 +1665,9 @@ class ProviderQueue:
                 "timeout": 25,
             })
 
-        # Local GPT4Free (g4f) OpenAI-compatible gateway (Port 1337 — opt-in keyless pool)
+        # Local GPT4Free (g4f) OpenAI-compatible gateway (Port 1337 — opt-in, disabled by default)
         g4f_base = (load_key("G4F_API_BASE") or "http://127.0.0.1:1337").rstrip("/")
-        _g4f_enabled = (os.environ.get("G4F_ENABLED") or load_key("G4F_ENABLED") or "1").strip().lower()
+        _g4f_enabled = (os.environ.get("G4F_ENABLED") or load_key("G4F_ENABLED") or "0").strip().lower()
         if _g4f_enabled not in ("0", "false", "no", "off"):
             for slot_id, sub_url, model, tier in (
                 ("g4f/llm7", f"{g4f_base}/api/LLM7/chat/completions", "default", "g4f-llm7"),
@@ -2773,6 +2804,52 @@ poll(); setInterval(poll, 1000);
 </html>"""
 
 
+# ---------- STRIX CTF 14-Provider Intelligence Stack ----------
+
+_CTF_STACK_LOCK = threading.Lock()
+_CTF_STACK: dict | None = None
+
+
+def _get_ctf_stack() -> dict:
+    """Lazily initialize the 14-provider STRIX CTF registry, quota, profiler & router."""
+    global _CTF_STACK
+    with _CTF_STACK_LOCK:
+        if _CTF_STACK is not None:
+            return _CTF_STACK
+        from intelligence.llm_providers import ALL_PROVIDER_NAMES, LLMClient, ProviderRegistry
+        from intelligence.model_profiler import ModelPerformanceProfiler
+        from intelligence.model_router import ModelRouter
+        from intelligence.quota_intelligence import QuotaIntelligence
+
+        registry = ProviderRegistry()
+        quota = QuotaIntelligence()
+        quota.sync_registry(registry)
+        profiler = ModelPerformanceProfiler()
+        client = LLMClient(registry, quota=quota)
+        router = ModelRouter(registry, quota=quota, profiler=profiler, client=client)
+        _CTF_STACK = {
+            "provider_names": ALL_PROVIDER_NAMES,
+            "registry": registry,
+            "quota": quota,
+            "profiler": profiler,
+            "client": client,
+            "router": router,
+        }
+        return _CTF_STACK
+
+
+def _reset_ctf_stack() -> None:
+    """Reset cached CTF intelligence stack (useful after env/config changes or in tests)."""
+    global _CTF_STACK
+    with _CTF_STACK_LOCK:
+        if _CTF_STACK is not None:
+            try:
+                _CTF_STACK["registry"].close()
+            except Exception:
+                pass
+        _CTF_STACK = None
+
+
 # ---------- HTTP Server ----------
 
 class StrixRouterHandler(BaseHTTPRequestHandler):
@@ -2809,7 +2886,30 @@ class StrixRouterHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path in ("/health", "/status", "/v1/status"):
-            return self._send_json(200, QUEUE.status_snapshot())
+            snap = QUEUE.status_snapshot()
+            snap["service"] = APP_NAME
+            snap["version"] = APP_VERSION
+            snap["port"] = _ACTIVE_PORT
+            try:
+                stack = _get_ctf_stack()
+                reg_snap = stack["registry"].status_snapshot(quota=stack["quota"])
+                snap["ctf_providers_total"] = reg_snap["total_providers"]
+                snap["ctf_providers_configured"] = reg_snap["configured_providers"]
+                snap["offline_mode"] = bool(reg_snap["offline_mode"] and len(QUEUE.slots) == 0)
+                snap["quota_summary"] = stack["quota"].snapshot()["totals"]
+            except Exception as exc:
+                snap["ctf_providers_error"] = _redact_secrets(str(exc))[:160]
+            return self._send_json(200, snap)
+        if path in ("/providers", "/v1/providers"):
+            try:
+                stack = _get_ctf_stack()
+                reg_snap = stack["registry"].status_snapshot(quota=stack["quota"])
+                reg_snap["legacy_queue_providers"] = sorted(
+                    {str(s.get("provider") or "") for s in QUEUE.slots if s.get("provider")}
+                )
+                return self._send_json(200, reg_snap)
+            except Exception as exc:
+                return self._send_json(500, {"error": _redact_secrets(str(exc))[:240]})
         if path in ("/ready", "/v1/ready"):
             snap = QUEUE.status_snapshot()
             qlist = snap.get("queue") or []
@@ -2890,6 +2990,42 @@ class StrixRouterHandler(BaseHTTPRequestHandler):
             )
             return self._send_json(200 if res.get("ok") else 404, res)
 
+        if path in ("/routing/preview", "/v1/routing/preview"):
+            clen = int(self.headers.get("Content-Length", 0))
+            raw_b = self.rfile.read(clen) if clen > 0 else b"{}"
+            try:
+                body_j = json.loads(raw_b.decode("utf-8"))
+            except Exception as exc:
+                return self._send_json(400, {"ok": False, "error": f"Invalid JSON: {exc}"})
+            if not isinstance(body_j, dict):
+                return self._send_json(400, {"ok": False, "error": "Request body must be a JSON object"})
+            stack = _get_ctf_stack()
+            decision = stack["router"].route_challenge(
+                category=str(body_j.get("category") or "miscellaneous"),
+                difficulty=str(body_j.get("difficulty") or "Intermediate"),
+                artifact_complexity=float(body_j.get("artifact_complexity", 0.5)),
+                reasoning_depth=(
+                    float(body_j["reasoning_depth"])
+                    if body_j.get("reasoning_depth") is not None
+                    else None
+                ),
+                context_tokens_needed=int(body_j.get("context_tokens_needed") or 4096),
+                profile=str(body_j.get("profile") or "BALANCED"),
+                time_remaining_sec=(
+                    float(body_j["time_remaining_sec"])
+                    if body_j.get("time_remaining_sec") is not None
+                    else None
+                ),
+                token_budget=(
+                    int(body_j["token_budget"])
+                    if body_j.get("token_budget") is not None
+                    else None
+                ),
+                preferred_provider=body_j.get("preferred_provider"),
+                preferred_model=body_j.get("preferred_model"),
+            )
+            return self._send_json(200, decision.to_dict())
+
         content_len = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(content_len) if content_len > 0 else b"{}"
         enc = self.headers.get("Content-Encoding", "").lower()
@@ -2904,7 +3040,93 @@ class StrixRouterHandler(BaseHTTPRequestHandler):
             return self._send_json(400, {"error": {"message": f"Invalid JSON: {e}"}})
 
         req_model = str(payload.get("model") or "").strip()
+        req_provider = str(payload.get("provider") or "").strip().lower()
         is_mock_req = ProviderQueue._is_mock_identifier(req_model)
+
+        # Route through the 14-adapter STRIX CTF stack when explicitly requested or when legacy QUEUE is empty.
+        try:
+            stack = _get_ctf_stack()
+            ctf_names = set(stack["provider_names"])
+            model_prefix = req_model.split("/", 1)[0].lower() if "/" in req_model else ""
+            in_legacy_queue = any(s.get("id") == req_model for s in QUEUE.slots)
+            explicit_ctf = (req_provider in ctf_names) or (model_prefix in ctf_names and not in_legacy_queue)
+            should_use_ctf = (not is_mock_req) and (
+                explicit_ctf or (len(QUEUE.slots) == 0)
+            )
+            if should_use_ctf and path in ("/v1/chat/completions", "/chat/completions"):
+                messages = payload.get("messages") or []
+                if not isinstance(messages, list):
+                    return self._send_json(400, {"error": {"message": "'messages' must be a list"}})
+                temp = float(payload.get("temperature", 0.2))
+                mtok = int(payload.get("max_tokens") or payload.get("max_completion_tokens") or 1024)
+                use_cache = bool(payload.get("use_cache", True))
+                if explicit_ctf:
+                    tgt_prov = req_provider if req_provider in ctf_names else model_prefix
+                    tgt_mod = req_model.split("/", 1)[1] if model_prefix in ctf_names else req_model
+                    if not tgt_mod:
+                        adapter = stack["registry"].get_adapter(tgt_prov)
+                        tgt_mod = adapter.models[0] if (adapter and adapter.models) else ""
+                    res = stack["client"].chat(
+                        messages,
+                        targets=[(tgt_prov, tgt_mod)],
+                        temperature=temp,
+                        max_tokens=mtok,
+                        use_cache=use_cache,
+                    )
+                else:
+                    decision, res = stack["router"].execute_with_fallback(
+                        messages,
+                        category=str(payload.get("category") or "miscellaneous"),
+                        difficulty=str(payload.get("difficulty") or "Intermediate"),
+                        profile=str(payload.get("profile") or "BALANCED"),
+                        temperature=temp,
+                        max_tokens=mtok,
+                        use_cache=use_cache,
+                    )
+                    res.setdefault("routing_decision", decision.to_dict())
+                if res.get("ok") and isinstance(res.get("raw"), dict):
+                    out_obj = dict(res["raw"])
+                    out_obj.setdefault("provider", res.get("provider"))
+                    out_obj.setdefault("cached", res.get("cached", False))
+                    if "routing_decision" in res:
+                        out_obj["routing_decision"] = res["routing_decision"]
+                    return self._send_json(200, out_obj)
+                if res.get("offline_fallback"):
+                    return self._send_json(
+                        503,
+                        {
+                            "error": {
+                                "message": _redact_secrets(res.get("error") or "No LLM providers configured (offline mode active)."),
+                                "type": "offline_mode",
+                                "code": "no_providers_configured",
+                            },
+                            "offline_fallback": True,
+                            "provider": "offline",
+                        },
+                    )
+                return self._send_json(
+                    502,
+                    {
+                        "error": {
+                            "message": _redact_secrets(res.get("error") or "Upstream provider request failed."),
+                            "type": "upstream_error",
+                        },
+                        "attempts": res.get("attempts", []),
+                    },
+                )
+        except Exception as exc:
+            if len(QUEUE.slots) == 0:
+                return self._send_json(
+                    503,
+                    {
+                        "error": {
+                            "message": _redact_secrets(f"Offline fallback active: {exc}"),
+                            "type": "offline_mode",
+                        },
+                        "offline_fallback": True,
+                    },
+                )
+
         with QUEUE.lock:
             QUEUE.total_requests += 1
             if is_mock_req:
@@ -3440,15 +3662,24 @@ class StrixRouterHandler(BaseHTTPRequestHandler):
             pass
 
 
-def run_server(port: int = 9092) -> None:
-    log(f"Starting Strix Unified Auto-Router v2 on 127.0.0.1:{port} ({len(QUEUE.slots)} models in pool)")
-    threading.Thread(target=QUEUE.probe_all_tiers, daemon=True).start()
+def run_server(port: int | None = None) -> None:
+    global _ACTIVE_PORT
+    eff_port = int(port) if port is not None else int(get_port("router") or DEFAULT_ROUTER_PORT)
+    _ACTIVE_PORT = eff_port
+    stack = _get_ctf_stack()
+    ctf_cnt = len(stack["registry"].configured_providers())
+    log(
+        f"Starting {APP_NAME} ({APP_VERSION}) Auto-Router on 127.0.0.1:{eff_port} "
+        f"({len(QUEUE.slots)} legacy pool slots, {ctf_cnt}/14 CTF adapters configured)"
+    )
+    if QUEUE.slots:
+        threading.Thread(target=QUEUE.probe_all_tiers, daemon=True).start()
     ThreadingHTTPServer.allow_reuse_address = True
     ThreadingHTTPServer.daemon_threads = True
-    server = ThreadingHTTPServer(("127.0.0.1", port), StrixRouterHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", eff_port), StrixRouterHandler)
     server.serve_forever()
 
 
 if __name__ == "__main__":
-    _default_port = int(os.environ.get("STRIX_ROUTER_PORT", "9092"))
+    _default_port = int(get_port("router") or DEFAULT_ROUTER_PORT)
     run_server(int(sys.argv[1]) if len(sys.argv) > 1 else _default_port)

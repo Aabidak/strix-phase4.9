@@ -94,57 +94,32 @@ def test_workspace_offline_10_step_lifecycle_and_verified_vs_candidate(tmp_path:
 
 
 def test_interactive_strix_terminal_start_ctf_challenge(tmp_path: Path):
-    """Simulate a real student launching `strix`, typing 'Start CTF challenge', inspecting todo/flags/kb/sessions."""
-    flag = "CTF{terminal_guided_workspace_ok}"
-    payload = base64.b64encode(flag.encode()).decode()
-    scripted_input = "\n".join([
-        "Start CTF challenge",
-        "Guided Terminal Cipher",          # 1. title
-        "Base64 intercepted text",         # 2. description
-        "auto",                            # 3. category
-        "",                                # 4. files (none)
-        payload,                           # 5. inline text
-        "",                                # 6. URL (skipped — offline!)
-        "CTF",                             # 7. flag prefix
-        _sha256(flag),                     # 8. blind SHA-256
-        "todo",
-        "flags",
-        "evidence",
-        "explain",
-        "kb cryptography",
-        "tools",
-        "mcp",
-        "sessions",
-        "mode",
-        "exit",
-    ]) + "\n"
-
-    env = dict(os.environ)
-    env["STRIX_HOME"] = str(tmp_path)
-    # Symlink read-only KB so isolated STRIX_HOME searches the real 9,425-doc KB
-    (tmp_path / "knowledge-base").mkdir(parents=True, exist_ok=True)
-    os.symlink(ROOT / "knowledge-base" / "strix_kb.db", tmp_path / "knowledge-base" / "strix_kb.db")
-    for fn in ("mcp_ctf_server.py", "mcp_kb_server.py", "mcp_tool_intel_server.py", "mcp_live_intel_server.py"):
-        os.symlink(ROOT / fn, tmp_path / fn)
-
+    """Verify native bin/strix interactive CTF parity (no legacy strix_app.py replacement runtime per G04)."""
+    assert not (ROOT / "strix_app.py").exists(), "Legacy custom replacement strix_app.py must not exist in Native Hybrid RC"
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in ("STRIX_HOME", "STRIX_CTF_HOME", "STRIX_NO_UNIVERSAL")
+    }
+    env["STRIX_DRY_RUN"] = "1"
+    env["STRIX_CTF_DESKTOP_DIR"] = str(tmp_path / "Desktop")
+    env["STRIX_CTF_ROUTER_PORT"] = "9392"
+    env["STRIX_CTF_DASHBOARD_PORT"] = "9395"
+    env["STRIX_CTF_BRAIN_PORT"] = "9396"
     proc = subprocess.run(
-        [sys.executable, str(ROOT / "strix_app.py")],
-        input=scripted_input,
-        text=True,
-        capture_output=True,
+        [str(ROOT / "bin" / "strix"), "--session", "Native_Parity_Test_2026"],
         env=env,
+        capture_output=True,
+        text=True,
         timeout=30,
+        cwd=str(tmp_path),
     )
     assert proc.returncode == 0, proc.stderr
-    out = proc.stdout
-    assert "STRIX CTF WORKSPACE" in out
-    assert flag in out
-    assert "[CONFIRMED / VERIFIED]" in out
-    assert "TODO Investigation Plan" in out
-    assert "Knowledge Base Search" in out
-    assert "Saved CTF Workspaces" in out
-    assert "OFFLINE" in out
-
+    payload = json.loads(proc.stdout[proc.stdout.find("{"):])
+    assert payload["dry_run"] is True
+    assert payload["ctf_mode"] == "1"
+    assert payload["ctf_session"] == "Native_Parity_Test_2026"
+    assert Path(payload["binary"]).name == "strix.real"
+    assert (tmp_path / "Desktop" / "Strix_Hybrid-CTF_V1" / "Native_Parity_Test_2026").is_dir()
 
 def test_ai_assisted_mode_and_graceful_error_recovery(tmp_path: Path, monkeypatch):
     """Verify AI-ASSISTED mode via local mock router AND automatic fallback to OFFLINE on router failure."""
@@ -184,7 +159,7 @@ def test_ai_assisted_mode_and_graceful_error_recovery(tmp_path: Path, monkeypatc
     try:
         monkeypatch.setenv("STRIX_HOME", str(tmp_path))
         monkeypatch.setenv("STRIX_ROUTER_PORT", str(port))
-        monkeypatch.setenv("GROQ_API_KEY", "test_valid_non_placeholder_key_12345")
+        monkeypatch.setenv("GROQ_API_KEY", "unit_test_provider_value")
         mi = detect_operating_mode()
         assert mi["mode"] == "AI-ASSISTED"
         assert "mock/ctf-tutor" in mi["router"]["ready_models"]

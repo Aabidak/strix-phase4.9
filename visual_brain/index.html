@@ -3,9 +3,11 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>STRIX Visual Brain — Real-Time Autonomous Security Intelligence</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2309090F'/%3E%3Ctext x='16' y='23' font-size='20' text-anchor='middle' fill='%238B5CF6'%3E%E2%97%88%3C/text%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/visual-brain/brain.css?v=4.8.17" />
+  <title>STRIX Hybrid CTF Visual Brain — V1.0.0</title>
+  <link rel="icon" type="image/png" href="/enterprise-ui/strix-favicon.png?v=6.9.2" />
+  <script src="/enterprise-ui/theme-boot.js?v=6.9.3"></script>
+  <link rel="stylesheet" href="/enterprise-ui/strix-themes.css?v=6.9.3" />
+  <link rel="stylesheet" href="/visual-brain/brain.css?v=6.9.3" />
 </head>
 <body>
   <div id="app" class="shell">
@@ -17,9 +19,9 @@
       <div class="brand-group">
         <button id="btn-toggle-sidebar" class="btn-icon" title="Toggle Navigation Sidebar" aria-label="Toggle Sidebar">☰</button>
         <div class="brand">
-          <div class="brand-glyph" aria-hidden="true">◈</div>
+          <div class="brand-glyph" aria-hidden="true"><img src="/enterprise-ui/strix-logo-mark.png?v=6.9.2" alt="STRIX" style="width:24px;height:24px;object-fit:contain;display:block;" /></div>
           <div>
-            <div class="brand-title">STRIX BRAIN <span class="ver-pill">v4.7</span></div>
+            <div class="brand-title">STRIX Hybrid CTF Visual Brain <span class="ver-pill" title="STRIX Hybrid CTF V1 (Strix_Hybrid-CTF_V1)">V1.0.0</span></div>
             <div class="brand-sub">REAL-TIME SECURITY INTELLIGENCE · LIVE TELEMETRY</div>
           </div>
         </div>
@@ -29,7 +31,7 @@
       <div class="global-search-wrap">
         <span class="search-icon" aria-hidden="true">⌕</span>
         <input id="global-search-input" type="search" class="global-search" autocomplete="off"
-               placeholder="Search decisions, agents, findings, hypotheses, endpoints... (/)" />
+               placeholder="Search graph, agents, docs... (/)" />
         <div id="global-search-results" class="search-dropdown hidden"></div>
       </div>
 
@@ -90,11 +92,12 @@
 
         <div class="nav-section-label">INVESTIGATION VIEWS</div>
         <button class="nav-item" data-view="overview"><span class="nav-dot"></span><span>Overview</span></button>
+        <button class="nav-item" data-view="tasks"><span class="nav-dot dot-emerald"></span><span>Tasks &amp; Progress</span><span id="nav-tasks-badge" class="nav-count-badge hidden">0</span></button>
         <button class="nav-item" data-view="ctf"><span class="nav-dot dot-gold"></span><span>CTF &amp; Flags</span></button>
         <button class="nav-item" data-view="decisions"><span class="nav-dot dot-gold"></span><span>Decisions &amp; Reasoning</span></button>
         <button class="nav-item" data-view="agents"><span class="nav-dot"></span><span>Agents (62)</span></button>
-        <button class="nav-item" data-view="mcp"><span class="nav-dot"></span><span>MCP Tools (24)</span></button>
-        <button class="nav-item" data-view="methodologies"><span class="nav-dot"></span><span>Methodologies (180)</span></button>
+        <button class="nav-item" data-view="mcp"><span class="nav-dot"></span><span>MCP Tools (46/82 Permitted)</span></button>
+        <button class="nav-item" data-view="methodologies"><span class="nav-dot"></span><span>Methodologies (228)</span></button>
         <button class="nav-item" data-view="endpoints"><span class="nav-dot"></span><span>Endpoints</span></button>
         <button class="nav-item" data-view="findings"><span class="nav-dot dot-rose"></span><span>Findings &amp; AG-12</span></button>
         <button class="nav-item" data-view="attack-chains"><span class="nav-dot"></span><span>Attack Chains</span></button>
@@ -150,6 +153,7 @@
                 </select>
                 <button id="btn-toggle-pulses" class="btn-pulse-toggle active" title="Toggle Electric Shock-Signal Pulses on Live Branches">⚡ Signals</button>
                 <button id="btn-toggle-controls" class="btn-ghost" title="Filters &amp; Display Controls">⚙ Filters</button>
+                <button id="btn-toggle-tasks-hud" class="btn-tasks-hud-toggle" title="Toggle Floating Live Tasks &amp; Progress HUD (T)">📋 Tasks <span id="toolbar-tasks-count" class="toolbar-mini-badge hidden">0</span></button>
               </div>
 
               <!-- OBSIDIAN LOCAL GRAPH BAR -->
@@ -171,7 +175,7 @@
                 <span id="graph-stats" class="mono muted stats-chip">0 nodes · 0 edges</span>
                 <div class="zoom-group">
                   <button id="btn-zoom-out" class="btn-ghost" title="Zoom Out (−)">−</button>
-                  <button id="btn-fit" class="btn-ghost" title="Fit Graph to Screen (0)">Fit</button>
+                  <button id="btn-fit" class="btn-ghost" title="Fit Graph to Screen (0)">Fit <span id="zoom-pct-chip" class="mono muted zoom-pct-chip">100%</span></button>
                   <button id="btn-zoom-in" class="btn-ghost" title="Zoom In (+)">+</button>
                 </div>
                 <button id="btn-reset-layout" class="btn-ghost" title="Reset Deterministic Layout">Reset</button>
@@ -242,7 +246,7 @@
                       <label class="toggle-chip"><input type="checkbox" id="chk-subagents" checked /> Subagents</label>
                       <label class="toggle-chip"><input type="checkbox" id="chk-particles" checked /> Live Pulses</label>
                       <label class="toggle-chip"><input type="checkbox" id="chk-clusters" checked /> Cluster Halos</label>
-                      <label class="toggle-chip"><input type="checkbox" id="chk-all-meth" /> All 180 Meths</label>
+                      <label class="toggle-chip"><input type="checkbox" id="chk-all-meth" /> All 228 Meths</label>
                     </div>
                   </div>
 
@@ -281,6 +285,37 @@
                 </div>
               </div>
 
+              <!-- FLOATING COLLAPSIBLE LIVE TASKS HUD -->
+              <div id="canvas-tasks-hud" class="canvas-tasks-hud hidden" aria-label="Live Mission Tasks">
+                <div class="tasks-hud-hdr">
+                  <div class="tasks-hud-title-wrap">
+                    <span id="tasks-hud-dot" class="hud-pulse-dot idle" aria-hidden="true"></span>
+                    <span class="tasks-hud-title">LIVE TASKS</span>
+                    <span id="tasks-hud-pct" class="mono tasks-hud-pct">0%</span>
+                  </div>
+                  <div class="tasks-hud-actions">
+                    <button id="btn-hud-open-tasks" class="btn-ghost compact-btn" title="Open Full Tasks &amp; Progress View (K)">Expand ↗</button>
+                    <button id="btn-hud-close-tasks" class="btn-ghost compact-btn" title="Hide Tasks HUD (T)" aria-label="Hide Tasks HUD">✕</button>
+                  </div>
+                </div>
+                <div class="tasks-hud-progress-track">
+                  <div id="tasks-hud-progress-fill" class="tasks-hud-progress-fill" style="width:0%;"></div>
+                </div>
+                <div id="tasks-hud-summary" class="tasks-hud-summary mono muted">Loading live tasks...</div>
+                <div id="canvas-tasks-hud-list" class="tasks-hud-list"></div>
+              </div>
+
+              <!-- FLOATING QUICK FOCUS SPOTLIGHT BAR -->
+              <div id="canvas-quick-focus" class="canvas-quick-focus" role="group" aria-label="Quick Graph Spotlight">
+                <button class="qfocus-pill active" data-qfocus="all" title="Show All Nodes Normally">All</button>
+                <button class="qfocus-pill" data-qfocus="active" title="Spotlight Active / Running Nodes">⚡ Active</button>
+                <button class="qfocus-pill" data-qfocus="agents" title="Spotlight Agents &amp; Spawned Specialists">🤖 Agents</button>
+                <button class="qfocus-pill" data-qfocus="tasks" title="Spotlight Agent Work Tasks &amp; Missions">📋 Work</button>
+                <button class="qfocus-pill" data-qfocus="findings" title="Spotlight Verified &amp; Candidate Findings">🛡 Findings</button>
+                <button class="qfocus-pill" data-qfocus="fp" title="Spotlight Caught False Positives">⚠ Caught FPs</button>
+                <button class="qfocus-pill" data-qfocus="endpoints" title="Spotlight Discovered Endpoints">🎯 Surface</button>
+              </div>
+
               <!-- FLOATING MODE STATUS RIBBON -->
               <div id="mode-ribbon" class="mode-ribbon">
                 <span id="mode-ribbon-text">Global Unified Graph · Click node or edge to inspect · Double-click node for Local Neighborhood</span>
@@ -308,6 +343,44 @@
                 <div class="card-title">Top Connected Entities (Click to Explore Local Graph)</div>
                 <div id="ov-top-hubs" class="compact-feed"></div>
               </div>
+            </div>
+          </section>
+
+          <!-- VIEW: TASKS & LIVE MISSION PROGRESS -->
+          <section id="view-tasks" class="view">
+            <div class="view-header">
+              <div>
+                <h2>Tasks, Agent Missions &amp; Live Execution Progress</h2>
+                <div class="view-subtitle">Real-time unified tracker across spawned session agents, granular subtasks, orchestrator queues &amp; tool calls — click any task to inspect or jump into the Brain graph</div>
+              </div>
+              <div class="toolbar-group">
+                <input id="task-filter" class="input-dark" placeholder="Search task, agent, skill, action..." />
+                <span id="tasks-run-badge" class="mono status-chip">0 TASKS</span>
+                <button id="btn-tasks-open-graph" class="btn-accent" title="Return to Live Execution Graph">Live Graph ↗</button>
+              </div>
+            </div>
+            <div id="tasks-progress-banner" class="tasks-hero-banner"></div>
+            <div id="tasks-kpis" class="kpi-grid"></div>
+            <div class="tasks-controls-bar">
+              <div class="tasks-mode-tabs" role="tablist" aria-label="Task Layout Mode">
+                <button class="tasks-mode-tab active" data-tasks-mode="kanban">🗂 Kanban Board</button>
+                <button class="tasks-mode-tab" data-tasks-mode="agents">🌳 By Agent</button>
+                <button class="tasks-mode-tab" data-tasks-mode="table">☰ Detailed Table</button>
+              </div>
+              <div class="tasks-filter-pills" id="tasks-status-pills" role="group" aria-label="Filter Tasks">
+                <button class="tfilter-pill active" data-tfilter="all">All</button>
+                <button class="tfilter-pill" data-tfilter="running">Running</button>
+                <button class="tfilter-pill" data-tfilter="queued">Queued</button>
+                <button class="tfilter-pill" data-tfilter="completed">Completed</button>
+                <button class="tfilter-pill" data-tfilter="blocked">Blocked</button>
+                <button class="tfilter-pill" data-tfilter="missions">Missions</button>
+                <button class="tfilter-pill" data-tfilter="subtasks">Subtasks</button>
+              </div>
+            </div>
+            <div id="tasks-stage" class="tasks-stage"></div>
+            <div class="card tasks-activity-card">
+              <div class="card-title">Recent Agent Activity &amp; Tool Momentum (Live Redacted Feed)</div>
+              <div id="tasks-recent-activity" class="tasks-activity-feed"></div>
             </div>
           </section>
 
@@ -358,7 +431,7 @@
           <section id="view-mcp" class="view">
             <div class="view-header">
               <div>
-                <h2>MCP Infrastructure (4 Servers · 24 Tools)</h2>
+                <h2>MCP Infrastructure (5 CTF Servers · 46/82 Permitted Tools)</h2>
                 <div class="view-subtitle">Live stdio MCP server mounts, invocation counts, and calling specialists</div>
               </div>
               <span id="mcp-summary-pill" class="mono status-chip"></span>
@@ -371,7 +444,7 @@
           <section id="view-methodologies" class="view">
             <div class="view-header">
               <div>
-                <h2>Methodology Registry &amp; Execution Funnel (180)</h2>
+                <h2>Methodology Registry &amp; Execution Funnel (228)</h2>
                 <div class="view-subtitle">Real progression from registered catalog to dispatched, executed, and validated coverage</div>
               </div>
               <input id="meth-filter" class="input-dark" placeholder="Filter methodology, category, status..." />
@@ -399,7 +472,10 @@
                 <h2>Findings, AG-12 Independent Verification &amp; SHA-256 Seals</h2>
                 <div class="view-subtitle">Click any finding to inspect evidence, reproduction steps, verification verdict &amp; remediation</div>
               </div>
-              <span id="findings-summary" class="mono status-chip"></span>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <span id="findings-summary" class="mono status-chip"></span>
+                <a id="btn-export-findings-pdf" href="/api/brain/findings/combined-pdf" target="_blank" rel="noopener noreferrer" class="badge badge-info" style="text-decoration:none;cursor:pointer;padding:6px 12px;font-weight:700;">&#128196; Export All Findings PDF</a>
+              </div>
             </div>
             <div id="findings-table" class="table-wrap"></div>
           </section>
@@ -523,6 +599,7 @@
       </aside>
     </div>
   </div>
-  <script src="/visual-brain/brain.js?v=4.8.23"></script>
+  <script src="/enterprise-ui/strix-theme-engine.js?v=6.9.3"></script>
+  <script src="/visual-brain/brain.js?v=6.9.3"></script>
 </body>
 </html>

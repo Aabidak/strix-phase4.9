@@ -368,9 +368,32 @@ def run_offline_validation_and_independent_review(
     store: AssessmentStateStore,
     kg: KnowledgeGraph,
     bus: Any | None = None,
+    *,
+    run_id: str = "",
 ) -> dict[str, Any]:
     """Assign Validation Levels (0-3) and execute Agent 15 Independent Security Review (offline rule-based engine)."""
-    p08 = store.load_dataset("p08_validated_findings", {})
+    eff_rid = str(run_id or (getattr(bus, "active_run_id", "") if bus is not None else "") or (store.get_active_run_id() if hasattr(store, "get_active_run_id") else "") or "").strip()
+    prefer_ds = False
+    if not run_id and bus is None and eff_rid and hasattr(store, "run_dir_path"):
+        try:
+            run_p = store.run_dir_path(eff_rid) / "p08_validated_findings.json"
+            ds_p = store.project_dir / "phases" / "p08_validated_findings.json"
+            if ds_p.is_file() and (not run_p.is_file() or ds_p.stat().st_mtime_ns > run_p.stat().st_mtime_ns):
+                prefer_ds = True
+        except Exception:
+            prefer_ds = False
+    p08 = (
+        store.load_dataset("p08_validated_findings", {})
+        if prefer_ds
+        else (
+            (
+                store.load_run_dataset(eff_rid, "p08_validated_findings", {})
+                if (eff_rid and hasattr(store, "load_run_dataset"))
+                else {}
+            )
+            or store.load_dataset("p08_validated_findings", {})
+        )
+    )
     proj = store.load_project() or {}
     manifest_d = proj.get("manifest") or {}
     from enterprise.safety import ScopeManifest, is_in_scope
@@ -468,7 +491,7 @@ def run_offline_validation_and_independent_review(
                 f,
                 store=store,
                 project_id=str(getattr(manifest, "project_id", "") or "") if manifest else "",
-                run_id=str(getattr(manifest, "run_id", "") or "") if manifest else "",
+                run_id=eff_rid or (str(getattr(manifest, "run_id", "") or "") if manifest else ""),
                 manifest=manifest,
             )
             if _rg["allowed_confirmed"]:
@@ -543,6 +566,8 @@ def run_offline_validation_and_independent_review(
         if x.get("classification") in ("Awaiting_Verification", "Historical_Unsealed_Awaiting_AG12")
     ]
     p08["unverified"] = [x for x in all_findings if x.get("classification") == "Unverified"]
+    if eff_rid and hasattr(store, "save_run_dataset"):
+        store.save_run_dataset(eff_rid, "p08_validated_findings", p08)
     store.save_dataset("p08_validated_findings", p08)
 
     method_counts: dict[str, int] = {}

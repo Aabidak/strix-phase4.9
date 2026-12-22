@@ -40,7 +40,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 if str(STRIX_HOME) not in sys.path:
     sys.path.insert(0, str(STRIX_HOME))
 
@@ -50,14 +50,14 @@ TOOLCHAIN_AUDIT_CACHE = STRIX_HOME / "skill-registry" / "toolchain_verified.json
 # Authoritative verified toolchain specs (core 14 host adapters + extended Kali/STRIX + 6 Docker sandbox adapters)
 TOOLCHAIN_SPECS: dict[str, dict[str, Any]] = {
     "strix": {
-        "binary": str(Path(os.environ.get("STRIX_HOME") or Path.home() / ".strix-phase49") / "bin/strix"),
+        "binary": __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin/strix"),
         "check_args": ["--help"],
         "version_args": ["--help"],
         "category": "Core Orchestrator",
         "timeout": 300,
         "concurrency": 2,
         "rate_limit": 5,
-        "install_hint": "Bundled at $STRIX_HOME/bin/strix",
+        "install_hint": "Bundled at $STRIX_CTF_HOME/bin/strix",
     },
     "dig": {
         "binary": "dig",
@@ -665,8 +665,8 @@ def _utc_now() -> str:
 
 def _isolated_env() -> dict[str, str]:
     return {
-        "PATH": f"$HOME/.local/bin:$STRIX_HOME/bin:{os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}",
-        "HOME": os.environ.get("HOME", "$HOME"),
+        "PATH": f"~/.local/bin:$STRIX_CTF_HOME/bin:{os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}",
+        "HOME": os.environ.get("HOME", "~"),
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
     }
@@ -708,6 +708,7 @@ def verify_single_tool(name: str, spec: dict[str, Any] | None = None) -> dict[st
     try:
         proc = subprocess.run(
             [resolved, *check_args],
+            input="",
             capture_output=True,
             text=True,
             timeout=8,
@@ -741,8 +742,15 @@ def verify_single_tool(name: str, spec: dict[str, Any] | None = None) -> dict[st
     }
 
 
+_TOOLCHAIN_MEM_CACHE: tuple[float, dict[str, Any]] | None = None
+
+
 def verify_entire_toolchain(force_refresh: bool = False) -> dict[str, Any]:
     """Audit all host tools + all 6 Docker sandbox adapters and cache verified results."""
+    global _TOOLCHAIN_MEM_CACHE
+    now_m = time.monotonic() if "time" in globals() else 0.0
+    if not force_refresh and _TOOLCHAIN_MEM_CACHE is not None and (now_m - _TOOLCHAIN_MEM_CACHE[0]) < 30.0:
+        return _TOOLCHAIN_MEM_CACHE[1]
     if not force_refresh and TOOLCHAIN_AUDIT_CACHE.is_file():
         try:
             cached = json.loads(TOOLCHAIN_AUDIT_CACHE.read_text(encoding="utf-8"))
@@ -750,7 +758,8 @@ def verify_entire_toolchain(force_refresh: bool = False) -> dict[str, Any]:
                 datetime.datetime.now(datetime.timezone.utc)
                 - datetime.datetime.fromisoformat(str(cached.get("checked_at", "2000-01-01T00:00:00+00:00")))
             ).total_seconds()
-            if age < 900 and isinstance(cached.get("tools"), dict) and len(cached["tools"]) >= len(TOOLCHAIN_SPECS):
+            if age < 3600 and isinstance(cached.get("tools"), dict) and len(cached["tools"]) >= len(TOOLCHAIN_SPECS):
+                _TOOLCHAIN_MEM_CACHE = (now_m, cached)
                 return cached
         except Exception:
             pass
@@ -800,6 +809,7 @@ def verify_entire_toolchain(force_refresh: bool = False) -> dict[str, Any]:
         TOOLCHAIN_AUDIT_CACHE.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     except Exception:
         pass
+    _TOOLCHAIN_MEM_CACHE = (time.monotonic() if "time" in globals() else 0.0, payload)
     return payload
 
 
@@ -811,7 +821,7 @@ def default_config() -> dict[str, Any]:
         "updated_at": _utc_now(),
         "paths": {
             "strix_home": str(STRIX_HOME),
-            "projects_root": str(STRIX_HOME / "enterprise_projects"),
+            "projects_root": str(STRIX_HOME / "ctf_projects"),
             "reports_desktop": str(Path.home() / "Desktop" / "Strix-Reports"),
             "skill_registry": str(STRIX_HOME / "skill-registry"),
             "knowledge_base": str(STRIX_HOME / "knowledge-base"),
@@ -1026,6 +1036,8 @@ def apply_config_profile(
     authorized_target: str | None = None,
     auth_profile_path: str | None = None,
     local_source_dir: str | None = None,
+    container_image: str | None = None,
+    infra_source_dir: str | None = None,
 ) -> dict[str, Any]:
     """Apply a reusable configuration profile and optionally update operator external inputs."""
     cfg = load_config()
@@ -1047,6 +1059,16 @@ def apply_config_profile(
         cfg["approval_policy"]["destructive_or_state_changing"] = False
         cfg["approval_policy"]["active_approval_profile"] = "routine_authorized" if p["non_destructive_authorized_active"] else "strict_manual"
         cfg["approval_policy"]["policy_updated_at"] = _utc_now()
+        try:
+            from nexus.methodology_selector import save_scheduler_config
+            save_scheduler_config(
+                agents_per_methodology=int(p["agents_per_methodology"]),
+                max_concurrency=int(p["max_concurrency"]),
+                per_agent_limit=int(p["per_agent_limit"]),
+                sync_config=False,
+            )
+        except Exception:
+            pass
 
     if authorized_target is not None:
         cfg["external_inputs"]["authorized_target"] = str(authorized_target).strip()
@@ -1054,6 +1076,10 @@ def apply_config_profile(
         cfg["external_inputs"]["auth_profile_path"] = str(auth_profile_path).strip()
     if local_source_dir is not None:
         cfg["external_inputs"]["local_source_dir"] = str(local_source_dir).strip()
+    if container_image is not None:
+        cfg["external_inputs"]["container_image"] = str(container_image).strip()
+    if infra_source_dir is not None:
+        cfg["external_inputs"]["infra_source_dir"] = str(infra_source_dir).strip()
 
     return save_config(cfg)
 
@@ -1257,8 +1283,9 @@ def apply_subdomain_scope_policy_to_store(
     # Re-classify all existing persisted subdomain_assets immediately!
     if program_obj is None and getattr(manifest, "program_slug", ""):
         try:
-            from bugbounty.program_profile import ProgramProfile
-            program_obj = ProgramProfile.load(manifest.program_slug)
+            from strix_paths import load_optional_module
+            _bb = load_optional_module('bugbounty.program_profile')
+            program_obj = _bb.ProgramProfile.load(manifest.program_slug) if _bb is not None else None
         except Exception:
             program_obj = None
 
@@ -2014,8 +2041,8 @@ def fix_configuration() -> dict[str, Any]:
 
     # 4. Also refresh legacy tool_registry cache so methodology_selector stays 100% synced
     try:
-        from nexus.tool_registry import refresh_tool_health_cache
-        refresh_tool_health_cache()
+        from nexus.tool_registry import run_toolchain_health_audit
+        run_toolchain_health_audit(persist=True)
         auto_fixed.append("Synchronized skill-registry/tool_health.json cache")
     except Exception:
         pass
@@ -2038,7 +2065,7 @@ def fix_configuration() -> dict[str, Any]:
 
     # Ensure evidence & sandbox output directories exist
     for extra_key, extra_dir in (
-        ("evidence_root", STRIX_HOME / "enterprise_projects"),
+        ("evidence_root", STRIX_HOME / "ctf_projects"),
         ("sandbox_output", STRIX_HOME / "sandbox"),
         ("local_test_profiles", STRIX_HOME / "bounty-programs"),
     ):

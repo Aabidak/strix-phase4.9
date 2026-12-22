@@ -1320,6 +1320,12 @@ class CollaborationBus:
                 ).fetchall()
                 if rows:
                     return [dict(r) for r in rows]
+                return [
+                    dict(r)
+                    for r in c.execute(
+                        "SELECT * FROM nexus_agent_tasks WHERE (run_id IS NULL OR run_id='') ORDER BY priority ASC, created_at ASC"
+                    ).fetchall()
+                ]
             return [
                 dict(r)
                 for r in c.execute(

@@ -2,7 +2,7 @@
 """
 STRIX Phase 4.4 — Dual-Source Cybersecurity Brain Engine
 (RedStack Vault + HackTricks)
-(`$STRIX_HOME/nexus/dual_knowledge_brain.py`)
+(`$STRIX_CTF_HOME/nexus/dual_knowledge_brain.py`)
 
 Architecture & Safety Invariants:
   - Additive-only knowledge subsystem integrated into STRIX's EXISTING
@@ -41,7 +41,7 @@ from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 EXT_KB_DIR = STRIX_HOME / "external_knowledge"
 REDSTACK_SOURCE_DIR = EXT_KB_DIR / "redstack-vault-source"
 HACKTRICKS_SOURCE_DIR = EXT_KB_DIR / "hacktricks-source"
@@ -81,7 +81,7 @@ DOMAIN_RULES: list[tuple[str, re.Pattern[str]]] = [
     ("ai_ml", re.compile(r"\b(?:prompt[- ]injection|llm|ai[- ]security|machine[- ]learning|jailbreak|rag|model[- ]extraction|mcp)\b", re.I)),
     ("network", re.compile(r"\b(?:network|nmap|tcp|udp|dns|snmp|ssh|ftp|smtp|bgp|vlan|arp|ipv6|icmp|firewall|port[- ]scan|pivoting|tunneling|socks|proxy)\b", re.I)),
     ("web", re.compile(r"\b(?:web|http|xss|sqli|sql[- ]injection|ssrf|csrf|xxe|ssti|lfi|rfi|path[- ]traversal|idor|cors|clickjacking|smuggling|cache[- ]poisoning|deserialization|file[- ]upload|cookie|session|wordpress|php|nginx|apache|express|django|spring|rails)\b", re.I)),
-    ("ctf", re.compile(r"\b(?:ctf|capture[- ]the[- ]flag|flag|challenge|misc|jail|pyjail)\b", re.I)),
+    ("ctf", re.compile(r"\b(?:ctf|capture[- ]the[- ]flag|hackthebox|tryhackme|picoctf|hacker101|pyjail|ctftime)\b", re.I)),
 ]
 
 # Vulnerability class mapping aligned with STRIX Phase 4.4 75-class ontology
@@ -104,7 +104,7 @@ VULN_CLASS_PATTERNS: list[tuple[str, re.Pattern[str], list[str], list[str]]] = [
     ("graphql_security", re.compile(r"\b(?:graphql|introspection|batching|depth[- ]limit|mutation)\b", re.I), ["CWE-200"], ["graphql_security"]),
     ("mass_assignment", re.compile(r"\b(?:mass[- ]assignment|bopla|auto[- ]binding|over[- ]posting)\b", re.I), ["CWE-915"], ["mass_assignment_testing"]),
     ("race_condition", re.compile(r"\b(?:race[- ]condition|toctou|concurrency|double[- ]spend|single[- ]packet)\b", re.I), ["CWE-362"], ["race_condition_testing"]),
-    ("business_logic", re.compile(r"\b(?:business[- ]logic|workflow|state[- ]transition|price[- ]manipulation|coupon|checkout|refund)\b", re.I), ["CWE-840"], ["business_logic_testing"]),
+    ("business_logic", re.compile(r"\b(?:business[- ]logic|workflow|state[- ]transition|price[- ]manipulation|coupon|checkout|refund)\b", re.I), ["CWE-841"], ["business_logic_testing"]),
     ("request_smuggling", re.compile(r"\b(?:request[- ]smuggling|cl\.te|te\.cl|http/2[- ]desync|h2\.cl)\b", re.I), ["CWE-444"], ["http_request_smuggling"]),
     ("cache_poisoning", re.compile(r"\b(?:cache[- ]poisoning|web[- ]cache|cache[- ]deception|unkeyed[- ]header)\b", re.I), ["CWE-349"], ["web_cache_testing"]),
     ("privilege_escalation", re.compile(r"\b(?:privilege[- ]escalation|privesc|suid|sudo|uac|token[- ]impersonation|seimpersonate|capabilities)\b", re.I), ["CWE-269"], ["privilege_escalation_review"]),
@@ -326,15 +326,30 @@ _INJECTION_DIRECTIVE_RE = re.compile(
 )
 
 # Bounded in-memory LRU search caches & thread-local read-only SQLite connection reuse
+import atexit as _dkb_atexit
 import threading as _dkb_threading
 
 _SEARCH_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
 _UNIFIED_SEARCH_CACHE: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+_SEARCH_CACHE_LOCK = _dkb_threading.Lock()
 _SEARCH_CACHE_MAX = 128
 _SEARCH_CACHE_TTL_SEC = 300.0
 _RO_CONN_TLS = _dkb_threading.local()
 _ALL_POOLED_RO_CONNS: list[sqlite3.Connection] = []
 _RO_POOL_LOCK = _dkb_threading.Lock()
+
+
+def _close_pooled_ro_conns_at_exit() -> None:
+    with _RO_POOL_LOCK:
+        while _ALL_POOLED_RO_CONNS:
+            c = _ALL_POOLED_RO_CONNS.pop()
+            try:
+                c.close()
+            except Exception:
+                pass
+
+
+_dkb_atexit.register(_close_pooled_ro_conns_at_exit)
 
 
 def _get_ro_dual_kb_conn(db_path: Path) -> tuple[sqlite3.Connection, bool]:
@@ -355,14 +370,29 @@ def _get_ro_dual_kb_conn(db_path: Path) -> tuple[sqlite3.Connection, bool]:
             return con, False
         except sqlite3.Error:
             con_map.pop(key, None)
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA cache_size = -8000")
-    con.execute("PRAGMA temp_store = MEMORY")
+            try:
+                con.close()
+            except Exception:
+                pass
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=10.0, check_same_thread=False)
+    try:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA cache_size = -2000")
+        con.execute("PRAGMA temp_store = MEMORY")
+    except Exception:
+        con.close()
+        raise
     con_map[key] = con
     _RO_CONN_TLS.conns = con_map
     with _RO_POOL_LOCK:
         _ALL_POOLED_RO_CONNS.append(con)
+        while len(_ALL_POOLED_RO_CONNS) > 8:
+            _old_c = _ALL_POOLED_RO_CONNS.pop(0)
+            if _old_c is not con:
+                try:
+                    _old_c.close()
+                except Exception:
+                    pass
     return con, False
 
 
@@ -371,8 +401,9 @@ def utc_now_iso() -> str:
 
 
 def _clear_search_cache() -> None:
-    _SEARCH_CACHE.clear()
-    _UNIFIED_SEARCH_CACHE.clear()
+    with _SEARCH_CACHE_LOCK:
+        _SEARCH_CACHE.clear()
+        _UNIFIED_SEARCH_CACHE.clear()
     with _RO_POOL_LOCK:
         while _ALL_POOLED_RO_CONNS:
             c = _ALL_POOLED_RO_CONNS.pop()
@@ -449,7 +480,7 @@ def audit_repository_license(repo_dir: Path, source_id: str, repo_url: str) -> d
             c_owner = c_match.group(0).strip() if c_match else repo_url
             attribution = f"{c_owner} — CC-BY-NC-4.0 (https://creativecommons.org/licenses/by-nc/4.0/) — {repo_url}"
         else:
-            spdx = "CC-BY-SA-4.0" if "sharealike" in low or "sa" in low else "CC-BY-4.0"
+            spdx = "CC-BY-SA-4.0" if re.search(r"\b(?:by-sa|sharealike|share-alike)\b", low) else "CC-BY-4.0"
             cls = "B_REUSABLE_WITH_ATTRIBUTION"
             redistributable = True
             attribution = f"{spdx} — {repo_url}"
@@ -752,7 +783,7 @@ def _hacktricks_knowledge_type(rel_path: str, title: str, body: str) -> str:
     low = f"{rel_path} {title}".lower()
     if any(k in low for k in ("checklist", "methodology", "pentesting")):
         return "testing_procedure"
-    if any(k in low for k in ("ctf", "crypto", "stego", "forensic", "pwn", "reversing")):
+    if re.search(r"\b(?:ctf|capture[- ]the[- ]flag|picoctf|hackthebox|tryhackme|pyjail)\b", low):
         return "ctf_technique"
     if any(k in low for k in ("privesc", "escalation", "bypass", "injection", "exploit", "smuggling", "poisoning", "ssrf", "xxe", "xss", "idor", "bola")):
         return "vulnerability"
@@ -1757,26 +1788,27 @@ def query_dual_knowledge(
     if not db_path.exists():
         return {"ok": False, "error": "dual_kb_index_not_built", "results": [], "total_returned": 0}
 
+    if os.environ.get("STRIX_COMMERCIAL_SAFE_ONLY", "").strip().lower() in ("1", "true", "yes"):
+        commercial_safe_only = True
+
     out_mtime = outcomes_path.stat().st_mtime if outcomes_path.exists() else 0.0
     cache_key = json.dumps([
         query, source, domain, technology, vuln_class, platform, knowledge_type,
         tool, attck_id, limit, max_context_chars, semantic, balance_sources, bool(commercial_safe_only), str(db_path), out_mtime,
     ], sort_keys=True)
     now_m = time.monotonic()
-    if cache_key in _SEARCH_CACHE:
-        ts, cached = _SEARCH_CACHE[cache_key]
-        if now_m - ts <= _SEARCH_CACHE_TTL_SEC:
-            _SEARCH_CACHE.move_to_end(cache_key)
-            return dict(cached, cache_hit=True, latency_ms=round((time.monotonic() - t0) * 1000, 2))
+    with _SEARCH_CACHE_LOCK:
+        if cache_key in _SEARCH_CACHE:
+            ts, cached = _SEARCH_CACHE[cache_key]
+            if now_m - ts <= _SEARCH_CACHE_TTL_SEC:
+                _SEARCH_CACHE.move_to_end(cache_key)
+                return dict(cached, cache_hit=True, latency_ms=round((time.monotonic() - t0) * 1000, 2))
 
     outcome_adj = _load_outcome_adjustments(outcomes_path)
     con, _close_con = _get_ro_dual_kb_conn(db_path)
     try:
         where: list[str] = []
         params: list[Any] = []
-
-        if os.environ.get("STRIX_COMMERCIAL_SAFE_ONLY", "").strip().lower() in ("1", "true", "yes"):
-            commercial_safe_only = True
 
         src_norm = str(source or "both").strip().lower()
         if src_norm in ("redstack", "redstack_vault"):
@@ -1792,10 +1824,13 @@ def query_dual_knowledge(
         ):
             where.append("r.source_id = ?")
             params.append(src_norm)
-        elif src_norm == "commercial_safe":
+        elif src_norm in ("commercial_safe", "open_standard"):
             commercial_safe_only = True
         elif src_norm in ("both", "dual_only") and not commercial_safe_only:
             where.append("r.source_id IN ('redstack_vault', 'hacktricks')")
+        elif src_norm and src_norm not in ("all", "unified", "both", "dual_only"):
+            where.append("r.source_id = ?")
+            params.append(src_norm)
         # Note: src_norm in ("all", "unified") searches ALL 6 indexed sources
         # (RedStack Vault, HackTricks, OWASP WSTG, OWASP API Security, BloodHound, MASTG).
 
@@ -1803,6 +1838,7 @@ def query_dual_knowledge(
             where.append("r.redistributable = 1")
 
         # Map Phase 4.4 domain aliases cleanly to indexed dual-KB domains
+        q_clean = str(query or "").strip()
         dom_alias = {
             "identity_ad": "active_directory",
             "binary": "binary_re",
@@ -1811,8 +1847,11 @@ def query_dual_knowledge(
         }
         dom_norm = dom_alias.get(domain.strip().lower(), domain.strip().lower()) if domain else ""
         if dom_norm:
-            where.append("r.security_domain = ?")
-            params.append(dom_norm)
+            if dom_norm == "auth_session" and (q_clean or technology):
+                where.append("r.security_domain IN ('auth_session', 'api', 'web')")
+            else:
+                where.append("r.security_domain = ?")
+                params.append(dom_norm)
         if vuln_class:
             where.append("r.vulnerability_class = ?")
             params.append(vuln_class.strip().lower())
@@ -1833,7 +1872,6 @@ def query_dual_knowledge(
             params.append(f"%{attck_id.strip().upper()}%")
 
         fetch_cap = max(24, int(limit) * 6)
-        q_clean = str(query or "").strip()
         tiers, gate_tokens = _build_fts_tiers(q_clean, semantic=semantic)
         raw_anchors, _ = _extract_query_anchors(q_clean)
 
@@ -1878,18 +1916,25 @@ def query_dual_knowledge(
             return [(g, 0) for g in con.execute(sql, p_all + [cap]).fetchall()]
 
         if balance_sources and src_norm in ("all", "unified") and not commercial_safe_only:
-            # Single unconstrained FTS pass across all corpora, supplemented by a fast Tier-1-only
-            # open-standard probe when top hits are dominated by RedStack/HackTricks.
+            # Precision-first pass across all corpora, guaranteeing HackTricks, RedStack & open-standard probes aren't crowded out
             rows_tiered = _fetch_for_where([], [], max(40, int(limit) * 6))
+            seen_ids_u = {str(r_row["knowledge_id"]) for r_row, _ in rows_tiered}
+            if q_clean and tiers:
+                for _must_src in ("hacktricks", "redstack_vault"):
+                    if sum(1 for r_row, _ in rows_tiered if r_row["source_id"] == _must_src) < 2:
+                        for eo, et in _fetch_for_where(["r.source_id = ?"], [_must_src], max(6, int(limit) * 2)):
+                            if str(eo["knowledge_id"]) not in seen_ids_u:
+                                seen_ids_u.add(str(eo["knowledge_id"]))
+                                rows_tiered.append((eo, et))
             open_cnt = sum(1 for r_row, _ in rows_tiered if r_row["source_id"] not in ("redstack_vault", "hacktricks"))
             if open_cnt < 3 and q_clean and tiers:
                 saved_tiers = tiers
                 try:
                     tiers = tiers[:1]
                     extra_open = _fetch_for_where(["r.source_id NOT IN ('redstack_vault', 'hacktricks')"], [], max(8, int(limit) * 2))
-                    seen_ids = {str(r_row["knowledge_id"]) for r_row, _ in rows_tiered}
                     for eo, et in extra_open:
-                        if str(eo["knowledge_id"]) not in seen_ids:
+                        if str(eo["knowledge_id"]) not in seen_ids_u:
+                            seen_ids_u.add(str(eo["knowledge_id"]))
                             rows_tiered.append((eo, et))
                 finally:
                     tiers = saved_tiers
@@ -1898,7 +1943,6 @@ def query_dual_knowledge(
             rows_tiered = (
                 _fetch_for_where(["r.source_id = ?"], ["hacktricks"], per_cap)
                 + _fetch_for_where(["r.source_id = ?"], ["redstack_vault"], per_cap)
-                + _fetch_for_where(["r.source_id NOT IN ('redstack_vault', 'hacktricks')"], [], max(12, int(limit) * 3))
             )
         else:
             rows_tiered = _fetch_for_where([], [], fetch_cap)
@@ -1967,17 +2011,29 @@ def query_dual_knowledge(
         selected: list[dict[str, Any]] = []
         if balance_sources and src_norm in ("both", "all", "unified") and not commercial_safe_only and limit >= 2:
             if src_norm in ("all", "unified"):
-                # Phase 4.8 precision-first ordering across all sources while capping single-source dominance
+                # Balanced representation across HackTricks, RedStack & open standards while preserving relevance rank
+                rs_pool = [r for r in deduped if r["source_id"] == "redstack_vault"]
+                ht_pool = [r for r in deduped if r["source_id"] == "hacktricks"]
+                open_pool = [r for r in deduped if r["source_id"] not in ("redstack_vault", "hacktricks")]
                 per_src_cap = max(2, (limit + 1) // 2)
                 src_counts: dict[str, int] = {}
                 overflow: list[dict[str, Any]] = []
+                # Seed top-1 relevant entry from HackTricks and RedStack first if available
+                seeded_kids: set[str] = set()
+                for _pool_p in (ht_pool, rs_pool, open_pool):
+                    if _pool_p and len(selected) < limit:
+                        _p0 = _pool_p[0]
+                        selected.append(_p0)
+                        seeded_kids.add(str(_p0.get("knowledge_id") or ""))
+                        _sid0 = str(_p0.get("source_id") or "")
+                        src_counts[_sid0] = src_counts.get(_sid0, 0) + 1
                 for rec in deduped:
+                    if str(rec.get("knowledge_id") or "") in seeded_kids:
+                        continue
                     sid = str(rec.get("source_id") or "")
-                    if src_counts.get(sid, 0) < per_src_cap:
+                    if src_counts.get(sid, 0) < per_src_cap and len(selected) < limit:
                         selected.append(rec)
                         src_counts[sid] = src_counts.get(sid, 0) + 1
-                        if len(selected) >= limit:
-                            break
                     else:
                         overflow.append(rec)
                 if len(selected) < limit:
@@ -2040,7 +2096,20 @@ def query_dual_knowledge(
             rec["graph_relationships"] = rel_list
             entry_len = len(rec.get("technical_explanation", "")) + len(rec.get("procedure_content", "")) + 220
             if final_results and (used_chars + entry_len) > max_context_chars:
-                break
+                rem_budget = max_context_chars - used_chars - 220
+                seen_srcs_f = {r.get("source_id") for r in final_results}
+                if balance_sources and rec.get("source_id") not in seen_srcs_f and rem_budget >= 240:
+                    rec = dict(rec)
+                    tech_txt = str(rec.get("technical_explanation") or "")
+                    if len(tech_txt) > rem_budget:
+                        rec["technical_explanation"] = tech_txt[:rem_budget].rstrip()
+                        rec["procedure_content"] = ""
+                    else:
+                        rem_proc = rem_budget - len(tech_txt)
+                        rec["procedure_content"] = str(rec.get("procedure_content") or "")[:max(0, rem_proc)].rstrip()
+                    entry_len = len(rec.get("technical_explanation", "")) + len(rec.get("procedure_content", "")) + 220
+                else:
+                    break
             used_chars += entry_len
             final_results.append(rec)
 
@@ -2062,9 +2131,10 @@ def query_dual_knowledge(
             "cache_hit": False,
             "latency_ms": round((time.monotonic() - t0) * 1000, 2),
         }
-        _SEARCH_CACHE[cache_key] = (now_m, out)
-        while len(_SEARCH_CACHE) > _SEARCH_CACHE_MAX:
-            _SEARCH_CACHE.popitem(last=False)
+        with _SEARCH_CACHE_LOCK:
+            _SEARCH_CACHE[cache_key] = (now_m, out)
+            while len(_SEARCH_CACHE) > _SEARCH_CACHE_MAX:
+                _SEARCH_CACHE.popitem(last=False)
         return out
     finally:
         if _close_con:
@@ -2300,11 +2370,17 @@ def retrieve_for_specialist(
                 if skb_keys & seen_specialist_keys:
                     cross_store_duplicates_suppressed += 1
                     continue
-                lic_raw = str(r.get("license") or "STRIX_AUDITED_KB").strip()
+                lic_raw = str(r.get("license") or "NOASSERTION").strip()
                 lic_low = lic_raw.lower()
-                is_open_redist = any(
-                    k in lic_low for k in ("apache", "mit", "cc-by-sa", "cc-by-4", "bsd", "semgrep", "local", "strix_audited")
-                ) and ("nc" not in lic_low)
+                has_restricted_s = (
+                    not lic_low
+                    or any(bad in lic_low for bad in ("noassertion", "unknown", "unspecified", "gpl", "agpl", "lgpl", "semgrep rules license", "mitre cwe terms", "mitre capec terms", "elastic-2", "proprietary", "attribution reference only"))
+                    or bool(re.search(r"\b(?:cc-by-nc|by-nc|noncommercial)\b", lic_low))
+                )
+                is_open_redist = (not has_restricted_s) and (
+                    any(k in lic_low for k in ("apache", "cc-by-sa", "cc-by-4", "cc0", "bsd", "isc", "public domain", "public-domain", "unlicense", "mpl-2.0"))
+                    or bool(re.search(r"\bmit\b", lic_low))
+                )
                 if commercial_safe_only and not is_open_redist:
                     continue
                 snip = str(r.get("snippet") or "")[:220]
@@ -3111,11 +3187,12 @@ def query_unified_knowledge(
         int(limit), int(max_context_chars), bool(commercial_safe_only), str(db_path), out_mtime,
     ], sort_keys=True)
     now_u = time.monotonic()
-    if u_cache_key in _UNIFIED_SEARCH_CACHE:
-        u_ts, u_cached = _UNIFIED_SEARCH_CACHE[u_cache_key]
-        if now_u - u_ts <= _SEARCH_CACHE_TTL_SEC:
-            _UNIFIED_SEARCH_CACHE.move_to_end(u_cache_key)
-            return dict(u_cached, cache_hit=True, latency_ms=round((time.monotonic() - t0) * 1000, 2))
+    with _SEARCH_CACHE_LOCK:
+        if u_cache_key in _UNIFIED_SEARCH_CACHE:
+            u_ts, u_cached = _UNIFIED_SEARCH_CACHE[u_cache_key]
+            if now_u - u_ts <= _SEARCH_CACHE_TTL_SEC:
+                _UNIFIED_SEARCH_CACHE.move_to_end(u_cache_key)
+                return dict(u_cached, cache_hit=True, latency_ms=round((time.monotonic() - t0) * 1000, 2))
 
     items: list[dict[str, Any]] = []
     sources_used: set[str] = set()
@@ -3222,14 +3299,18 @@ def query_unified_knowledge(
                     if prov_tag not in also:
                         also.append(prov_tag)
                     continue
-                lic_raw = str(r.get("license") or "STRIX_AUDITED_KB").strip()
+                lic_raw = str(r.get("license") or "NOASSERTION").strip()
                 lic_low = lic_raw.lower()
-                has_restricted_lic = any(
-                    bad in lic_low
-                    for bad in ("gpl", "agpl", "lgpl", "semgrep rules license", "mitre cwe terms", "mitre capec terms", "nc", "elastic-2", "attribution reference only")
+                has_restricted_lic = (
+                    not lic_low
+                    or any(
+                        bad in lic_low
+                        for bad in ("noassertion", "unknown", "unspecified", "gpl", "agpl", "lgpl", "semgrep rules license", "mitre cwe terms", "mitre capec terms", "elastic-2", "proprietary", "attribution reference only")
+                    )
+                    or bool(re.search(r"\b(?:cc-by-nc|by-nc|noncommercial)\b", lic_low))
                 )
                 is_open_redist = (not has_restricted_lic) and (
-                    any(k in lic_low for k in ("apache", "cc-by-4", "cc0", "bsd", "public domain", "local", "strix_audited"))
+                    any(k in lic_low for k in ("apache", "cc-by-4", "cc-by-sa", "cc0", "bsd", "isc", "public domain", "public-domain", "unlicense", "mpl-2.0"))
                     or bool(re.search(r"\bmit\b", lic_low))
                 )
                 if commercial_safe_only and not is_open_redist:
@@ -3340,7 +3421,40 @@ def query_unified_knowledge(
     items.sort(key=lambda x: -_unified_rank_key(x))
     budget_items: list[dict[str, Any]] = []
     used_chars = 0
+    seen_u_ids: set[str] = set()
+    # Ensure dual_kb primary corpora (hacktricks, redstack_vault) + strix_kb each have slot visibility when present
+    if limit >= 4:
+        for _pref_src in ("hacktricks", "redstack_vault"):
+            _cand = next((it for it in items if it.get("source_id") == _pref_src and it.get("id") not in seen_u_ids), None)
+            if _cand is not None:
+                sz = len(_cand.get("title", "")) + len(_cand.get("summary", "")) + 180
+                if not budget_items or (used_chars + sz) <= max_context_chars:
+                    used_chars += sz
+                    budget_items.append(_cand)
+                    seen_u_ids.add(str(_cand.get("id") or ""))
+    per_u_src_cap = max(2, limit // 2) if limit >= 4 else limit
+    u_src_counts: dict[str, int] = {}
+    for _bi in budget_items:
+        _bs = str(_bi.get("source_id") or "")
+        u_src_counts[_bs] = u_src_counts.get(_bs, 0) + 1
+    overflow_u: list[dict[str, Any]] = []
     for it in items:
+        if str(it.get("id") or "") in seen_u_ids:
+            continue
+        _us = str(it.get("source_id") or "")
+        if u_src_counts.get(_us, 0) >= per_u_src_cap:
+            overflow_u.append(it)
+            continue
+        if len(budget_items) >= limit:
+            break
+        sz = len(it.get("title", "")) + len(it.get("summary", "")) + 180
+        if budget_items and (used_chars + sz) > max_context_chars:
+            break
+        used_chars += sz
+        u_src_counts[_us] = u_src_counts.get(_us, 0) + 1
+        budget_items.append(it)
+        seen_u_ids.add(str(it.get("id") or ""))
+    for it in overflow_u:
         if len(budget_items) >= limit:
             break
         sz = len(it.get("title", "")) + len(it.get("summary", "")) + 180
@@ -3430,9 +3544,10 @@ def query_unified_knowledge(
         "latency_ms": elapsed_u_ms,
         "policy_notice": "Unified read-only retrieval across STRIX KB, 75-class ontology, RedStack Vault, HackTricks, and Open Standards (OWASP WSTG/ASVS/CheatSheets/API/MASTG/SCVS/LLM, CISA KEV, NIST 800-53, MITRE ATLAS/D3FEND, CycloneDX/SPDX/SLSA, Sigma/OCSF/STIX, Wycheproof, Kaitai/LIEF & BloodHound). Untrusted external content is never auto-executed or auto-confirmed.",
     }
-    _UNIFIED_SEARCH_CACHE[u_cache_key] = (now_u, u_out)
-    while len(_UNIFIED_SEARCH_CACHE) > _SEARCH_CACHE_MAX:
-        _UNIFIED_SEARCH_CACHE.popitem(last=False)
+    with _SEARCH_CACHE_LOCK:
+        _UNIFIED_SEARCH_CACHE[u_cache_key] = (now_u, u_out)
+        while len(_UNIFIED_SEARCH_CACHE) > _SEARCH_CACHE_MAX:
+            _UNIFIED_SEARCH_CACHE.popitem(last=False)
 
     try:
         from nexus.phase49_utilization_tracker import record_phase49_telemetry_event
@@ -3483,7 +3598,7 @@ def sanitize_retrieved_kb_context(items: list[dict[str, Any]], *, invocation_con
 def promote_open_standard_sources(
     *,
     db_path: Path = DUAL_KB_DB,
-    strix_root: Path = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent)),
+    strix_root: Path = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))),
     backup_prev: bool = True,
 ) -> dict[str, Any]:
     """

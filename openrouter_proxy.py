@@ -323,7 +323,10 @@ class OpenRouterProxyHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(data)
         except urllib.error.HTTPError as e:
-            err = e.read()
+            try:
+                err = e.read()
+            finally:
+                e.close()
             self.send_response(e.code)
             self.send_header("Content-Length", str(len(err)))
             self.end_headers()
@@ -337,13 +340,28 @@ class OpenRouterProxyHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global LAST_OR_FINISH
+        MAX_REQ_BYTES = 16 * 1024 * 1024
         content_len = int(self.headers.get("Content-Length", 0))
+        if content_len < 0 or content_len > MAX_REQ_BYTES:
+            self.send_response(413)
+            self.end_headers()
+            return
         raw = self.rfile.read(content_len)
         enc = self.headers.get("Content-Encoding", "").lower()
         if "gzip" in enc:
-            raw = gzip.decompress(raw)
+            dobj = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            raw = dobj.decompress(raw, MAX_REQ_BYTES + 1)
+            if dobj.unconsumed_tail or len(raw) > MAX_REQ_BYTES:
+                self.send_response(413)
+                self.end_headers()
+                return
         elif "deflate" in enc:
-            raw = zlib.decompress(raw)
+            dobj = zlib.decompressobj()
+            raw = dobj.decompress(raw, MAX_REQ_BYTES + 1)
+            if dobj.unconsumed_tail or len(raw) > MAX_REQ_BYTES:
+                self.send_response(413)
+                self.end_headers()
+                return
 
         orig_len = len(raw)
         payload = None
@@ -390,13 +408,17 @@ class OpenRouterProxyHandler(BaseHTTPRequestHandler):
                         LAST_OR_FINISH = time.time()
                         return
                 except urllib.error.HTTPError as e:
-                    err = e.read()
-                    err_text = err.decode("utf-8", errors="replace")
-                    last_err_code, last_err_body = e.code, err
-                    log(f"OpenRouter HTTP {e.code} (attempt {attempt+1}/{len(retry_waits)+1}): {err_text[:200]}")
-                    if e.code in (402, 429, 502, 503) and attempt < len(retry_waits):
+                    try:
+                        err = e.read()
+                        err_text = err.decode("utf-8", errors="replace")
+                        last_err_code, last_err_body = e.code, err
+                        err_code = e.code
+                    finally:
+                        e.close()
+                    log(f"OpenRouter HTTP {err_code} (attempt {attempt+1}/{len(retry_waits)+1}): {err_text[:200]}")
+                    if err_code in (402, 429, 502, 503) and attempt < len(retry_waits):
                         # If out of total credits or daily free quota, failover immediately without waiting
-                        if (e.code == 402 and "in_flight" not in err_text) or (e.code == 429 and "per-day" in err_text):
+                        if (err_code == 402 and "in_flight" not in err_text) or (err_code == 429 and "per-day" in err_text):
                             break
                         time.sleep(retry_waits[attempt])
                         continue
@@ -443,8 +465,12 @@ class OpenRouterProxyHandler(BaseHTTPRequestHandler):
                             LAST_OR_FINISH = time.time()
                             return
                     except urllib.error.HTTPError as fe:
-                        ferr = fe.read().decode("utf-8", errors="replace")[:250]
-                        log(f"Failover {label} HTTP {fe.code}: {ferr}")
+                        try:
+                            ferr = fe.read().decode("utf-8", errors="replace")[:250]
+                            fcode = fe.code
+                        finally:
+                            fe.close()
+                        log(f"Failover {label} HTTP {fcode}: {ferr}")
                     except Exception as fe:
                         log(f"Failover {label} ERR: {fe}")
 

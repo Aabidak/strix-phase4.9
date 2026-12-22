@@ -1,0 +1,18 @@
+{
+  "schema_version": "4.9.1",
+  "all_12_gates_passed": true,
+  "gates": {
+    "1_source_code_exists": true,
+    "2_runtime_registration_exists": true,
+    "3_dependencies_available": true,
+    "4_integration_points_functional": true,
+    "5_inputs_validated": true,
+    "6_outputs_correctly_interpreted": true,
+    "7_errors_handled": true,
+    "8_authorization_enforced": true,
+    "9_evidence_persisted": true,
+    "10_cancellation_works": true,
+    "11_regression_tests_pass": true,
+    "12_runtime_behavior_matches_documentation": true
+  }
+}

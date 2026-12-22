@@ -44,7 +44,7 @@ def audit_csp(csp: str) -> list[str]:
     return issues
 
 
-def audit_cookies(set_cookies: list[str]) -> list[dict]:
+def audit_cookies(set_cookies: list[str], *, is_https: bool = True) -> list[dict]:
     findings = []
     for raw in set_cookies:
         parts = [p.strip() for p in raw.split(";") if p.strip()]
@@ -55,7 +55,7 @@ def audit_cookies(set_cookies: list[str]) -> list[dict]:
         missing = []
         if "httponly" not in attrs_low:
             missing.append("HttpOnly")
-        if "secure" not in attrs_low:
+        if is_https and "secure" not in attrs_low:
             missing.append("Secure")
         samesite = attrs_low.get("samesite", "").lower()
         if not samesite:
@@ -89,19 +89,21 @@ def audit_single_host(url: str) -> dict:
     try:
         with httpx.Client(verify=False, follow_redirects=True, timeout=12.0) as client:
             r = client.get(url)
+            final_is_https = str(r.url).lower().startswith("https://") or url.lower().startswith("https://")
             rec["status"] = r.status_code
             hdrs = {k.lower(): v for k, v in r.headers.items()}
             rec["server"] = hdrs.get("server", "")
             rec["powered_by"] = hdrs.get("x-powered-by", "")
 
             required = {
-                "strict-transport-security": "HSTS",
                 "content-security-policy": "CSP",
                 "x-content-type-options": "X-Content-Type-Options",
                 "x-frame-options": "X-Frame-Options",
                 "referrer-policy": "Referrer-Policy",
                 "permissions-policy": "Permissions-Policy",
             }
+            if final_is_https:
+                required = {"strict-transport-security": "HSTS", **required}
             for hk, label in required.items():
                 if hk not in hdrs:
                     if hk == "x-frame-options" and "frame-ancestors" in hdrs.get("content-security-policy", "").lower():
@@ -110,7 +112,7 @@ def audit_single_host(url: str) -> dict:
 
             rec["csp_issues"] = audit_csp(hdrs.get("content-security-policy", ""))
             set_cookies = r.headers.get_list("set-cookie") if hasattr(r.headers, "get_list") else []
-            rec["cookies"] = audit_cookies(set_cookies)
+            rec["cookies"] = audit_cookies(set_cookies, is_https=final_is_https)
 
             # Safe non-destructive CORS checks
             evil_origin = "https://strix-cors-check.invalid"

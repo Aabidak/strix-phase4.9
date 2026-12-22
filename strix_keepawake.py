@@ -17,14 +17,22 @@ CHECK_INTERVAL = 5.0
 
 
 def strix_running() -> bool:
+    my_pid = str(os.getpid())
     try:
         for entry in os.listdir("/proc"):
-            if not entry.isdigit():
+            if not entry.isdigit() or entry == my_pid:
                 continue
             try:
                 with open(f"/proc/{entry}/cmdline", "rb") as f:
-                    cmd = f.read().decode("utf-8", errors="ignore")
-                if "strix.real" in cmd or "strix-tui" in cmd:
+                    raw = f.read()
+                if not raw:
+                    continue
+                argv = [a.decode("utf-8", errors="ignore") for a in raw.split(b"\x00") if a]
+                if not argv:
+                    continue
+                exe_base = os.path.basename(argv[0])
+                script_base = os.path.basename(argv[1]) if (exe_base.startswith("python") and len(argv) > 1) else ""
+                if exe_base in ("strix.real", "strix-tui") or script_base in ("strix.real", "strix-tui"):
                     return True
             except OSError:
                 continue
@@ -69,6 +77,10 @@ def main() -> None:
                         proc.wait(timeout=3)
                     except subprocess.TimeoutExpired:
                         proc.kill()
+                        try:
+                            proc.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            pass
                 proc = None
             time.sleep(CHECK_INTERVAL)
     finally:
@@ -78,6 +90,10 @@ def main() -> None:
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
 
 
 if __name__ == "__main__":

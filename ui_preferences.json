@@ -1,0 +1,11 @@
+{
+  "theme": "imperial-burgundy",
+  "density": "comfortable",
+  "sidebarCollapsed": false,
+  "navCollapsedGroups": [],
+  "reducedMotion": false,
+  "graphAnimations": true,
+  "presentationMode": false,
+  "presentationRedaction": true,
+  "presentationDemoData": false
+}

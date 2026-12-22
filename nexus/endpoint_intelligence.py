@@ -1537,7 +1537,11 @@ def compute_evidence_coverage_intelligence(
         ac = str(ep.get("access_class") or "public").strip()
         if ac:
             roles_seen.add(ac)
-        params = ep.get("parameters") or []
+        params = list(dict.fromkeys(
+            [str(x) for x in (ep.get("parameters") or []) if x]
+            + [str(x) for x in (ep.get("query_parameters") or []) if x]
+            + [str(x) for x in (ep.get("input_fields") or []) if x]
+        ))
         for p in params:
             if p:
                 discovered_params.add(str(p))

@@ -16,7 +16,9 @@ import contextlib
 import datetime
 import json
 import os
+import re
 import sqlite3
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -24,7 +26,7 @@ from typing import Any, Iterator
 
 from .safety import ScopeManifest
 
-PROJECTS_ROOT = Path(os.environ.get("STRIX_PROJECTS_ROOT", "") or (Path(os.environ.get("STRIX_HOME") or (Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox") else Path(__file__).resolve().parent)) / "enterprise_projects"))
+PROJECTS_ROOT = Path(os.environ.get("STRIX_PROJECTS_ROOT", "") or (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "ctf_projects"))
 
 
 def utc_now() -> str:
@@ -35,19 +37,44 @@ def new_id(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8].upper()}"
 
 
+_INITIALIZED_DB_INODES: set[tuple[str, int]] = set()
+
+
 class AssessmentStateStore:
     def __init__(self, project_dir: Path, *, read_only: bool = False):
         self.project_dir = project_dir
         self.read_only = bool(read_only)
         self.db_path = self.project_dir / "state.db"
+        self._tx_local = threading.local()
         if not self.read_only:
             self.project_dir.mkdir(parents=True, exist_ok=True)
             for sub in ("evidence", "logs", "phases", "reports", "workspace_inject", "runs"):
                 (self.project_dir / sub).mkdir(parents=True, exist_ok=True)
-            self._init_db()
+            need_init = True
+            if self.db_path.is_file():
+                try:
+                    st_db = self.db_path.stat()
+                    if st_db.st_size > 4096:
+                        ino_key = (str(self.db_path.resolve()), int(st_db.st_ino))
+                        if ino_key in _INITIALIZED_DB_INODES:
+                            need_init = False
+                except OSError:
+                    need_init = True
+            if need_init:
+                self._init_db()
+                try:
+                    st_after = self.db_path.stat()
+                    if st_after.st_size > 4096:
+                        _INITIALIZED_DB_INODES.add((str(self.db_path.resolve()), int(st_after.st_ino)))
+                except OSError:
+                    pass
 
     @contextlib.contextmanager
     def _conn(self, *, statement_timeout_sec: float = 25.0) -> Iterator[sqlite3.Connection]:
+        active_tx = getattr(getattr(self, "_tx_local", None), "active_conn", None)
+        if active_tx is not None and not self.read_only:
+            yield active_tx
+            return
         if self.read_only:
             conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True, timeout=15.0)
         else:
@@ -104,6 +131,12 @@ class AssessmentStateStore:
                     time.sleep(min(0.5, 0.04 * (2 ** attempt)))
             if last_err is not None:
                 raise last_err
+            tx_loc = getattr(self, "_tx_local", None)
+            if tx_loc is None:
+                tx_loc = threading.local()
+                self._tx_local = tx_loc
+            prev_conn = getattr(tx_loc, "active_conn", None)
+            tx_loc.active_conn = conn
             try:
                 yield conn
                 conn.execute("COMMIT")
@@ -113,6 +146,8 @@ class AssessmentStateStore:
                 except Exception:
                     pass
                 raise
+            finally:
+                tx_loc.active_conn = prev_conn
         finally:
             try:
                 conn.set_progress_handler(None, 0)
@@ -125,6 +160,7 @@ class AssessmentStateStore:
             try:
                 c.execute("PRAGMA journal_mode=WAL")
                 c.execute("PRAGMA synchronous=NORMAL")
+                c.execute("PRAGMA wal_autocheckpoint=1000")
             except sqlite3.OperationalError:
                 pass
             c.executescript(
@@ -693,12 +729,165 @@ class AssessmentStateStore:
                     except sqlite3.OperationalError:
                         pass
 
+            # Phase 4.9 Unified CLI Security Tool Integration Engine (v5 — strictly additive)
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS shared_normalized_entities (
+                    project_id TEXT NOT NULL,
+                    entity_type TEXT NOT NULL,
+                    canonical_id TEXT NOT NULL,
+                    canonical_value TEXT NOT NULL,
+                    attributes_json TEXT NOT NULL DEFAULT '{}',
+                    provenance_json TEXT NOT NULL DEFAULT '{}',
+                    first_seen_run_id TEXT DEFAULT '',
+                    last_seen_run_id TEXT DEFAULT '',
+                    first_seen_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    PRIMARY KEY (project_id, entity_type, canonical_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_sne_proj_type ON shared_normalized_entities(project_id, entity_type, last_seen_at DESC);
+
+                CREATE TABLE IF NOT EXISTS normalized_tool_records (
+                    record_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    run_id TEXT DEFAULT '',
+                    exec_id TEXT NOT NULL,
+                    tool_id TEXT NOT NULL,
+                    agent_id TEXT DEFAULT '',
+                    record_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_ntr_proj_exec ON normalized_tool_records(project_id, exec_id, record_type);
+                CREATE INDEX IF NOT EXISTS idx_ntr_proj_type ON normalized_tool_records(project_id, record_type, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS cli_tool_scheduler_jobs (
+                    job_id TEXT PRIMARY KEY,
+                    scheduler_id TEXT NOT NULL,
+                    project_id TEXT NOT NULL,
+                    run_id TEXT DEFAULT '',
+                    tool_id TEXT NOT NULL,
+                    agent_id TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    execution_mode TEXT NOT NULL,
+                    argv_json TEXT NOT NULL DEFAULT '[]',
+                    dependencies_json TEXT NOT NULL DEFAULT '[]',
+                    dedup_key TEXT NOT NULL DEFAULT '',
+                    priority INTEGER NOT NULL DEFAULT 50,
+                    max_retries INTEGER NOT NULL DEFAULT 0,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    exec_id TEXT DEFAULT '',
+                    error_reason TEXT DEFAULT '',
+                    result_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    started_at TEXT DEFAULT '',
+                    completed_at TEXT DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_ctsj_proj_sched ON cli_tool_scheduler_jobs(project_id, scheduler_id, status);
+                CREATE INDEX IF NOT EXISTS idx_ctsj_proj_dedup ON cli_tool_scheduler_jobs(project_id, dedup_key);
+
+                CREATE TABLE IF NOT EXISTS cli_tool_scheduler_checkpoints (
+                    scheduler_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    run_id TEXT DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'idle',
+                    paused INTEGER NOT NULL DEFAULT 0,
+                    cancelled INTEGER NOT NULL DEFAULT 0,
+                    counters_json TEXT NOT NULL DEFAULT '{}',
+                    job_order_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+            _p49_dte_cols = {
+                r["name"] for r in c.execute("PRAGMA table_info(dynamic_tool_executions)").fetchall()
+            }
+            for col_name, col_def in (
+                ("execution_mode", "TEXT DEFAULT 'authorized_low_impact'"),
+                ("policy_decision", "TEXT DEFAULT 'allowed'"),
+                ("parser_status", "TEXT DEFAULT 'ok'"),
+                ("raw_output_path", "TEXT DEFAULT ''"),
+                ("raw_output_sha256", "TEXT DEFAULT ''"),
+                ("normalized_record_counts_json", "TEXT DEFAULT '{}'"),
+                ("cancelled", "INTEGER DEFAULT 0"),
+                ("untrusted_output_tagged", "INTEGER DEFAULT 1"),
+            ):
+                if col_name not in _p49_dte_cols:
+                    try:
+                        c.execute(f"ALTER TABLE dynamic_tool_executions ADD COLUMN {col_name} {col_def}")
+                    except sqlite3.OperationalError:
+                        pass
+
+            # Phase 4.9.1 Dynamic Reasoning, Target Profile, Hypotheses, Coverage & Decision Telemetry (v6 — additive)
+            c.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS dynamic_target_profiles (
+                    project_id TEXT PRIMARY KEY,
+                    run_id TEXT DEFAULT '',
+                    profile_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS structured_hypotheses_v491 (
+                    hypothesis_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    run_id TEXT DEFAULT '',
+                    associated_asset TEXT NOT NULL,
+                    security_control TEXT NOT NULL,
+                    applicable_methodology TEXT NOT NULL,
+                    confidence_level REAL NOT NULL DEFAULT 0.0,
+                    verification_status TEXT NOT NULL DEFAULT 'UNVERIFIED',
+                    final_disposition TEXT NOT NULL DEFAULT 'OPEN',
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_sh491_proj ON structured_hypotheses_v491(project_id, final_disposition, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS standards_coverage_matrix (
+                    project_id TEXT NOT NULL,
+                    category_or_methodology TEXT NOT NULL,
+                    coverage_state TEXT NOT NULL,
+                    standard_refs_json TEXT NOT NULL DEFAULT '[]',
+                    evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+                    reason TEXT DEFAULT '',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (project_id, category_or_methodology)
+                );
+                CREATE INDEX IF NOT EXISTS idx_scm_proj_state ON standards_coverage_matrix(project_id, coverage_state);
+
+                CREATE TABLE IF NOT EXISTS reasoning_decision_telemetry (
+                    decision_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    run_id TEXT DEFAULT '',
+                    current_objective TEXT NOT NULL,
+                    current_agent TEXT NOT NULL,
+                    selected_methodology TEXT DEFAULT '',
+                    selected_tool TEXT DEFAULT '',
+                    concise_rationale TEXT NOT NULL,
+                    evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+                    hypothesis_status TEXT DEFAULT '',
+                    tool_execution_status TEXT DEFAULT '',
+                    policy_decision TEXT NOT NULL,
+                    remaining_budget INTEGER NOT NULL DEFAULT 0,
+                    coverage_progress TEXT DEFAULT '',
+                    verification_progress TEXT DEFAULT '',
+                    completion_state TEXT DEFAULT '',
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_rdt_proj_created ON reasoning_decision_telemetry(project_id, created_at DESC);
+                """
+            )
+
             _now_mig = utc_now()
             for _mver, _mname, _mchk in (
                 (1, "core_enterprise_vapt_schema", "v1-core-tables"),
                 (2, "run_isolation_and_methodology_ledger", "v2-run-isolation"),
                 (3, "phase3_endpoints_chains_verification_cost", "v3-phase3-tables"),
                 (4, "phase4_endpoint_classes_and_chain_impact", "v4-phase4-additive"),
+                (5, "phase49_unified_cli_tool_engine_entities_scheduler", "v5-phase49-cli-tool-engine"),
+                (6, "phase49_1_dynamic_reasoning_target_hypotheses_coverage_telemetry", "v6-phase49-1-reasoning"),
             ):
                 c.execute(
                     """
@@ -889,6 +1078,7 @@ class AssessmentStateStore:
                     run_kind=excluded.run_kind,
                     preset=CASE WHEN excluded.preset != '' THEN excluded.preset ELSE assessment_runs.preset END,
                     status='running',
+                    ended_at='',
                     interrupted=0,
                     native_run_dir=CASE WHEN excluded.native_run_dir != '' THEN excluded.native_run_dir ELSE assessment_runs.native_run_dir END,
                     native_run_name=CASE WHEN excluded.native_run_name != '' THEN excluded.native_run_name ELSE assessment_runs.native_run_name END
@@ -1418,6 +1608,8 @@ class AssessmentStateStore:
 
     def get_run_lifecycle_context(self, run_id: str = "") -> dict[str, Any]:
         """Return authoritative run liveness / closure classification for `run_id` (or latest run)."""
+        from nexus.execution_state import resolve_authoritative_run_lifecycle
+
         eff_rid = str(run_id or self.get_active_run_id() or "").strip()
         emergency_stop = bool((self.project_dir / "EMERGENCY_STOP").is_file())
         with self._conn() as c:
@@ -1435,7 +1627,7 @@ class AssessmentStateStore:
             return {
                 "has_run_row": False,
                 "run_id": eff_rid,
-                "status": "running",
+                "status": "blocked" if emergency_stop else "running",
                 "is_live": not emergency_stop,
                 "is_closed": emergency_stop,
                 "terminal_kind": "blocked" if emergency_stop else "active",
@@ -1444,19 +1636,24 @@ class AssessmentStateStore:
                 "emergency_stop": emergency_stop,
             }
         rd = dict(row)
+        resolved_rid = str(rd.get("run_id") or eff_rid)
         st = str(rd.get("status") or "").strip().lower()
         ended_at = str(rd.get("ended_at") or "").strip()
+        started_at = str(rd.get("started_at") or "").strip()
         interrupted_flag = bool(rd.get("interrupted"))
-        live_statuses = {"running", "executing", "active", "in_progress", "started"}
-        interrupted_statuses = {
-            "interrupted", "interrupted_stale_reconciled", "timed_out", "timeout",
-            "failed", "error", "stopped", "cancelled", "stale", "aborted",
-        }
-        is_live = (st in live_statuses) and not ended_at and not emergency_stop
-        # Interactive TUI session resume detection: if strix-tui resumed a follow-up turn on `native_run_dir`
-        # after an earlier prompt finished, check live native agent status + recent agents.db checkpoint (<180s).
         nrd_s = str(rd.get("native_run_dir") or "").strip()
-        if not is_live and not emergency_stop and nrd_s:
+        sj_raw = rd.get("summary_json") or ""
+        if not nrd_s and isinstance(sj_raw, str) and sj_raw.strip():
+            try:
+                _sj_p = json.loads(sj_raw)
+                if isinstance(_sj_p, dict):
+                    nrd_s = str(_sj_p.get("native_run_dir") or "").strip()
+            except Exception:
+                pass
+
+        # Interactive TUI session resume detection
+        tui_rerun_live = False
+        if not emergency_stop and nrd_s:
             try:
                 nrd_p = Path(nrd_s)
                 aj_p = nrd_p / ".state" / "agents.json"
@@ -1467,28 +1664,76 @@ class AssessmentStateStore:
                     if isinstance(aj_stats, dict) and any(
                         str(v or "").strip().lower() in ("running", "executing") for v in aj_stats.values()
                     ):
-                        is_live = True
-                        st = "running"
+                        tui_rerun_live = True
             except Exception:
                 pass
-        if is_live:
-            term_kind = "active"
-        elif emergency_stop or st == "blocked":
-            term_kind = "blocked"
-        elif interrupted_flag or (st in interrupted_statuses):
-            term_kind = "interrupted"
-        else:
-            term_kind = "completed"
+
+        # For real enterprise_projects (not temp-dir unit tests), check cached /proc ownership if DB claims running
+        has_live_proc: bool | None = None
+        if st in ("running", "executing", "active", "in_progress", "started") and not ended_at and not tui_rerun_live:
+            try:
+                default_ent = ((__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "ctf_projects")).resolve()
+                is_prod_store = self.project_dir.resolve().parent == default_ent
+            except Exception:
+                is_prod_store = False
+            if is_prod_store and Path("/proc").is_dir():
+                try:
+                    from nexus.resource_hygiene import discover_active_running_project_and_run_ids_cached
+
+                    act_prjs, act_runs = discover_active_running_project_and_run_ids_cached()
+                    lock_held = False
+                    try:
+                        import fcntl as _fcntl
+                        for lf in self.project_dir.glob("*.lock"):
+                            try:
+                                with open(lf, "r+", encoding="utf-8", errors="ignore") as _lfh:
+                                    try:
+                                        _fcntl.flock(_lfh.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                                        _fcntl.flock(_lfh.fileno(), _fcntl.LOCK_UN)
+                                    except BlockingIOError:
+                                        lock_held = True
+                                        break
+                            except OSError:
+                                continue
+                    except Exception:
+                        lock_held = False
+                    pid_name = self.project_dir.name
+                    if lock_held or (pid_name in act_prjs) or (resolved_rid in act_runs):
+                        has_live_proc = True
+                    else:
+                        # Allow a brief 15s grace window if the row was just created milliseconds ago
+                        age_sec = 9999.0
+                        if started_at:
+                            try:
+                                age_sec = time.time() - datetime.fromisoformat(started_at.replace("Z", "+00:00")).timestamp()
+                            except Exception:
+                                pass
+                        has_live_proc = True if age_sec < 15.0 else False
+                except Exception:
+                    has_live_proc = None
+
+        resolved = resolve_authoritative_run_lifecycle(
+            run_id=resolved_rid,
+            db_status=st,
+            ended_at=ended_at,
+            started_at=started_at,
+            interrupted_flag=interrupted_flag,
+            native_run_dir=nrd_s,
+            summary_json=sj_raw,
+            emergency_stop=emergency_stop,
+            tui_rerun_live=tui_rerun_live,
+            has_live_process=has_live_proc,
+        )
         return {
             "has_run_row": True,
-            "run_id": str(rd.get("run_id") or eff_rid),
-            "status": st or "unknown",
-            "is_live": is_live,
-            "is_closed": not is_live,
-            "terminal_kind": term_kind,
-            "ended_at": ended_at,
-            "interrupted": interrupted_flag or (term_kind == "interrupted"),
-            "emergency_stop": emergency_stop,
+            "run_id": resolved_rid,
+            "status": resolved["status"],
+            "is_live": resolved["is_live"],
+            "is_closed": resolved["is_closed"],
+            "terminal_kind": resolved["terminal_kind"],
+            "ended_at": resolved["ended_at"],
+            "interrupted": resolved["interrupted"],
+            "emergency_stop": resolved["emergency_stop"],
         }
 
     def record_run_findings(
@@ -1515,10 +1760,26 @@ class AssessmentStateStore:
             "NOT_VERIFIED", "INTERRUPTED", "BLOCKED", "FALSE POSITIVE", "FALSE_POSITIVE",
             "REJECTED", "INCONCLUSIVE", "INDEPENDENTLY_ACCEPTED",
         }
+        def _parse_authentic_finding_ts(raw_val: Any) -> str:
+            s = str(raw_val or "").strip()
+            if not s:
+                return ""
+            if s.endswith((" UTC", " GMT")):
+                s = s[:-4].strip() + "+00:00"
+            if re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", s):
+                s = s.replace(" ", "T", 1)
+                if "+" not in s[10:] and not s.endswith("Z"):
+                    s = f"{s}+00:00"
+            elif s.endswith("Z"):
+                s = f"{s[:-1]}+00:00"
+            if len(s) >= 19 and s[4:5] == "-" and s[7:8] == "-":
+                return s
+            return ""
+
         with self._conn() as c:
-            existing_rows: dict[str, tuple[str, dict[str, Any]]] = {}
+            existing_rows: dict[str, tuple[str, dict[str, Any], str]] = {}
             for er in c.execute(
-                "SELECT finding_id, classification, raw_json FROM run_findings WHERE run_id=?",
+                "SELECT finding_id, classification, raw_json, recorded_at FROM run_findings WHERE run_id=?",
                 (run_id,),
             ).fetchall():
                 try:
@@ -1528,20 +1789,23 @@ class AssessmentStateStore:
                 existing_rows[str(er["finding_id"])] = (
                     str(er["classification"] or ""),
                     er_raw if isinstance(er_raw, dict) else {},
+                    str(er["recorded_at"] or ""),
                 )
 
-            accepted_fids: set[str] = set()
-            rejected_fids: set[str] = set()
+            v_recs_by_tid: dict[str, list[dict[str, Any]]] = {}
             for vr in c.execute(
-                "SELECT target_id, verdict, independent_verified FROM verification_records WHERE run_id=? AND target_type='finding'",
+                "SELECT * FROM verification_records WHERE run_id=? AND target_type='finding' ORDER BY rowid ASC",
                 (run_id,),
             ).fetchall():
-                tid_v = str(vr["target_id"] or "")
-                verd_v = str(vr["verdict"] or "").upper()
-                if verd_v == "ACCEPTED" and bool(vr["independent_verified"]):
-                    accepted_fids.add(tid_v)
-                elif verd_v == "REJECTED":
-                    rejected_fids.add(tid_v)
+                vd = dict(vr)
+                tid_v = str(vd.get("target_id") or "")
+                if tid_v:
+                    v_recs_by_tid.setdefault(tid_v, []).append(vd)
+
+            try:
+                from nexus.finding_accuracy import select_authoritative_verification_record as _sel_vr_rec
+            except Exception:
+                _sel_vr_rec = None  # type: ignore[assignment]
 
             for idx, f in enumerate(findings):
                 if not isinstance(f, dict):
@@ -1552,7 +1816,7 @@ class AssessmentStateStore:
                 title = str(f_copy.get("title") or "Untitled Finding")[:240]
                 ep = str(f_copy.get("endpoint") or f_copy.get("affected_asset") or "/")[:240]
                 raw_cls = str(f_copy.get("classification") or f_copy.get("lifecycle_state") or "").strip()
-                prev_cls, prev_raw = existing_rows.get(fid, ("", {}))
+                prev_cls, prev_raw, prev_recorded_at = existing_rows.get(fid, ("", {}, ""))
 
                 # Preserve reconciled audit metadata from previous raw_json when raw incremental sync omits it
                 for keep_k in (
@@ -1562,25 +1826,59 @@ class AssessmentStateStore:
                     if keep_k in prev_raw and keep_k not in f_copy:
                         f_copy[keep_k] = prev_raw[keep_k]
 
-                if fid in accepted_fids:
-                    cls = "Confirmed"
-                elif fid in rejected_fids:
-                    cls = "False Positive"
+                verdict_state = ""
+                vr_list = v_recs_by_tid.get(fid) or []
+                if vr_list:
+                    if _sel_vr_rec is not None:
+                        _auth_vr, _auth_chk = _sel_vr_rec(
+                            vr_list,
+                            finding={**f_copy, "finding_id": fid, "project_id": project_id, "run_id": run_id},
+                        )
+                        if _auth_vr is not None and _auth_chk.get("valid"):
+                            if _auth_chk.get("conflicting_verdicts"):
+                                verdict_state = "Inconclusive"
+                            else:
+                                _vd = str(_auth_vr.get("verdict") or "").upper()
+                                if _vd == "ACCEPTED" and bool(_auth_vr.get("independent_verified")):
+                                    verdict_state = "Confirmed"
+                                elif _vd == "REJECTED":
+                                    verdict_state = "False Positive"
+                                elif _vd == "INCONCLUSIVE":
+                                    verdict_state = "Inconclusive"
+                    else:
+                        for vr in vr_list:
+                            _vd = str(vr.get("verdict") or "").upper()
+                            if _vd == "ACCEPTED" and bool(vr.get("independent_verified")):
+                                verdict_state = "Confirmed"
+                            elif _vd == "REJECTED" and not verdict_state:
+                                verdict_state = "False Positive"
+                            elif _vd == "INCONCLUSIVE" and not verdict_state:
+                                verdict_state = "Inconclusive"
+
+                if verdict_state:
+                    cls = verdict_state
                 elif not raw_cls or raw_cls.upper() in ("AWAITING_VERIFICATION", "CANDIDATE", "UNVERIFIED"):
                     if prev_cls and prev_cls.upper().replace(" ", "_") in preserved_terminal_cls:
                         cls = prev_cls
                     else:
                         cls = closed_default_cls if is_closed else "AWAITING_VERIFICATION"
-                elif raw_cls.upper() == "CONFIRMED":
-                    # Never store 'Confirmed' in run_findings without an independent AG-12 ACCEPTED record
+                elif raw_cls.upper() in ("CONFIRMED", "VERIFIED", "ACCEPTED", "INDEPENDENTLY_ACCEPTED"):
+                    # Never store 'Confirmed'/'Verified' in run_findings without an independent AG-12 ACCEPTED record
                     cls = closed_default_cls if is_closed else "AWAITING_VERIFICATION"
                 elif is_closed and raw_cls.upper() == "LIKELY":
                     cls = closed_default_cls
                 else:
                     cls = raw_cls
 
-                if is_closed and str(f_copy.get("verification_state") or "").upper() in ("", "AWAITING_VERIFICATION") and fid not in accepted_fids and fid not in rejected_fids:
+                if is_closed and str(f_copy.get("verification_state") or "").upper() in ("", "AWAITING_VERIFICATION") and verdict_state not in ("Confirmed", "False Positive"):
                     f_copy["verification_state"] = cls.upper().replace(" ", "_")
+
+                auth_src_ts = ""
+                for _ts_k in ("discovered_at", "created_at", "timestamp", "recorded_at"):
+                    auth_src_ts = _parse_authentic_finding_ts(f_copy.get(_ts_k) or prev_raw.get(_ts_k))
+                    if auth_src_ts:
+                        break
+                eff_recorded_at = auth_src_ts or _parse_authentic_finding_ts(prev_recorded_at) or prev_recorded_at or now
 
                 vmeth = str(f_copy.get("validation_method") or f_copy.get("tool_used") or "native_strix")[:120]
                 evref = str(f_copy.get("evidence_ref") or f_copy.get("evidence") or "")[:240]
@@ -1602,15 +1900,28 @@ class AssessmentStateStore:
                         vrt_id=excluded.vrt_id,
                         native_run_dir=excluded.native_run_dir,
                         raw_json=excluded.raw_json,
-                        recorded_at=excluded.recorded_at
+                        recorded_at=COALESCE(NULLIF(excluded.recorded_at, ''), run_findings.recorded_at)
                     """,
                     (
                         project_id, run_id, fid, sev, title, ep, cls, vmeth, evref, vrt_id,
-                        str(native_run_dir)[:260], json.dumps(f_copy, default=str), now,
+                        str(native_run_dir)[:260], json.dumps(f_copy, default=str), eff_recorded_at,
                     ),
                 )
                 cnt += 1
+        self.checkpoint_wal_if_large()
         return cnt
+
+    def checkpoint_wal_if_large(self, max_wal_bytes: int = 16 * 1024 * 1024) -> None:
+        """Keep SQLite WAL bounded via non-blocking PASSIVE checkpoint when -wal exceeds threshold."""
+        if self.read_only:
+            return
+        wal_p = Path(f"{self.db_path}-wal")
+        try:
+            if wal_p.is_file() and wal_p.stat().st_size >= max_wal_bytes:
+                with self._conn(statement_timeout_sec=5.0) as c:
+                    c.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except Exception:
+            pass
 
     def get_run_findings(self, run_id: str) -> list[dict[str, Any]]:
         if not run_id:
@@ -1894,6 +2205,41 @@ class AssessmentStateStore:
                 out.append(d)
             return out
 
+    def get_evidence_for_refs(
+        self,
+        *,
+        finding_id: str = "",
+        ref_ids: set[str] | list[str] | tuple[str, ...] | None = None,
+        run_id: str = "",
+    ) -> list[dict[str, Any]]:
+        """Indexed lightweight lookup of evidence hashes/paths for a single finding without deserializing unrelated rows."""
+        fid_s = str(finding_id or "").strip()
+        refs = [str(r).strip() for r in (ref_ids or ()) if str(r).strip()]
+        if not fid_s and not refs:
+            return []
+        cols = "evidence_id, project_id, finding_id, file_path, sha256, run_id, timestamp"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if fid_s:
+            clauses.append("finding_id=?")
+            params.append(fid_s)
+        for chunk_start in range(0, len(refs), 150):
+            chunk = refs[chunk_start:chunk_start + 150]
+            ph = ",".join("?" for _ in chunk)
+            clauses.append(f"evidence_id IN ({ph})")
+            params.extend(chunk)
+            clauses.append(f"file_path IN ({ph})")
+            params.extend(chunk)
+        where_match = "(" + " OR ".join(clauses) + ")"
+        if run_id:
+            sql = f"SELECT {cols} FROM evidence_records WHERE run_id=? AND {where_match} ORDER BY timestamp ASC"
+            q_params = [run_id, *params]
+        else:
+            sql = f"SELECT {cols} FROM evidence_records WHERE {where_match} ORDER BY timestamp ASC"
+            q_params = params
+        with self._conn() as c:
+            return [dict(r) for r in c.execute(sql, tuple(q_params)).fetchall()]
+
     def add_dependency(self, project_id: str, source_finding_id: str, triggered_surface: str, recommended_phase: str, rationale: str, status: str = "queued") -> None:
         with self._conn() as c:
             c.execute(
@@ -1955,15 +2301,16 @@ class AssessmentStateStore:
 
     # ---------- Evidence-Based Finding Lifecycle State Machine ----------
 
-    def record_finding_lifecycle(self, project_id: str, finding: dict[str, Any]) -> None:
+    def record_finding_lifecycle(self, project_id: str, finding: dict[str, Any], run_id: str = "") -> None:
+        eff_run_id = str(run_id or finding.get("run_id") or "").strip()
         with self._conn() as c:
             c.execute(
                 """
                 INSERT OR REPLACE INTO finding_lifecycle
                 (finding_id, project_id, affected_asset, endpoint, testing_methodology,
                  reproduction_conditions, sanitized_evidence, technical_explanation,
-                 security_impact, confidence, remediation, lifecycle_state, history_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 security_impact, confidence, remediation, lifecycle_state, history_json, updated_at, run_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     str(finding.get("id", "")),
@@ -1980,6 +2327,7 @@ class AssessmentStateStore:
                     str(finding.get("lifecycle_state") or "UNVERIFIED"),
                     json.dumps(finding.get("lifecycle_history") or []),
                     utc_now(),
+                    eff_run_id,
                 ),
             )
 
@@ -2046,7 +2394,20 @@ class AssessmentStateStore:
                 except Exception:
                     return {}
 
-            sources = _uniq(_prev_list("sources_json") + list(asset.get("sources") or []))
+            def _normalize_sources(raw_items: list[Any]) -> list[str]:
+                out_s: list[str] = []
+                seen_s: set[str] = set()
+                for it in raw_items:
+                    for part in str(it or "").split(","):
+                        clean = part.strip()
+                        if clean and len(clean) <= 80 and clean not in seen_s:
+                            seen_s.add(clean)
+                            out_s.append(clean)
+                            if len(out_s) >= 32:
+                                return out_s
+                return out_s
+
+            sources = _normalize_sources(_prev_list("sources_json") + list(asset.get("sources") or []))
             ev_refs = _uniq(_prev_list("evidence_refs_json") + list(asset.get("evidence_refs") or []))
             dns_prev = _prev_dict("dns_records_json")
             dns_new = dict(asset.get("dns_records") or {})
@@ -2229,7 +2590,24 @@ class AssessmentStateStore:
             d = dict(r)
             for src_col, dst_key in json_list_cols:
                 try:
-                    d[dst_key] = json.loads(d.pop(src_col) or "[]")
+                    raw_col_val = d.pop(src_col) or "[]"
+                    if dst_key == "sources" and len(raw_col_val) > 4096:
+                        # Guard against legacy exponential comma-joined sources_json rows
+                        _norm_s: list[str] = []
+                        _seen_s: set[str] = set()
+                        for _chunk in json.loads(raw_col_val):
+                            for _part in str(_chunk or "").split(","):
+                                _cl = _part.strip()
+                                if _cl and len(_cl) <= 80 and _cl not in _seen_s:
+                                    _seen_s.add(_cl)
+                                    _norm_s.append(_cl)
+                                    if len(_norm_s) >= 32:
+                                        break
+                            if len(_norm_s) >= 32:
+                                break
+                        d[dst_key] = _norm_s
+                    else:
+                        d[dst_key] = json.loads(raw_col_val)
                 except Exception:
                     d[dst_key] = []
             for src_col, dst_key in (("dns_records_json", "dns_records"), ("findings_summary_json", "findings_summary")):
@@ -2255,8 +2633,10 @@ class AssessmentStateStore:
                     target, scope_verified, scope_reason, input_options_json, started_at,
                     completed_at, duration_ms, exit_code, execution_status, output_summary,
                     stderr_summary, evidence_id, evidence_path, sha256, methodology_id,
-                    findings_produced_json, followup_tasks_json, parent_finding_id, depth, dedup_key
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    findings_produced_json, followup_tasks_json, parent_finding_id, depth, dedup_key,
+                    execution_mode, policy_decision, parser_status, raw_output_path,
+                    raw_output_sha256, normalized_record_counts_json, cancelled, untrusted_output_tagged
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(exec_id) DO UPDATE SET
                     completed_at=excluded.completed_at,
                     duration_ms=excluded.duration_ms,
@@ -2268,7 +2648,15 @@ class AssessmentStateStore:
                     evidence_path=excluded.evidence_path,
                     sha256=excluded.sha256,
                     findings_produced_json=excluded.findings_produced_json,
-                    followup_tasks_json=excluded.followup_tasks_json
+                    followup_tasks_json=excluded.followup_tasks_json,
+                    execution_mode=excluded.execution_mode,
+                    policy_decision=excluded.policy_decision,
+                    parser_status=excluded.parser_status,
+                    raw_output_path=excluded.raw_output_path,
+                    raw_output_sha256=excluded.raw_output_sha256,
+                    normalized_record_counts_json=excluded.normalized_record_counts_json,
+                    cancelled=excluded.cancelled,
+                    untrusted_output_tagged=excluded.untrusted_output_tagged
                 """,
                 (
                     eid,
@@ -2298,6 +2686,14 @@ class AssessmentStateStore:
                     str(rec.get("parent_finding_id") or ""),
                     int(rec.get("depth") or 0),
                     str(rec.get("dedup_key") or ""),
+                    str(rec.get("execution_mode") or "authorized_low_impact"),
+                    str(rec.get("policy_decision") or "allowed"),
+                    str(rec.get("parser_status") or "ok"),
+                    str(rec.get("raw_output_path") or ""),
+                    str(rec.get("raw_output_sha256") or ""),
+                    json.dumps(rec.get("normalized_record_counts") or {}),
+                    1 if rec.get("cancelled") else 0,
+                    1 if rec.get("untrusted_output_tagged", True) else 0,
                 ),
             )
         out = dict(rec)
@@ -2340,15 +2736,23 @@ class AssessmentStateStore:
         for r in rows:
             d = dict(r)
             d["scope_verified"] = bool(d.get("scope_verified"))
+            if "cancelled" in d:
+                d["cancelled"] = bool(d.get("cancelled"))
+            if "untrusted_output_tagged" in d:
+                d["untrusted_output_tagged"] = bool(d.get("untrusted_output_tagged"))
             for src_col, dst_key, default in (
                 ("input_options_json", "input_options", {}),
                 ("findings_produced_json", "findings_produced", []),
                 ("followup_tasks_json", "followup_tasks_generated", []),
+                ("normalized_record_counts_json", "normalized_record_counts", {}),
             ):
-                try:
-                    d[dst_key] = json.loads(d.pop(src_col) or json.dumps(default))
-                except Exception:
-                    d[dst_key] = default
+                if src_col in d:
+                    try:
+                        d[dst_key] = json.loads(d.pop(src_col) or json.dumps(default))
+                    except Exception:
+                        d[dst_key] = default
+                else:
+                    d.setdefault(dst_key, default)
             out.append(d)
         return out
 
@@ -3124,6 +3528,18 @@ class AssessmentStateStore:
         proj = self.load_project() or {}
         pid = str(rec.get("project_id") or proj.get("project_id") or "PRJ-UNKNOWN")
         rid = str(rec.get("run_id") or self.get_active_run_id() or "")
+        raw_notes_val = str(rec.get("notes") or "")
+        if len(raw_notes_val) > 4000:
+            _sm_idx = raw_notes_val.rfind("[seal_meta:")
+            if _sm_idx >= 0:
+                _sm_tail = raw_notes_val[_sm_idx:]
+                _head_max = max(0, 4000 - len(_sm_tail) - 1)
+                raw_notes_val = f"{raw_notes_val[:_head_max].rstrip()} {_sm_tail}".strip() if _head_max > 0 else _sm_tail
+            else:
+                raw_notes_val = raw_notes_val[:4000]
+        raw_ver_agent = str(rec.get("verifier_agent") or "").strip()
+        if not raw_ver_agent:
+            raw_ver_agent = "" if str(rec.get("seal_sha256") or "").strip() else "MISSING_VERIFIER_IDENTITY"
         with self._conn() as c:
             c.execute(
                 """
@@ -3147,19 +3563,19 @@ class AssessmentStateStore:
                     str(rec.get("target_type") or "finding"),
                     str(rec.get("target_id") or ""),
                     str(rec.get("original_agent") or ""),
-                    str(rec.get("verifier_agent") or "Verification-Team-Lead"),
-                    str(rec.get("verifier_specialist_id") or "AG-12"),
+                    raw_ver_agent,
+                    ("" if raw_ver_agent == "MISSING_VERIFIER_IDENTITY" else str(rec.get("verifier_specialist_id") or "AG-12")),
                     1 if rec.get("independent_verified") else 0,
                     1 if rec.get("reproduced") else 0,
                     1 if rec.get("preconditions_met") else 0,
-                    str(rec.get("expected_secure_behavior") or "")[:500],
-                    str(rec.get("observed_behavior") or "")[:500],
+                    str(rec.get("expected_secure_behavior") or "")[:1000],
+                    str(rec.get("observed_behavior") or "")[:2000],
                     str(rec.get("verdict") or "INCONCLUSIVE"),
                     str(rec.get("previous_state") or ""),
                     str(rec.get("resulting_state") or ""),
                     json.dumps(list(rec.get("independent_evidence_refs") or []), default=str),
-                    str(rec.get("false_positive_reason") or "")[:300],
-                    str(rec.get("notes") or "")[:600],
+                    str(rec.get("false_positive_reason") or "")[:600],
+                    raw_notes_val,
                     str(rec.get("seal_sha256") or ""),
                     str(rec.get("created_at") or now),
                 ),
@@ -3167,6 +3583,22 @@ class AssessmentStateStore:
         out = dict(rec)
         out["verification_id"] = vid
         return out
+
+    @staticmethod
+    def _unpack_verification_row(r: sqlite3.Row) -> dict[str, Any]:
+        d = dict(r)
+        d["independent_verified"] = bool(d.get("independent_verified"))
+        d["reproduced"] = bool(d.get("reproduced"))
+        d["preconditions_met"] = bool(d.get("preconditions_met"))
+        raw_ev_j = d.pop("independent_evidence_refs_json", None)
+        raw_s = str(raw_ev_j).strip() if raw_ev_j is not None else ""
+        try:
+            d["independent_evidence_refs"] = json.loads(raw_s or "[]")
+        except Exception:
+            if raw_s:
+                d["_malformed_evidence_refs_json"] = True
+            d["independent_evidence_refs"] = []
+        return d
 
     def get_verification_records(self, *, project_id: str = "", run_id: str = "", target_id: str = "", limit: int = 200) -> list[dict[str, Any]]:
         with self._conn() as c:
@@ -3187,18 +3619,7 @@ class AssessmentStateStore:
                 f"SELECT * FROM verification_records {where} ORDER BY created_at DESC LIMIT ?",
                 tuple(params),
             ).fetchall()
-        out: list[dict[str, Any]] = []
-        for r in rows:
-            d = dict(r)
-            d["independent_verified"] = bool(d.get("independent_verified"))
-            d["reproduced"] = bool(d.get("reproduced"))
-            d["preconditions_met"] = bool(d.get("preconditions_met"))
-            try:
-                d["independent_evidence_refs"] = json.loads(d.pop("independent_evidence_refs_json") or "[]")
-            except Exception:
-                d["independent_evidence_refs"] = []
-            out.append(d)
-        return out
+        return [self._unpack_verification_row(r) for r in rows]
 
     def record_cost_budget_entry(self, entry: dict[str, Any]) -> dict[str, Any]:
         now = utc_now()
@@ -3376,17 +3797,18 @@ class AssessmentStateStore:
                 break
             out: list[dict[str, Any]] = []
             for r in rows:
-                d = dict(r)
+                d = self._unpack_verification_row(r)
                 last_rowid = int(d.pop("_rid", last_rowid))
-                d["independent_verified"] = bool(d.get("independent_verified"))
-                d["reproduced"] = bool(d.get("reproduced"))
-                d["preconditions_met"] = bool(d.get("preconditions_met"))
-                try:
-                    d["independent_evidence_refs"] = json.loads(d.pop("independent_evidence_refs_json") or "[]")
-                except Exception:
-                    d["independent_evidence_refs"] = []
                 out.append(d)
             yield out
+
+    @staticmethod
+    def _fast_check_sig(item: Any) -> Any:
+        if isinstance(item, dict):
+            return tuple((k, repr(v) if isinstance(v, (dict, list, set)) else v) for k, v in sorted(item.items()))
+        if isinstance(item, (list, set)):
+            return repr(item)
+        return item
 
     def iter_attack_chains_batches(
         self,
@@ -3394,11 +3816,13 @@ class AssessmentStateStore:
         project_id: str = "",
         run_id: str = "",
         batch_size: int = 500,
+        include_heavy_details: bool = True,
     ) -> Iterator[list[dict[str, Any]]]:
         """Stream all matching `attack_chains` rows in bounded `batch_size` pages using `rowid > last_rowid`."""
         eff_batch = max(50, int(batch_size or 500))
         last_rowid = 0
-        json_cols = (
+        heavy_cols = {"steps_json", "validation_checks_json"}
+        json_cols = [
             ("related_finding_ids_json", "related_finding_ids", []),
             ("endpoints_json", "endpoints", []),
             ("components_json", "components", []),
@@ -3406,9 +3830,22 @@ class AssessmentStateStore:
             ("auth_requirements_json", "auth_requirements", {}),
             ("trust_boundaries_json", "trust_boundaries", []),
             ("evidence_refs_json", "evidence_refs", []),
-            ("steps_json", "steps", []),
-            ("validation_checks_json", "validation_checks", []),
-        )
+        ]
+        if include_heavy_details:
+            json_cols.extend([
+                ("steps_json", "steps", []),
+                ("validation_checks_json", "validation_checks", []),
+            ])
+        select_expr = "rowid AS _rid, *"
+        if not include_heavy_details:
+            with self._conn() as c_info:
+                t_cols = [str(r[1]) for r in c_info.execute("PRAGMA table_info(attack_chains)").fetchall()]
+            light_cols = [col for col in t_cols if col not in heavy_cols]
+            if light_cols:
+                extras = []
+                if "validation_checks_json" in t_cols:
+                    extras.append("(CASE WHEN validation_checks_json IS NOT NULL AND length(validation_checks_json) > 2 THEN 1 ELSE 0 END) AS _has_validation_checks")
+                select_expr = "rowid AS _rid, " + ", ".join(light_cols + extras)
         while True:
             clauses = ["rowid > ?"]
             params: list[Any] = [last_rowid]
@@ -3421,7 +3858,7 @@ class AssessmentStateStore:
             params.append(eff_batch)
             with self._conn() as c:
                 rows = c.execute(
-                    f"SELECT rowid AS _rid, * FROM attack_chains WHERE {' AND '.join(clauses)} ORDER BY rowid ASC LIMIT ?",
+                    f"SELECT {select_expr} FROM attack_chains WHERE {' AND '.join(clauses)} ORDER BY rowid ASC LIMIT ?",
                     tuple(params),
                 ).fetchall()
             if not rows:
@@ -3430,13 +3867,59 @@ class AssessmentStateStore:
             for r in rows:
                 d = dict(r)
                 last_rowid = int(d.pop("_rid", last_rowid))
+                if not include_heavy_details:
+                    d.setdefault("steps", [])
+                    d.setdefault("validation_checks", [])
                 for src_col, dst_key, default_val in json_cols:
+                    raw_val = d.pop(src_col, None)
                     try:
-                        d[dst_key] = json.loads(d.pop(src_col, None) or json.dumps(default_val))
+                        parsed = json.loads(raw_val) if raw_val else (list(default_val) if isinstance(default_val, list) else dict(default_val))
                     except Exception:
-                        d[dst_key] = default_val
+                        parsed = list(default_val) if isinstance(default_val, list) else dict(default_val)
+                    if dst_key == "validation_checks" and isinstance(parsed, list) and len(parsed) > 8:
+                        seen_vc: set[Any] = set()
+                        dedup_vc: list[Any] = []
+                        for vc_item in parsed:
+                            vc_sig = self._fast_check_sig(vc_item)
+                            if vc_sig not in seen_vc:
+                                seen_vc.add(vc_sig)
+                                dedup_vc.append(vc_item)
+                        parsed = dedup_vc
+                    d[dst_key] = parsed
                 out.append(d)
             yield out
+
+    def get_attack_chain_details_by_ids(self, chain_ids: list[str]) -> dict[str, dict[str, Any]]:
+        """Hydrate heavy `steps` and `validation_checks` only for requested displayed chain IDs."""
+        cids = [str(x).strip() for x in (chain_ids or []) if str(x).strip()]
+        if not cids:
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        with self._conn() as c:
+            for start in range(0, len(cids), 100):
+                chunk = cids[start:start + 100]
+                ph = ",".join("?" for _ in chunk)
+                for r in c.execute(f"SELECT chain_id, steps_json, validation_checks_json FROM attack_chains WHERE chain_id IN ({ph})", tuple(chunk)).fetchall():
+                    cid = str(r["chain_id"] or "")
+                    try:
+                        steps = json.loads(r["steps_json"]) if r["steps_json"] else []
+                    except Exception:
+                        steps = []
+                    try:
+                        checks = json.loads(r["validation_checks_json"]) if r["validation_checks_json"] else []
+                    except Exception:
+                        checks = []
+                    if isinstance(checks, list) and len(checks) > 8:
+                        seen_vc: set[Any] = set()
+                        dedup_vc: list[Any] = []
+                        for vc_item in checks:
+                            vc_sig = self._fast_check_sig(vc_item)
+                            if vc_sig not in seen_vc:
+                                seen_vc.add(vc_sig)
+                                dedup_vc.append(vc_item)
+                        checks = dedup_vc
+                    out[cid] = {"steps": steps, "validation_checks": checks}
+        return out
 
     def iter_tool_investigation_tasks_batches(
         self,
@@ -3498,17 +3981,613 @@ class AssessmentStateStore:
                 out.append(d)
             yield out
 
+    # ==========================================================================
+    # Phase 4.9 — Shared 13-Entity Asset/Evidence Model & Scheduler Persistence
+    # ==========================================================================
+
+    def _current_project_id(self) -> str:
+        proj = self.load_project() or {}
+        return str(proj.get("project_id") or self.project_dir.name)
+
+    def upsert_shared_entities(
+        self,
+        entities: list[dict[str, Any]],
+        *,
+        project_id: str = "",
+        run_id: str = "",
+    ) -> int:
+        """
+        Upsert deduplicated Section 10 shared entities strictly scoped to `project_id`,
+        accumulating tool/agent/execution provenance without cross-project leakage.
+        """
+        if not entities:
+            return 0
+        pid = str(project_id or self._current_project_id())
+        now = utc_now()
+        written = 0
+        with self.transaction() as c:
+            for ent in entities:
+                etype = str(ent.get("entity_type") or "").strip()
+                cid = str(ent.get("canonical_id") or "").strip()
+                cval = str(ent.get("canonical_value") or "").strip()
+                if not etype or not cid or not cval:
+                    continue
+                new_attrs = dict(ent.get("attributes") or {})
+                new_prov = dict(ent.get("provenance") or {})
+                row = c.execute(
+                    "SELECT attributes_json, provenance_json, first_seen_run_id, first_seen_at FROM shared_normalized_entities WHERE project_id=? AND entity_type=? AND canonical_id=?",
+                    (pid, etype, cid),
+                ).fetchone()
+                if row is None:
+                    c.execute(
+                        """
+                        INSERT INTO shared_normalized_entities (
+                            project_id, entity_type, canonical_id, canonical_value,
+                            attributes_json, provenance_json, first_seen_run_id, last_seen_run_id,
+                            first_seen_at, last_seen_at
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            pid,
+                            etype,
+                            cid,
+                            cval,
+                            json.dumps(new_attrs, sort_keys=True),
+                            json.dumps(new_prov, sort_keys=True),
+                            str(run_id or ""),
+                            str(run_id or ""),
+                            now,
+                            now,
+                        ),
+                    )
+                else:
+                    try:
+                        merged_attrs = json.loads(row["attributes_json"] or "{}")
+                    except Exception:
+                        merged_attrs = {}
+                    merged_attrs.update({k: v for k, v in new_attrs.items() if v not in (None, "")})
+                    try:
+                        merged_prov = json.loads(row["provenance_json"] or "{}")
+                    except Exception:
+                        merged_prov = {}
+                    for pk in ("tools", "agents", "execution_ids", "run_ids"):
+                        cur_list = list(merged_prov.get(pk) or [])
+                        for item in (new_prov.get(pk) or []):
+                            if item and item not in cur_list:
+                                cur_list.append(item)
+                        merged_prov[pk] = cur_list
+                    c.execute(
+                        """
+                        UPDATE shared_normalized_entities
+                        SET attributes_json=?, provenance_json=?, last_seen_run_id=?, last_seen_at=?
+                        WHERE project_id=? AND entity_type=? AND canonical_id=?
+                        """,
+                        (
+                            json.dumps(merged_attrs, sort_keys=True),
+                            json.dumps(merged_prov, sort_keys=True),
+                            str(run_id or row["first_seen_run_id"] or ""),
+                            now,
+                            pid,
+                            etype,
+                            cid,
+                        ),
+                    )
+                written += 1
+        return written
+
+    def get_shared_entities(
+        self,
+        *,
+        project_id: str = "",
+        entity_type: str = "",
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        pid = str(project_id or self._current_project_id())
+        try:
+            with self._conn() as c:
+                if entity_type:
+                    rows = c.execute(
+                        "SELECT * FROM shared_normalized_entities WHERE project_id=? AND entity_type=? ORDER BY last_seen_at DESC LIMIT ?",
+                        (pid, entity_type, int(limit)),
+                    ).fetchall()
+                else:
+                    rows = c.execute(
+                        "SELECT * FROM shared_normalized_entities WHERE project_id=? ORDER BY entity_type ASC, last_seen_at DESC LIMIT ?",
+                        (pid, int(limit)),
+                    ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            for col_j, key_j in (("attributes_json", "attributes"), ("provenance_json", "provenance")):
+                try:
+                    d[key_j] = json.loads(d.pop(col_j) or "{}")
+                except Exception:
+                    d[key_j] = {}
+            out.append(d)
+        return out
+
+    def get_shared_entity_counts(self, *, project_id: str = "") -> dict[str, int]:
+        pid = str(project_id or self._current_project_id())
+        counts: dict[str, int] = {}
+        try:
+            with self._conn() as c:
+                rows = c.execute(
+                    "SELECT entity_type, COUNT(*) AS cnt FROM shared_normalized_entities WHERE project_id=? GROUP BY entity_type",
+                    (pid,),
+                ).fetchall()
+                for r in rows:
+                    counts[str(r["entity_type"])] = int(r["cnt"])
+        except sqlite3.OperationalError:
+            return {}
+        return counts
+
+    def record_normalized_tool_records(
+        self,
+        *,
+        exec_id: str,
+        tool_id: str,
+        agent_id: str,
+        bundle: dict[str, list[dict[str, Any]]],
+        project_id: str = "",
+        run_id: str = "",
+    ) -> int:
+        pid = str(project_id or self._current_project_id())
+        now = utc_now()
+        total = 0
+        with self.transaction() as c:
+            for rtype, items in (bundle or {}).items():
+                if not isinstance(items, list):
+                    continue
+                for idx, payload in enumerate(items):
+                    rid = f"NTR-{exec_id}-{rtype[:6].upper()}-{idx:04d}"
+                    c.execute(
+                        """
+                        INSERT OR REPLACE INTO normalized_tool_records (
+                            record_id, project_id, run_id, exec_id, tool_id, agent_id,
+                            record_type, payload_json, created_at
+                        ) VALUES (?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            rid,
+                            pid,
+                            str(run_id or ""),
+                            str(exec_id),
+                            str(tool_id),
+                            str(agent_id),
+                            str(rtype),
+                            json.dumps(payload, sort_keys=True),
+                            now,
+                        ),
+                    )
+                    total += 1
+        return total
+
+    def get_normalized_tool_records(
+        self,
+        *,
+        project_id: str = "",
+        record_type: str = "",
+        exec_id: str = "",
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        pid = str(project_id or self._current_project_id())
+        clauses = ["project_id=?"]
+        params: list[Any] = [pid]
+        if record_type:
+            clauses.append("record_type=?")
+            params.append(record_type)
+        if exec_id:
+            clauses.append("exec_id=?")
+            params.append(exec_id)
+        params.append(int(limit))
+        try:
+            with self._conn() as c:
+                rows = c.execute(
+                    f"SELECT * FROM normalized_tool_records WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT ?",
+                    tuple(params),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["payload"] = json.loads(d.pop("payload_json") or "{}")
+            except Exception:
+                d["payload"] = {}
+            out.append(d)
+        return out
+
+    def upsert_cli_scheduler_job(self, job: dict[str, Any]) -> dict[str, Any]:
+        jid = str(job.get("job_id") or new_id("JOB"))
+        pid = str(job.get("project_id") or self._current_project_id())
+        now = utc_now()
+        with self._conn() as c:
+            c.execute(
+                """
+                INSERT INTO cli_tool_scheduler_jobs (
+                    job_id, scheduler_id, project_id, run_id, tool_id, agent_id,
+                    target, execution_mode, argv_json, dependencies_json, dedup_key,
+                    priority, max_retries, attempt_count, status, exec_id, error_reason,
+                    result_json, created_at, started_at, completed_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    attempt_count=excluded.attempt_count,
+                    status=excluded.status,
+                    exec_id=excluded.exec_id,
+                    error_reason=excluded.error_reason,
+                    result_json=excluded.result_json,
+                    started_at=CASE WHEN excluded.started_at != '' THEN excluded.started_at ELSE cli_tool_scheduler_jobs.started_at END,
+                    completed_at=excluded.completed_at
+                """,
+                (
+                    jid,
+                    str(job.get("scheduler_id") or "SCHED-DEFAULT"),
+                    pid,
+                    str(job.get("run_id") or ""),
+                    str(job.get("tool_id") or ""),
+                    str(job.get("agent_id") or ""),
+                    str(job.get("target") or ""),
+                    str(job.get("execution_mode") or "authorized_low_impact"),
+                    json.dumps(list(job.get("argv") or [])),
+                    json.dumps(list(job.get("dependencies") or [])),
+                    str(job.get("dedup_key") or ""),
+                    int(job.get("priority") if job.get("priority") is not None else 50),
+                    int(job.get("max_retries") or 0),
+                    int(job.get("attempt_count") or 0),
+                    str(job.get("status") or "queued"),
+                    str(job.get("exec_id") or ""),
+                    str(job.get("error_reason") or ""),
+                    json.dumps(job.get("result") or {}),
+                    str(job.get("created_at") or now),
+                    str(job.get("started_at") or ""),
+                    str(job.get("completed_at") or ""),
+                ),
+            )
+        out = dict(job)
+        out["job_id"] = jid
+        return out
+
+    def get_cli_scheduler_jobs(
+        self,
+        *,
+        project_id: str = "",
+        scheduler_id: str = "",
+        status: str = "",
+    ) -> list[dict[str, Any]]:
+        pid = str(project_id or self._current_project_id())
+        clauses = ["project_id=?"]
+        params: list[Any] = [pid]
+        if scheduler_id:
+            clauses.append("scheduler_id=?")
+            params.append(scheduler_id)
+        if status:
+            clauses.append("status=?")
+            params.append(status)
+        try:
+            with self._conn() as c:
+                rows = c.execute(
+                    f"SELECT * FROM cli_tool_scheduler_jobs WHERE {' AND '.join(clauses)} ORDER BY priority DESC, created_at ASC",
+                    tuple(params),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            for sc, dk, df in (
+                ("argv_json", "argv", []),
+                ("dependencies_json", "dependencies", []),
+                ("result_json", "result", {}),
+            ):
+                try:
+                    d[dk] = json.loads(d.pop(sc) or json.dumps(df))
+                except Exception:
+                    d[dk] = df
+            out.append(d)
+        return out
+
+    def save_cli_scheduler_checkpoint(self, cp: dict[str, Any]) -> None:
+        sid = str(cp.get("scheduler_id") or "SCHED-DEFAULT")
+        pid = str(cp.get("project_id") or self._current_project_id())
+        with self._conn() as c:
+            c.execute(
+                """
+                INSERT OR REPLACE INTO cli_tool_scheduler_checkpoints (
+                    scheduler_id, project_id, run_id, state, paused, cancelled,
+                    counters_json, job_order_json, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    sid,
+                    pid,
+                    str(cp.get("run_id") or ""),
+                    str(cp.get("state") or "idle"),
+                    1 if cp.get("paused") else 0,
+                    1 if cp.get("cancelled") else 0,
+                    json.dumps(cp.get("counters") or {}),
+                    json.dumps(list(cp.get("job_order") or [])),
+                    utc_now(),
+                ),
+            )
+
+    def load_cli_scheduler_checkpoint(self, scheduler_id: str, *, project_id: str = "") -> dict[str, Any] | None:
+        pid = str(project_id or self._current_project_id())
+        try:
+            with self._conn() as c:
+                row = c.execute(
+                    "SELECT * FROM cli_tool_scheduler_checkpoints WHERE scheduler_id=? AND project_id=?",
+                    (scheduler_id, pid),
+                ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if row is None:
+            return None
+        d = dict(row)
+        d["paused"] = bool(d.get("paused"))
+        d["cancelled"] = bool(d.get("cancelled"))
+        try:
+            d["counters"] = json.loads(d.pop("counters_json") or "{}")
+        except Exception:
+            d["counters"] = {}
+        try:
+            d["job_order"] = json.loads(d.pop("job_order_json") or "[]")
+        except Exception:
+            d["job_order"] = []
+        return d
+
+    # ==========================================================================
+    # Phase 4.9.1 — Dynamic Target Profile, Hypotheses, Coverage & Telemetry DB
+    # ==========================================================================
+
+    def save_dynamic_target_profile(self, profile: dict[str, Any], *, project_id: str = "", run_id: str = "") -> None:
+        pid = str(project_id or self._current_project_id())
+        with self._conn() as c:
+            c.execute(
+                """
+                INSERT OR REPLACE INTO dynamic_target_profiles (project_id, run_id, profile_json, updated_at)
+                VALUES (?,?,?,?)
+                """,
+                (pid, str(run_id or ""), json.dumps(profile, sort_keys=True), utc_now()),
+            )
+
+    def load_dynamic_target_profile(self, *, project_id: str = "") -> dict[str, Any] | None:
+        pid = str(project_id or self._current_project_id())
+        try:
+            with self._conn() as c:
+                row = c.execute("SELECT profile_json FROM dynamic_target_profiles WHERE project_id=?", (pid,)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if not row:
+            return None
+        try:
+            return json.loads(row["profile_json"] or "{}")
+        except Exception:
+            return None
+
+    def upsert_structured_hypothesis_v491(self, hyp: dict[str, Any], *, project_id: str = "", run_id: str = "") -> dict[str, Any]:
+        hid = str(hyp.get("hypothesis_id") or new_id("HYP"))
+        pid = str(project_id or hyp.get("project_id") or self._current_project_id())
+        now = utc_now()
+        rec = dict(hyp)
+        rec["hypothesis_id"] = hid
+        rec["project_id"] = pid
+        with self._conn() as c:
+            c.execute(
+                """
+                INSERT OR REPLACE INTO structured_hypotheses_v491 (
+                    hypothesis_id, project_id, run_id, associated_asset, security_control,
+                    applicable_methodology, confidence_level, verification_status,
+                    final_disposition, payload_json, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    hid,
+                    pid,
+                    str(run_id or hyp.get("run_id") or ""),
+                    str(hyp.get("associated_asset") or ""),
+                    str(hyp.get("security_control_under_assessment") or ""),
+                    str(hyp.get("applicable_methodology") or ""),
+                    float(hyp.get("confidence_level") or 0.0),
+                    str(hyp.get("verification_status") or "UNVERIFIED"),
+                    str(hyp.get("final_disposition") or "OPEN"),
+                    json.dumps(rec, sort_keys=True),
+                    now,
+                ),
+            )
+        return rec
+
+    def get_structured_hypotheses_v491(self, *, project_id: str = "", disposition: str = "") -> list[dict[str, Any]]:
+        pid = str(project_id or self._current_project_id())
+        try:
+            with self._conn() as c:
+                if disposition:
+                    rows = c.execute(
+                        "SELECT payload_json FROM structured_hypotheses_v491 WHERE project_id=? AND final_disposition=? ORDER BY updated_at DESC",
+                        (pid, disposition),
+                    ).fetchall()
+                else:
+                    rows = c.execute(
+                        "SELECT payload_json FROM structured_hypotheses_v491 WHERE project_id=? ORDER BY updated_at DESC",
+                        (pid,),
+                    ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                out.append(json.loads(r["payload_json"] or "{}"))
+            except Exception:
+                continue
+        return out
+
+    def upsert_standards_coverage_rows(self, rows_data: list[dict[str, Any]], *, project_id: str = "") -> int:
+        if not rows_data:
+            return 0
+        pid = str(project_id or self._current_project_id())
+        now = utc_now()
+        with self.transaction() as c:
+            for r in rows_data:
+                c.execute(
+                    """
+                    INSERT OR REPLACE INTO standards_coverage_matrix (
+                        project_id, category_or_methodology, coverage_state,
+                        standard_refs_json, evidence_refs_json, reason, updated_at
+                    ) VALUES (?,?,?,?,?,?,?)
+                    """,
+                    (
+                        pid,
+                        str(r.get("category_or_methodology") or ""),
+                        str(r.get("coverage_state") or "NOT_ASSESSED"),
+                        json.dumps(list(r.get("standard_refs") or [])),
+                        json.dumps(list(r.get("evidence_refs") or [])),
+                        str(r.get("reason") or ""),
+                        now,
+                    ),
+                )
+        return len(rows_data)
+
+    def get_standards_coverage_matrix(self, *, project_id: str = "") -> list[dict[str, Any]]:
+        pid = str(project_id or self._current_project_id())
+        try:
+            with self._conn() as c:
+                rows = c.execute(
+                    "SELECT * FROM standards_coverage_matrix WHERE project_id=? ORDER BY category_or_methodology ASC",
+                    (pid,),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            for sc, dk in (("standard_refs_json", "standard_refs"), ("evidence_refs_json", "evidence_refs")):
+                try:
+                    d[dk] = json.loads(d.pop(sc) or "[]")
+                except Exception:
+                    d[dk] = []
+            d["applicable"] = str(d.get("coverage_state") or "") != "NOT_APPLICABLE"
+            out.append(d)
+        return out
+
+    def record_reasoning_decision_telemetry(self, rec: dict[str, Any], *, project_id: str = "", run_id: str = "") -> dict[str, Any]:
+        did = str(rec.get("decision_id") or new_id("DEC"))
+        pid = str(project_id or rec.get("project_id") or self._current_project_id())
+        now = str(rec.get("created_at") or utc_now())
+        full_rec = dict(rec)
+        full_rec["decision_id"] = did
+        full_rec["project_id"] = pid
+        full_rec["created_at"] = now
+        with self._conn() as c:
+            c.execute(
+                """
+                INSERT OR REPLACE INTO reasoning_decision_telemetry (
+                    decision_id, project_id, run_id, current_objective, current_agent,
+                    selected_methodology, selected_tool, concise_rationale, evidence_refs_json,
+                    hypothesis_status, tool_execution_status, policy_decision, remaining_budget,
+                    coverage_progress, verification_progress, completion_state, payload_json, created_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    did,
+                    pid,
+                    str(run_id or rec.get("run_id") or ""),
+                    str(rec.get("current_assessment_objective") or ""),
+                    str(rec.get("current_agent") or "AG-01"),
+                    str(rec.get("selected_methodology") or ""),
+                    str(rec.get("selected_tool") or ""),
+                    str(rec.get("concise_selection_rationale") or ""),
+                    json.dumps(list(rec.get("supporting_evidence_references") or [])),
+                    str(rec.get("current_hypothesis_status") or ""),
+                    str(rec.get("tool_execution_status") or ""),
+                    str(rec.get("policy_decision") or ""),
+                    int(rec.get("remaining_execution_budget") or 0),
+                    str(rec.get("coverage_progress") or ""),
+                    str(rec.get("verification_progress") or ""),
+                    str(rec.get("completion_state") or ""),
+                    json.dumps(full_rec, sort_keys=True),
+                    now,
+                ),
+            )
+        return full_rec
+
+    def get_reasoning_decision_telemetry(self, *, project_id: str = "", limit: int = 150) -> list[dict[str, Any]]:
+        pid = str(project_id or self._current_project_id())
+        try:
+            with self._conn() as c:
+                rows = c.execute(
+                    "SELECT payload_json FROM reasoning_decision_telemetry WHERE project_id=? ORDER BY created_at DESC LIMIT ?",
+                    (pid, int(limit)),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                out.append(json.loads(r["payload_json"] or "{}"))
+            except Exception:
+                continue
+        return out
+
+
+import threading
+
+_PROJECTS_LIST_CACHE_LOCK = threading.Lock()
+_PROJECTS_LIST_CACHE: dict[str, tuple[float, tuple[int, int], list[dict[str, Any]]]] = {}
+
 
 def list_all_projects() -> list[dict[str, Any]]:
+    """
+    Read-only enumeration of enterprise projects without mutating SQLite `state.db`
+    or project directory mtimes (prevents WAL checkpoint write-side mtime shuffling).
+    """
     if not PROJECTS_ROOT.is_dir():
         return []
-    out = []
-    for child in sorted(PROJECTS_ROOT.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-        if child.is_dir() and (child / "state.db").is_file():
-            store = AssessmentStateStore(child)
-            proj = store.load_project()
-            if proj:
-                proj["project_dir"] = str(child)
-                proj["completed_phases"] = sorted(store.completed_phase_ids())
-                out.append(proj)
+    root_key = str(PROJECTS_ROOT.resolve())
+    pdirs: list[tuple[float, Path]] = []
+    max_mtime_ns = 0
+    for child in PROJECTS_ROOT.iterdir():
+        if not child.is_dir() or child.name.startswith("_"):
+            continue
+        db_p = child / "state.db"
+        if not db_p.is_file():
+            continue
+        try:
+            st = db_p.stat()
+            if st.st_mtime_ns > max_mtime_ns:
+                max_mtime_ns = st.st_mtime_ns
+            pdirs.append((st.st_mtime, child))
+        except OSError:
+            continue
+
+    sig = (len(pdirs), max_mtime_ns)
+    now_m = time.monotonic()
+    with _PROJECTS_LIST_CACHE_LOCK:
+        hit = _PROJECTS_LIST_CACHE.get(root_key)
+        if hit is not None and (now_m - hit[0]) < 3.0 and hit[1] == sig:
+            return [dict(p) for p in hit[2]]
+
+    pdirs.sort(key=lambda item: item[0], reverse=True)
+    out: list[dict[str, Any]] = []
+    for db_mtime, child in pdirs:
+        store = AssessmentStateStore(child, read_only=True)
+        proj = store.load_project()
+        if proj:
+            proj = dict(proj)
+            proj["project_dir"] = str(child)
+            proj["completed_phases"] = sorted(store.completed_phase_ids())
+            ts_str = str(proj.get("updated_at") or proj.get("created_at") or "").strip()
+            sort_ts = db_mtime
+            if ts_str:
+                try:
+                    sort_ts = datetime.datetime.fromisoformat(ts_str.replace("Z", "+00:00")).timestamp()
+                except ValueError:
+                    sort_ts = db_mtime
+            proj["_sort_ts"] = sort_ts
+            out.append(proj)
+
+    out.sort(key=lambda p: float(p.pop("_sort_ts", 0.0)), reverse=True)
+    with _PROJECTS_LIST_CACHE_LOCK:
+        _PROJECTS_LIST_CACHE[root_key] = (time.monotonic(), sig, [dict(p) for p in out])
     return out

@@ -57,9 +57,16 @@ _MAGIC_SIGNATURES: tuple[tuple[bytes, str, str], ...] = (
     (b"%PDF-", "pdf_document", "digital_forensics"),
     (b"\x27\x05\x19\x56", "uimage_firmware", "reverse_engineering"),
     (b"SQLite format 3\x00", "sqlite3_database", "digital_forensics"),
+    (b"\x37\x7f\x06\x82", "sqlite_wal", "digital_forensics"),
+    (b"\x37\x7f\x06\x83", "sqlite_wal", "digital_forensics"),
+    (b"\x00asm", "wasm_binary", "reverse_engineering"),
+    (b"\xca\xfe\xba\xbe", "java_class", "reverse_engineering"),
+    (b"dex\n", "dex_bytecode", "reverse_engineering"),
     (b"\xfe\xed\xfa\xcf", "macho_binary", "reverse_engineering"),
     (b"\xcf\xfa\xed\xfe", "macho_binary", "reverse_engineering"),
 )
+
+MAX_INSPECTION_CACHE = 128
 
 
 class CTFChallengeAnalyzer:
@@ -152,6 +159,12 @@ class CTFChallengeAnalyzer:
                         sig_kind = "ascii_text"
                         sample_text = raw_bytes[:32768].decode("utf-8", errors="ignore")
                         local_inds.append("text_artifact")
+                        ws_lines = sum(
+                            1 for ln in sample_text.splitlines()
+                            if (len(ln) - len(ln.rstrip(" \t"))) >= 2 and set(ln[len(ln.rstrip(" \t")):]) <= {" ", "\t"}
+                        )
+                        if ws_lines >= 4 or re.search(r"^[ \t]{16,}$", sample_text, re.M):
+                            local_inds.append("whitespace_stego")
                         if re.search(r"^[A-Za-z0-9+/=\s]{16,}$", sample_text.strip()):
                             local_inds.append("base64")
                         if re.search(r"^[0-9a-fA-F\s]{16,}$", sample_text.strip()):
@@ -194,6 +207,40 @@ class CTFChallengeAnalyzer:
 
             # Detect corrupt image/archive header mismatches (e.g. .png extension without PNG magic!)
             ext = p.suffix.lower()
+            name_low = p.name.lower()
+            if ext == ".wasm" or sig_kind == "wasm_binary":
+                local_inds.append("wasm")
+            elif ext == ".class" or sig_kind == "java_class":
+                local_inds.append("java_class")
+            elif ext == ".apk":
+                local_inds.append("apk")
+            elif ext == ".dex" or sig_kind == "dex_bytecode":
+                local_inds.append("dex")
+            elif ext == ".wal" or name_low.endswith("-wal") or sig_kind == "sqlite_wal":
+                local_inds.append("sqlite_wal")
+            elif ext in (".yaml", ".yml", ".tf") or name_low.startswith("dockerfile"):
+                local_inds.append("cloud_config")
+                if name_low.startswith("dockerfile"):
+                    local_inds.append("dockerfile")
+            elif ext in (".bf", ".b", ".ook"):
+                local_inds.append("esolang_bf_ook")
+            if ".git" in p.parts:
+                local_inds.append("git_artifact")
+            if is_text and sample_text:
+                if "Ook." in sample_text or "Ook!" in sample_text or "Ook?" in sample_text:
+                    local_inds.append("esolang_bf_ook")
+                else:
+                    _bf_stripped = sample_text.strip()
+                    if len(_bf_stripped) >= 12 and sum(1 for ch in _bf_stripped if ch in "><+-.,[]") / len(_bf_stripped) >= 0.85:
+                        local_inds.append("esolang_bf_ook")
+                if ("apiVersion:" in sample_text and "kind:" in sample_text) or ('"Statement"' in sample_text and ('"Effect"' in sample_text or '"Action"' in sample_text)) or ("FROM " in sample_text and ("RUN " in sample_text or "ENV " in sample_text or "CMD " in sample_text)):
+                    local_inds.append("cloud_config")
+                    if '"Statement"' in sample_text and ('"Effect"' in sample_text or '"Action"' in sample_text):
+                        local_inds.append("iam_policy")
+                    if "FROM " in sample_text and ("RUN " in sample_text or "ENV " in sample_text or "CMD " in sample_text):
+                        local_inds.append("dockerfile")
+                if sample_text.lstrip().startswith("ref: refs/") or re.search(r"\[core\]\s+repositoryformatversion", sample_text):
+                    local_inds.append("git_artifact")
             is_corrupt_header = (
                 (ext == ".png" and sig_kind not in ("png_image",))
                 or (ext in (".jpg", ".jpeg") and sig_kind not in ("jpeg_image",))
@@ -216,7 +263,7 @@ class CTFChallengeAnalyzer:
                 "is_corrupt_header": is_corrupt_header,
                 "text_preview": sample_text[:1200] if is_text else "",
             }
-            while len(self._INSPECTION_CACHE) >= 128:
+            while len(self._INSPECTION_CACHE) >= MAX_INSPECTION_CACHE:
                 self._INSPECTION_CACHE.pop(next(iter(self._INSPECTION_CACHE)))
             self._INSPECTION_CACHE[cache_key] = {"info": dict(info), "local_indicators": list(local_inds)}
             indicators.extend(local_inds)
@@ -316,6 +363,9 @@ class CTFChallengeAnalyzer:
                 if any(ch in tp for ch in ("\u200b", "\u200c", "\u200d", "\ufeff")):
                     scores["steganography"] += 6.5
                     reasons.append(f"Text artifact {art['name']} contains zero-width Unicode characters -> steganography (+6.5)")
+                elif "whitespace_stego" in indicators:
+                    scores["steganography"] += 7.0
+                    reasons.append(f"Text artifact {art['name']} contains trailing/pure whitespace binary stego -> steganography (+7.0)")
                 elif any(k in tp for k in ("String.fromCharCode", "atob(", "function verify", "def check_flag")):
                     scores["reverse_engineering"] += 5.5
                     reasons.append(f"Script artifact {art['name']} contains obfuscated verification logic -> reverse_engineering (+5.5)")
@@ -335,6 +385,15 @@ class CTFChallengeAnalyzer:
             elif art.get("name", "").lower().endswith(".pyc"):
                 scores["reverse_engineering"] += 6.5
                 reasons.append(f"Python bytecode artifact {art['name']} -> reverse_engineering (+6.5)")
+            elif sk in ("wasm_binary", "java_class", "dex_bytecode") or art.get("extension") in (".wasm", ".class", ".apk", ".dex"):
+                scores["reverse_engineering"] += 6.5
+                reasons.append(f"Bytecode/VM artifact {art['name']} ({sk}) -> reverse_engineering (+6.5)")
+            elif sk == "sqlite_wal" or art.get("extension") == ".wal" or art.get("name", "").lower().endswith("-wal"):
+                scores["digital_forensics"] += 6.5
+                reasons.append(f"SQLite WAL artifact {art['name']} -> digital_forensics (+6.5)")
+            elif "git_artifact" in indicators and ".git" in str(art.get("path", "")):
+                scores["digital_forensics"] += 5.5
+                reasons.append(f"Git repository artifact {art['name']} -> digital_forensics (+5.5)")
 
         # 3. Description behavioral keywords (never title alone!)
         kw_map = {

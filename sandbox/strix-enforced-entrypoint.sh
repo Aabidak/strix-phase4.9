@@ -244,6 +244,30 @@ if [ "${STRIX_NETWORK_MODE:-none}" = "bridge" ] && [ "${STRIX_CAIDO_MODE:-bridge
     export STRIX_EGRESS_ENFORCED="1"
     export NO_PROXY="localhost,127.0.0.1,::1"
     export no_proxy="localhost,127.0.0.1,::1"
+    if [ -n "${STRIX_LOOPBACK_RELAY_PORTS:-}" ] && command -v socat >/dev/null 2>&1; then
+        _hosts_tmp="$(mktemp 2>/dev/null || echo /tmp/strix_hosts.tmp)"
+        grep -v 'host\.docker\.internal' /etc/hosts > "$_hosts_tmp" 2>/dev/null || true
+        printf '127.0.0.2 host.docker.internal\n' >> "$_hosts_tmp"
+        if [ "$(id -u)" = "0" ]; then
+            cat "$_hosts_tmp" > /etc/hosts 2>/dev/null || true
+        else
+            sudo -n sh -c "cat '$_hosts_tmp' > /etc/hosts" 2>/dev/null || true
+        fi
+        rm -f "$_hosts_tmp" 2>/dev/null || true
+        IFS=',' read -ra _lb_ports <<< "${STRIX_LOOPBACK_RELAY_PORTS}"
+        for _lb_p in "${_lb_ports[@]}"; do
+            if [ -n "$_lb_p" ]; then
+                nohup socat "TCP-LISTEN:${_lb_p},bind=127.0.0.2,reuseaddr,fork" "PROXY:127.0.0.1:host.docker.internal:${_lb_p},proxyport=${LOCAL_PROXY_PORT}" </dev/null >>"$BRIDGE_LOG" 2>&1 &
+                for _w in $(seq 1 20); do
+                    if (exec 3<>"/dev/tcp/127.0.0.2/${_lb_p}") 2>/dev/null; then
+                        exec 3>&- 2>/dev/null || true
+                        break
+                    fi
+                    sleep 0.05
+                done
+            fi
+        done
+    fi
     if [ "$#" -gt 0 ]; then
         exec "$@"
     fi

@@ -2,7 +2,7 @@
 """
 STRIX Phase 4.9 — Transactional Multi-Domain Defensive Knowledge Ingestion,
 Deduplication, Provenance Audit & Crosswalk Expansion Pipeline
-(`$STRIX_HOME/nexus/phase49_knowledge_ingestor.py`).
+(`$STRIX_CTF_HOME/nexus/phase49_knowledge_ingestor.py`).
 
 Safety & Quality Guarantees (Sections 15, 18, 22, 24):
   - Transactionally extends `dual_kb_index.db` (`BEGIN IMMEDIATE`) without deleting or
@@ -18,7 +18,6 @@ Safety & Quality Guarantees (Sections 15, 18, 22, 24):
   - Verifies zero broken `kb_relationships` target IDs before committing.
 """
 from __future__ import annotations
-import os
 
 import datetime
 import hashlib
@@ -30,7 +29,7 @@ from typing import Any
 
 import yaml
 
-STRIX_ROOT = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_ROOT = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 DUAL_KB_DB = STRIX_ROOT / "external_knowledge" / "dual_kb_index.db"
 STRIX_KB_DB = STRIX_ROOT / "knowledge-base" / "strix_kb.db"
 RESEARCH_P49 = STRIX_ROOT / "research" / "phase49"
@@ -176,7 +175,7 @@ def _build_kb_record(
 
 def harvest_phase49_records() -> tuple[list[dict[str, Any]], list[tuple[str, str, str, str, str, str, float]], list[tuple[str, str, str, str, float, int, str]], dict[str, Any]]:
     """
-    Parse real cloned repositories in `$STRIX_HOME/research/phase49/` into
+    Parse real cloned repositories in `$STRIX_CTF_HOME/research/phase49/` into
     normalized defensive KB records, `kb_crosswalk` tuples, and `kb_relationships` edges.
     """
     rmeta = _load_repo_meta_by_slug()

@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en" data-strix-theme="black-diamond" data-density="comfortable">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STRIX Hybrid CTF Dashboard — V1.0.0</title>
+  <link rel="icon" type="image/png" href="/enterprise-ui/strix-favicon.png?v=8.2.2" />
+  <!-- Zero-FOUC Theme Bootstrap (externalized for strict CSP script-src 'self') -->
+  <script src="/enterprise-ui/theme-boot.js?v=8.2.2"></script>
+  <link rel="stylesheet" href="/enterprise-ui/strix-themes.css?v=8.2.2" />
+  <link rel="stylesheet" href="/enterprise-ui/app.css?v=8.2.2" />
+  <link rel="stylesheet" href="/enterprise-ui/design-system.css?v=8.2.2" />
+</head>
+<body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+  <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
+
+  <div id="app-shell" class="app-shell">
+    <!-- BRAND CORNER -->
+    <div class="shell-brand">
+      <a href="#overview" class="brand-lockup" data-nav="overview" aria-label="STRIX Overview">
+        <img src="/enterprise-ui/strix-logo-full.png?v=8.2.2" alt="STRIX" class="brand-logo-full" />
+        <img src="/enterprise-ui/strix-logo-mark.png?v=8.2.2" alt="STRIX" class="brand-logo-mark" loading="lazy" decoding="async" />
+      </a>
+      <button type="button" id="btn-sidebar-collapse" class="icon-btn" title="Collapse or expand sidebar" aria-label="Toggle sidebar">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+      </button>
+    </div>
+
+    <!-- UNIFIED TOP HEADER -->
+    <header class="shell-header" role="banner">
+      <div class="header-left">
+        <button type="button" id="btn-mobile-nav" class="icon-btn mobile-nav-btn" aria-label="Open navigation menu" aria-expanded="false">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+
+        <label class="header-selector">
+          <span>Workspace</span>
+          <select id="workspace-select" class="header-select" aria-label="Select Workspace">
+            <option value="ctf-ops" selected>CTF Operations</option>
+            <option value="enterprise-soc">Security Ops</option>
+            <option value="bug-bounty">Bug Bounty Ops</option>
+            <option value="ctf-lab">CTF &amp; Research Lab</option>
+          </select>
+        </label>
+
+        <div class="header-selector project-picker-wrap" id="project-picker-wrap">
+          <span id="project-picker-field-lbl">Project</span>
+          <button type="button" id="project-picker-btn" class="project-picker-btn" aria-haspopup="dialog" aria-expanded="false" title="Select assessment project">
+            <span id="project-picker-dot" class="live-blink-dot" style="display:none;" aria-hidden="true"></span>
+            <span id="project-picker-label" class="project-picker-label">Loading projects...</span>
+            <span id="project-picker-live-pill" class="proj-live-pill" style="display:none;">LIVE</span>
+            <span class="project-picker-caret" aria-hidden="true"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></span>
+          </button>
+          <div id="project-picker-menu" class="project-picker-menu" role="region" aria-label="Assessment Projects Selector"></div>
+          <select id="project-select" class="sr-only" aria-label="Select Assessment Project"></select>
+        </div>
+
+        <button type="button" id="btn-global-search" class="global-search-trigger" title="Open global search (Ctrl+K)">
+          <span class="search-btn-inner">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <span class="search-btn-text">Search</span>
+          </span>
+          <span class="kbd-chip">Ctrl K</span>
+        </button>
+
+        <button type="button" id="btn-hdr-report-designer" class="hdr-studio-pill" title="Open 10-Template Report Designer &amp; PoC Export Studio">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span>Report Designer</span>
+        </button>
+      </div>
+
+      <div class="header-right">
+        <div id="live-conn-pill" class="conn-pill" title="Consolidated SSE telemetry stream status" role="status" aria-live="polite">
+          <span class="conn-dot" aria-hidden="true"></span>
+          <span id="live-conn-label">Connecting</span>
+        </div>
+
+        <button type="button" id="btn-density-toggle" class="icon-btn" title="Toggle regular / compact layout density" aria-label="Toggle layout density" aria-pressed="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="18" height="4" rx="1"/></svg>
+        </button>
+
+        <button type="button" id="btn-presentation-toggle" class="icon-btn" title="Toggle Enterprise Presentation Mode" aria-label="Toggle Presentation Mode">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+        </button>
+
+        <button type="button" id="btn-quick-theme" class="icon-btn" popovertarget="theme-popover" title="Switch Theme (10 Dark + Daylight Clarity Light)" aria-label="Quick Theme Selector" aria-haspopup="menu" aria-expanded="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        </button>
+
+        <button type="button" id="btn-notifications" class="icon-btn" popovertarget="notif-popover" title="Notifications &amp; Live Alerts" aria-label="Notifications" aria-haspopup="dialog" aria-expanded="false">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          <span id="notif-dot" class="icon-btn-dot" hidden></span>
+        </button>
+
+        <button type="button" id="btn-help" class="icon-btn" title="Keyboard Shortcuts &amp; Platform Help" aria-label="Help">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </button>
+
+        <button type="button" id="btn-user-menu" class="user-pill" title="Operator profile &amp; preferences">
+          <span class="user-avatar" aria-hidden="true">K</span>
+          <span style="display:flex;flex-direction:column;align-items:flex-start;line-height:1.1;">
+            <span style="font-weight:600;font-size:11.5px;">kali</span>
+            <span style="font-size:10px;color:var(--text-muted);">Security Ops</span>
+          </span>
+        </button>
+      </div>
+    </header>
+
+    <!-- UNIFIED LEFT SIDEBAR -->
+    <aside class="shell-sidebar" aria-label="Primary Sidebar Navigation">
+      <div class="sidebar-version-row">
+        <span class="version-badge" title="STRIX Hybrid CTF V1 (Strix_Hybrid-CTF_V1)"><strong>V1.0.0</strong> <span>|</span> Hybrid CTF V1</span>
+        <span id="sidebar-run-pill" class="mono muted-xs">—</span>
+      </div>
+
+      <nav id="sidebar-nav" class="sidebar-nav-scroll" aria-label="Platform Sections"></nav>
+
+      <!-- Bottom-Left Platform Status Inventory -->
+      <div id="sidebar-platform-footer" class="sidebar-platform-footer">
+        <div class="platform-footer-title">
+          <span>Platform Status</span>
+          <span id="pf-status-badge" class="badge st-online" style="font-size:10px;padding:1px 6px;">Online</span>
+        </div>
+        <div class="platform-footer-grid">
+          <div class="pf-stat"><span>Agents</span><strong id="pf-agents">62</strong></div>
+          <div class="pf-stat"><span>Tools</span><strong id="pf-tools">—</strong></div>
+          <div class="pf-stat"><span>KB Docs</span><strong id="pf-kb">—</strong></div>
+          <div class="pf-stat"><span>Methods</span><strong id="pf-methods">228</strong></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT WORKSPACE -->
+    <main id="main-content" class="shell-main" role="main" tabindex="-1">
+      <div class="presentation-banner" id="presentation-banner">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="badge st-info">Presentation Mode</span>
+          <span id="pres-banner-text">Sensitive targets &amp; identifiers redacted · Developer controls hidden</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+            <input type="checkbox" id="pres-demo-toggle" />
+            <span>Synthetic Demo Dataset (Fictional)</span>
+          </label>
+          <button type="button" id="btn-exit-presentation" class="btn btn-sm">Exit Presentation</button>
+        </div>
+      </div>
+
+      <nav id="shell-breadcrumb-bar" class="shell-breadcrumb-bar" aria-label="Breadcrumb">
+        <div class="breadcrumb-trail" id="breadcrumb-trail">
+          <a href="#overview" data-bc-nav="overview">STRIX</a>
+          <span class="breadcrumb-sep" aria-hidden="true">/</span>
+          <span class="breadcrumb-current">Overview</span>
+        </div>
+        <div class="breadcrumb-meta" id="breadcrumb-meta">
+          <span id="breadcrumb-phase-label">STRIX Hybrid CTF V1.0.0</span>
+          <span aria-hidden="true">·</span>
+          <span class="mono" id="breadcrumb-theme-name">Obsidian Precision</span>
+        </div>
+      </nav>
+
+      <div class="main-stage-stack">
+        <div id="page-container" class="page-scroll" tabindex="0">
+          <div class="state-box">
+            <h4>Initializing Hybrid STRIX CTF Platform</h4>
+            <p>Connecting to local observability endpoints...</p>
+          </div>
+        </div>
+        <!-- Preserved Legacy Visual Brain Container (mounted strictly on demand) -->
+        <div id="brain-persistent-layer" class="brain-persistent-layer" aria-hidden="true"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- QUICK THEME POPOVER (Native HTML popover="auto") -->
+  <div id="theme-popover" class="popover-menu" popover="auto" role="menu" aria-label="Quick Theme Selector"></div>
+
+  <!-- NOTIFICATIONS POPOVER (Native HTML popover="auto") -->
+  <div id="notif-popover" class="popover-menu" popover="auto" role="dialog" aria-label="Live Notifications"></div>
+
+  <!-- CONTEXTUAL DETAIL DRAWER -->
+  <div id="detail-drawer" class="drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <h3 id="drawer-title" class="card-title" style="font-size:15px;">Detail</h3>
+        <button type="button" id="btn-drawer-close" class="icon-btn" aria-label="Close drawer">&times;</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </div>
+  </div>
+
+  <!-- NATIVE DIALOG COMMAND PALETTE (Ctrl+K — Authorized Read-Only Search & Navigation) -->
+  <dialog id="cmd-palette-dialog" class="cmd-palette-dialog" aria-label="Command Palette and Authorized Search">
+    <div class="cmd-palette-head">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="search" id="cmd-palette-input" class="cmd-palette-input" placeholder="Search routes, authorized findings, docs (FTS5), knowledge base, themes..." autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="cmd-palette-list" aria-autocomplete="list" aria-label="Command palette search" />
+      <span class="kbd-chip" aria-hidden="true">ESC</span>
+      <button type="button" id="btn-cmd-palette-close" class="icon-btn" aria-label="Close command palette">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div id="cmd-palette-list" class="cmd-palette-list" role="listbox" aria-label="Search results"></div>
+    <div class="cmd-palette-foot">
+      <span id="cmd-palette-status" aria-live="polite">Read-only authorized search · Project scope enforced</span>
+      <span><kbd class="kbd-chip">↑↓</kbd> Navigate · <kbd class="kbd-chip">Enter</kbd> Open · <kbd class="kbd-chip">Esc</kbd> Close</span>
+    </div>
+  </dialog>
+
+  <!-- GLOBAL HELP MODAL -->
+  <div id="global-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-panel">
+      <div class="drawer-header">
+        <h3 id="modal-title" class="card-title" style="font-size:15px;">Platform Help</h3>
+        <button type="button" id="btn-modal-close" class="icon-btn" aria-label="Close modal">&times;</button>
+      </div>
+      <div id="modal-body" class="drawer-body"></div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/enterprise-ui/strix-theme-engine.js?v=8.2.2"></script>
+  <script src="/enterprise-ui/icons.js?v=8.2.2"></script>
+  <script src="/enterprise-ui/data-table.js?v=8.2.2"></script>
+  <script src="/enterprise-ui/telemetry-bus.js?v=8.2.2"></script>
+  <script src="/enterprise-ui/observability-views.js?v=8.2.2"></script>
+  <script src="/enterprise-ui/app.js?v=8.2.2"></script>
+</body>
+</html>

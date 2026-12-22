@@ -84,21 +84,36 @@ def _load_scope_rules(scope_path: Path | None) -> dict:
 
 def _host_allowed_for_active(host: str, primary_host: str, scope: dict) -> bool:
     h = host.strip().lower().rstrip(".")
+    prim_h = primary_host.strip().lower().rstrip(".")
     if not h:
         return False
-    if h == primary_host.strip().lower().rstrip("."):
-        return True
-    if not scope:
-        return True
-    for ex in (scope.get("excluded_assets") or []):
-        ec = str(ex).strip().lower().lstrip("*.")
+    manifest = scope.get("manifest") if isinstance(scope.get("manifest"), dict) else scope
+    if not isinstance(manifest, dict) or not manifest:
+        # Fail-closed when scope_manifest.json is absent: only the exact seed host is permitted for active probing
+        return h == prim_h
+    for ex in (manifest.get("excluded_assets") or []):
+        raw_ex = str(ex).strip().lower()
+        if not raw_ex:
+            continue
+        if raw_ex.startswith(("http://", "https://")):
+            pu = urllib.parse.urlparse(raw_ex)
+            # Path-specific exclusion does not ban entire host unless path is empty or "/"
+            if pu.path and pu.path != "/":
+                continue
+            ec = (pu.hostname or "").strip().lower().rstrip(".")
+        else:
+            ec = raw_ex.split("/", 1)[0].split(":", 1)[0].lstrip("*.").rstrip(".")
         if ec and (h == ec or h.endswith("." + ec)):
             return False
-    prim = str(scope.get("primary_domain") or "").strip().lower()
+    if h == prim_h:
+        return True
+    prim = str(manifest.get("primary_domain") or "").strip().lower().rstrip(".")
     if h == prim:
         return True
-    for sub in (scope.get("authorized_subdomains") or []):
-        sc = str(sub).strip().lower()
+    if bool(manifest.get("allow_all_subdomains", False)) and prim and h.endswith("." + prim):
+        return True
+    for sub in (manifest.get("authorized_subdomains") or []):
+        sc = str(sub).strip().lower().rstrip(".")
         if sc.startswith("*."):
             base = sc[2:]
             if h == base or h.endswith("." + base):
@@ -246,7 +261,10 @@ def main() -> int:
             "assetfinder": (["assetfinder", "--subs-only", root_domain], min(25, step_to)),
             "findomain": (["findomain", "-t", root_domain, "-q"], min(25, step_to)),
         }
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:
+        amass_bin = shutil.which("amass") or ("$STRIX_CTF_HOME/bin-tools/amass" if Path("$STRIX_CTF_HOME/bin-tools/amass").is_file() else "")
+        if amass_bin and step_to >= 10:
+            tasks["amass"] = ([amass_bin, "enum", "-d", root_domain, "-timeout", "1"], min(25, step_to))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(tasks)) as ex:
             futs = {name: ex.submit(run_cmd, cmd, None, to) for name, (cmd, to) in tasks.items()}
             for name, fut in futs.items():
                 for line in (fut.result() or "").splitlines():
@@ -285,7 +303,13 @@ def main() -> int:
     # 3. Live HTTP/HTTPS probing (httpx) + TLS posture (tlsx) — strictly on in-scope hosts only!
     probe_targets = sorted(set(in_scope_subs + [seed_url]))
     probe_input = "\n".join(probe_targets) + "\n"
-    httpx_bin = "/usr/bin/httpx-toolkit" if Path("/usr/bin/httpx-toolkit").is_file() else "httpx"
+    httpx_bin = ""
+    for _h_cand in ("/usr/bin/httpx-toolkit", "$STRIX_CTF_HOME/bin-tools/httpx", "/usr/local/bin/httpx", shutil.which("httpx") or ""):
+        if _h_cand and Path(_h_cand).is_file() and "-silent" in run_cmd([_h_cand, "-h"], timeout=4):
+            httpx_bin = _h_cand
+            break
+    if not httpx_bin:
+        httpx_bin = "/usr/bin/httpx-toolkit" if Path("/usr/bin/httpx-toolkit").is_file() else "httpx"
     httpx_raw = ""
     if rem_timeout(25) >= 4:
         httpx_raw = run_cmd(

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 STRIX Phase 4.8 — Transactional Knowledge Ingestion, Deduplication, Cross-Framework
-Crosswalk & Stale-Reference Resolution Pipeline (`$STRIX_HOME/nexus/phase48_knowledge_ingestor.py`).
+Crosswalk & Stale-Reference Resolution Pipeline (`$STRIX_CTF_HOME/nexus/phase48_knowledge_ingestor.py`).
 
 Design & Safety Invariants:
   - Extends existing `~/.strix/external_knowledge/dual_kb_index.db` transactionally (`BEGIN IMMEDIATE`)
@@ -16,8 +16,6 @@ Design & Safety Invariants:
   - Always closes every SQLite connection cleanly (zero `ResourceWarning`s).
 """
 from __future__ import annotations
-import os
-from pathlib import Path
 
 import datetime
 import hashlib
@@ -28,9 +26,9 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 DUAL_KB_DB = STRIX_HOME / "external_knowledge" / "dual_kb_index.db"
-UPSTREAM_P48 = Path("$HOME/strix-upstream/phase48")
+UPSTREAM_P48 = Path("~/strix-upstream/phase48")
 
 _CWE_RE = re.compile(r"\b(CWE-\d{1,5})\b", re.I)
 _ATTCK_RE = re.compile(r"\b(T\d{4}(?:\.\d{3})?)\b")

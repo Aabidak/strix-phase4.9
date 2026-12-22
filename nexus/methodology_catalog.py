@@ -17,6 +17,9 @@ Single authoritative catalog defining all 180 selectable Red Team security check
 
 from __future__ import annotations
 
+import os
+import re
+from pathlib import Path
 from typing import Any
 
 # Exact registered CollaborationBus defensive handlers in nexus/agents.py
@@ -209,16 +212,16 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         "subdomain_discovery",
         "Reconnaissance & Intelligence",
         "Passive subdomain discovery",
-        "Zero-touch subdomain OSINT via subfinder & passive DNS without auto-authorizing discovered hosts.",
+        "Zero-touch subdomain OSINT via subfinder, OWASP Amass OAM & passive DNS without auto-authorizing discovered hosts.",
         mode="passive",
         agents=["AG-02"],
         phases=["P02"],
         task_types=["run_recon_intelligence"],
         required_tools=["dig"],
-        optional_tools=["subfinder", "dnsx"],
+        optional_tools=["subfinder", "amass", "dnsx"],
         skills=["reconnaissance/subdomain_and_ct_enumeration", "reconnaissance/external_osint_reconnaissance"],
         scope_requirements="Primary domain in ScopeManifest; wildcard (*.domain) required to auto-probe discovered hosts.",
-        evidence_requirements="9-field subdomain_inventory JSON + redacted subfinder/dnsx SHA-256 archive.",
+        evidence_requirements="9-field subdomain_inventory JSON + redacted subfinder/amass/dnsx SHA-256 archive.",
         tested_live=True,
         recommended=True,
     ),
@@ -250,7 +253,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         phases=["P02"],
         task_types=["run_recon_intelligence"],
         required_tools=["dig"],
-        optional_tools=["dnsx"],
+        optional_tools=["dnsx", "amass"],
         skills=["reconnaissance/subdomain_and_ct_enumeration", "reconnaissance/external_osint_reconnaissance"],
         evidence_requirements="Structured DNS RR output archived with SHA-256 hash.",
         tested_live=True,
@@ -282,7 +285,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         phases=["P02"],
         task_types=["run_recon_intelligence"],
         required_tools=["subfinder"],
-        optional_tools=["openssl"],
+        optional_tools=["amass", "openssl"],
         skills=["reconnaissance/subdomain_and_ct_enumeration", "reconnaissance/external_osint_reconnaissance"],
         tested_live=True,
         recommended=True,
@@ -297,6 +300,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         phases=["P02"],
         task_types=["run_recon_intelligence"],
         required_tools=["dig"],
+        optional_tools=["amass", "subfinder"],
         skills=["reconnaissance/subdomain_and_ct_enumeration", "reconnaissance/external_osint_reconnaissance"],
         tested_live=True,
         recommended=True,
@@ -311,7 +315,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         phases=["P02"],
         task_types=["run_recon_intelligence"],
         required_tools=["dnsx"],
-        optional_tools=["dig"],
+        optional_tools=["dig", "amass"],
         dependencies=["dns_enumeration"],
         tested_live=True,
         recommended=True,
@@ -328,7 +332,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         required_tools=["whois"],
         implemented=True,
         tested_live=True,
-        optional_tools=["dnsx"],
+        optional_tools=["amass", "dnsx"],
         scope_requirements="Public domain/IP in ScopeManifest; third-party hosting infrastructure excluded from active tests.",
     ),
     _m(
@@ -859,6 +863,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         skills=["vulnerabilities/sqli_and_xss_verification_owasp"],
         dependencies=["endpoint_discovery"],
         approval_required=True,
+        tested_live=True,
     ),
     _m(
         "blind_sql_injection",
@@ -873,6 +878,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         optional_tools=["semgrep"],
         dependencies=["sql_injection"],
         approval_required=True,
+        tested_live=True,
     ),
     _m(
         "reflected_xss",
@@ -887,6 +893,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         skills=["vulnerabilities/sqli_and_xss_verification_owasp"],
         dependencies=["endpoint_discovery"],
         approval_required=True,
+        tested_live=True,
     ),
     _m(
         "stored_xss",
@@ -902,6 +909,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         dependencies=["endpoint_discovery"],
         scope_requirements="Isolated staging/lab environment or synthetic account + operator approval.",
         approval_required=True,
+        tested_live=True,
     ),
     _m(
         "dom_xss",
@@ -916,6 +924,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         skills=["vulnerabilities/cloudflare_client_side_security"],
         dependencies=["javascript_intelligence"],
         approval_required=True,
+        tested_live=True,
     ),
     _m(
         "ssrf_assessment",
@@ -930,6 +939,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         skills=["vulnerabilities/ssrf_safe_validation_assessment"],
         dependencies=["endpoint_discovery"],
         approval_required=True,
+        tested_live=True,
     ),
     _m(
         "path_traversal",
@@ -943,6 +953,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         required_tools=["strix"],
         dependencies=["endpoint_discovery"],
         approval_required=True,
+        tested_live=True,
     ),
     _m(
         "local_file_inclusion",
@@ -987,6 +998,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         skills=["vulnerabilities/file_upload_security_assessment"],
         dependencies=["endpoint_discovery"],
         approval_required=True,
+        tested_live=True,
     ),
     _m(
         "command_injection_detection",
@@ -1900,6 +1912,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         dependencies=["endpoint_discovery"],
         scope_requirements="Isolated sandbox + synthetic test accounts only.",
         approval_required=True,
+        tested_live=True,
     ),
     _m(
         "quantity_validation",
@@ -1914,6 +1927,7 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         dependencies=["endpoint_discovery"],
         scope_requirements="Isolated sandbox + synthetic test accounts only.",
         approval_required=True,
+        tested_live=True,
     ),
     _m(
         "coupon_discount_logic",
@@ -2532,6 +2546,8 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         agents=["AG-12"],
         phases=["P08"],
         task_types=["run_controlled_live_validation"],
+        required_tools=["python3"],
+        optional_tools=["httpx-toolkit"],
         skills=["reporting/cloudflare_validation_and_reporting"],
         evidence_requirements="2x live response comparison + SHA-256 archived proof.",
         tested_live=True,
@@ -2546,6 +2562,8 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         agents=["AG-12", "AG-15"],
         phases=["P08"],
         task_types=["run_controlled_live_validation", "run_offline_independent_review"],
+        required_tools=["python3"],
+        optional_tools=["httpx-toolkit"],
         skills=["reporting/cloudflare_validation_and_reporting"],
         tested_live=True,
         recommended=True,
@@ -2675,6 +2693,8 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         agents=["AG-12", "AG-15"],
         phases=["P08", "P11"],
         task_types=["run_controlled_live_validation"],
+        required_tools=["python3"],
+        optional_tools=["httpx-toolkit"],
         dependencies=["finding_reproducibility"],
         tested_live=True,
     ),
@@ -2692,6 +2712,8 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         agents=["AG-02", "AG-04", "AG-13"],
         phases=["P03", "P04"],
         task_types=["model_application_architecture"],
+        required_tools=["python3"],
+        optional_tools=["subfinder", "httpx-toolkit", "katana"],
         dependencies=["live_host_discovery"],
         estimated_intensity="Analytical / Zero-Traffic",
         tested_live=True,
@@ -2707,6 +2729,8 @@ METHODOLOGY_CATALOG: list[dict[str, Any]] = [
         agents=["AG-07", "AG-13"],
         phases=["P04", "P07"],
         task_types=["audit_identity_and_auth"],
+        required_tools=["python3"],
+        optional_tools=["httpx-toolkit", "katana", "jsluice"],
         dependencies=["endpoint_discovery"],
         estimated_intensity="Analytical / Zero-Traffic",
         tested_live=True,
@@ -3423,6 +3447,40 @@ def build_agent_team_for_methodology(m: dict[str, Any], *, max_agents: int = 5) 
     lead_ag = (m.get("agents") or ["AG-02"])[0]
     team: list[dict[str, Any]] = []
 
+    if m.get("is_extended"):
+        src = str(m.get("catalog_source") or "")
+        if src == "mobile_masvs":
+            if m.get("execution_mode") == "active":
+                team = [
+                    _stage(1, lead_ag, f"{m['label']} static artifact analysis", "run_local_sast_sca", 0),
+                    _stage(2, "AG-12", "Controlled runtime/policy verification (approval-gated)", primary_tt, 1),
+                    _stage(3, "AG-15", "Independent verification & FP review", "run_offline_independent_review", 2),
+                    _stage(4, "AG-16", "MASVS/MASTG evidence archiving", "archive_evidence", 3),
+                ]
+            else:
+                team = [
+                    _stage(1, lead_ag, f"{m['label']} static artifact & manifest audit", primary_tt, 0),
+                    _stage(2, "AG-11", "MASTG rule & CWE correlation", "retrieve_kb_guidance", 1),
+                    _stage(3, "AG-15", "Independent false-positive review", "run_offline_independent_review", 2),
+                    _stage(4, "AG-16", "MASVS/MASTG evidence archiving", "archive_evidence", 3),
+                ]
+        else:
+            if m.get("execution_mode") == "active":
+                team = [
+                    _stage(1, "AG-06", f"{m['label']} contract inspection", "audit_discovered_api_routes", 0),
+                    _stage(2, "AG-12", "Controlled schema conformance check", primary_tt, 1),
+                    _stage(3, "AG-15", "Independent verification & FP review", "run_offline_independent_review", 2),
+                    _stage(4, "AG-16", "Evidence archiving", "archive_evidence", 3),
+                ]
+            else:
+                team = [
+                    _stage(1, lead_ag, f"{m['label']} offline/config audit", primary_tt, 0),
+                    _stage(2, "AG-14", "CWE/CVE risk & impact classification", "classify_vrt_and_risk", 1),
+                    _stage(3, "AG-15", "Independent triage & FP filter", "run_offline_independent_review", 2),
+                    _stage(4, "AG-16", "Evidence archiving", "archive_evidence", 3),
+                ]
+        return team[:limit]
+
     if cat == "Reconnaissance & Intelligence":
         team = [
             _stage(1, lead_ag, f"{m['label']} discovery & probing", primary_tt, 0),
@@ -3903,4 +3961,889 @@ def get_reference_only_methodology_catalog() -> list[dict[str, Any]]:
     from nexus.phase49_reference_methodologies import get_phase49_reference_methodologies
 
     return get_phase49_reference_methodologies()
+
+
+# ==============================================================================
+# EXTENDED RUNTIME METHODOLOGY CATALOG (+36 MOBILE MASVS + 12 CLOUD/SAST = 228)
+# ==============================================================================
+
+_STAGE_BY_OP_CATEGORY: dict[str, str] = {
+    "reporting_only": "reporting",
+    "static_analysis": "static_analysis",
+    "surface_discovery": "recon",
+    "configuration_auditing": "configuration_audit",
+    "active_testing": "active_validation",
+    "passive_analysis": "passive_analysis",
+}
+
+
+def _apply_normalized_runtime_fields(
+    entry: dict[str, Any],
+    *,
+    is_extended: bool = False,
+    catalog_source: str = "core_180",
+) -> dict[str, Any]:
+    """Attach uniform normalized runtime fields (stage, modes, target_types, tools, passive/active, tier)."""
+    exec_mode = str(entry.get("execution_mode") or "passive").strip().lower()
+    if exec_mode not in ("passive", "active"):
+        exec_mode = "passive"
+    op_cat = str(entry.get("operational_category") or "passive_analysis")
+    stage = str(entry.get("stage") or _STAGE_BY_OP_CATEGORY.get(op_cat, "passive_analysis"))
+    target_types = list(dict.fromkeys(
+        str(t).strip().lower()
+        for t in (entry.get("target_types") or entry.get("supported_targets") or [])
+        if str(t).strip()
+    ))
+    tools = list(dict.fromkeys(
+        str(t).strip()
+        for t in (list(entry.get("required_tools") or []) + list(entry.get("optional_tools") or []))
+        if str(t).strip()
+    ))
+    entry["execution_mode"] = exec_mode
+    entry["stage"] = stage
+    entry["modes"] = ["passive", "full"] if exec_mode == "passive" else ["active", "full"]
+    entry["passive"] = exec_mode == "passive"
+    entry["active"] = exec_mode == "active"
+    entry["target_types"] = target_types
+    entry["supported_targets"] = list(target_types)
+    entry["tools"] = tools
+    entry["is_extended"] = bool(is_extended)
+    entry["catalog_tier"] = "extended" if is_extended else "core"
+    entry["catalog_source"] = catalog_source
+    return entry
+
+
+for _core_entry in METHODOLOGY_CATALOG:
+    _apply_normalized_runtime_fields(_core_entry, is_extended=False, catalog_source="core_180")
+
+
+EXTENDED_CATEGORIES: tuple[str, ...] = (
+    "Mobile Application Security (OWASP MASVS)",
+    "Cloud, Container & SAST Security",
+)
+
+SURFACE_TAGS_MOBILE: frozenset[str] = frozenset({
+    "mobile", "apk", "aab", "ipa", "android", "ios", "flutter", "react_native",
+    "masvs", "mastg", "mobile_app", "mobile_repo", "mobile_source",
+})
+
+SURFACE_TAGS_CLOUD_SAST: frozenset[str] = frozenset({
+    "cloud", "sast", "source", "local_repo", "repo", "code", "iac",
+    "terraform", "kubernetes", "k8s", "container", "container_image",
+    "docker", "dockerfile", "infra", "infra_source", "supply_chain",
+    "semgrep", "cloud_sast", "openapi", "api_contract",
+})
+
+_MOBILE_SURFACE_TOKENS_ALL: tuple[str, ...] = ("mobile", "apk", "ipa", "android", "ios")
+_MOBILE_RUNTIME_DYNAMIC_IDS: frozenset[str] = frozenset({
+    "masvs_auth_biometric_binding",
+    "masvs_auth_stepup_backend_enforcement",
+    "masvs_resilience_integrity_runtime_controls",
+})
+_MOBILE_OPTIONAL_TOOL_NAMES: frozenset[str] = frozenset({"keytool", "frida", "objection"})
+
+_MASVS_DOMAIN_DEFAULTS: dict[str, dict[str, Any]] = {
+    "MASVS-STORAGE": {
+        "category": "Client-Side Security",
+        "agents": ["AG-05", "AG-10"],
+        "task_types": ["run_local_sast_sca"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "custom/advanced_mobile_and_backend_api_audit", "research/semgrep_sast_rule_intelligence"],
+    },
+    "MASVS-CRYPTO": {
+        "category": "Client-Side Security",
+        "agents": ["AG-05", "AG-10"],
+        "task_types": ["run_local_sast_sca"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "appsec/cryptography_pki_and_secrets_mgmt", "custom/advanced_mobile_and_backend_api_audit"],
+    },
+    "MASVS-AUTH": {
+        "category": "Authentication & Identity Security",
+        "agents": ["AG-07", "AG-08"],
+        "task_types": ["audit_identity_and_auth", "run_local_sast_sca"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "custom/jwt_oauth_bypass", "custom/advanced_mobile_and_backend_api_audit"],
+    },
+    "MASVS-NETWORK": {
+        "category": "Network & Infrastructure Security",
+        "agents": ["AG-03", "AG-10"],
+        "task_types": ["audit_network_and_tls", "run_local_sast_sca"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "infra/ssl_tls_and_network_posture", "custom/advanced_mobile_and_backend_api_audit"],
+    },
+    "MASVS-PLATFORM": {
+        "category": "Client-Side Security",
+        "agents": ["AG-05", "AG-10"],
+        "task_types": ["run_local_sast_sca"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "custom/advanced_mobile_and_backend_api_audit", "research/semgrep_sast_rule_intelligence"],
+    },
+    "MASVS-CODE": {
+        "category": "Client-Side Security",
+        "agents": ["AG-05", "AG-10"],
+        "task_types": ["run_local_sast_sca"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "custom/advanced_mobile_and_backend_api_audit"],
+    },
+    "MASVS-RESILIENCE": {
+        "category": "Client-Side Security",
+        "agents": ["AG-05", "AG-10"],
+        "task_types": ["run_local_sast_sca"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "custom/advanced_mobile_and_backend_api_audit"],
+    },
+    "MASVS-PRIVACY": {
+        "category": "Client-Side Security",
+        "agents": ["AG-10", "AG-06"],
+        "task_types": ["run_local_sast_sca"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "custom/advanced_mobile_and_backend_api_audit"],
+    },
+}
+
+_MASVS_ID_OVERRIDES: dict[str, dict[str, Any]] = {
+    "masvs_crypto_hardcoded_keys": {
+        "task_types": ["audit_secret_scanning", "run_local_sast_sca"],
+    },
+    "masvs_auth_oauth_pkce_sessions": {
+        "task_types": ["audit_sso_configuration", "run_local_sast_sca"],
+    },
+    "masvs_code_sdk_dependency_cves": {
+        "category": "Dependency & Supply Chain Security",
+        "agents": ["AG-10", "AG-14"],
+        "task_types": ["audit_dependency_vulnerabilities", "audit_supply_chain_cve_mapping"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "appsec/devsecops_sbom_and_pipeline_hardening"],
+    },
+    "masvs_privacy_mobile_sbom_ci_secrets": {
+        "category": "Dependency & Supply Chain Security",
+        "agents": ["AG-10", "AG-14"],
+        "task_types": ["audit_supply_chain_cve_mapping", "audit_secret_scanning"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "appsec/devsecops_sbom_and_pipeline_hardening", "appsec/cryptography_pki_and_secrets_mgmt"],
+    },
+    "masvs_privacy_backend_cloud_exposure": {
+        "category": "Network & Infrastructure Security",
+        "agents": ["AG-10", "AG-06"],
+        "task_types": ["audit_cloud_storage_exposure", "run_local_sast_sca"],
+        "skills": ["appsec/mobile_app_owasp_masvs_audit", "infra/cloudflare_cloud_deployment_audit"],
+    },
+}
+
+_CLOUD_SAST_SPEC_MAP: dict[str, dict[str, Any]] = {
+    "cloud_dockerfile_root_and_supply_chain": {
+        "category": "Network & Infrastructure Security",
+        "mode": "passive",
+        "assessment_type": "Local Static",
+        "agents": ["AG-10"],
+        "phases": ["P05"],
+        "task_types": ["audit_container_images", "run_local_sast_sca"],
+        "skills": ["infra/redhat_oci_container_and_tls", "custom/advanced_cloud_and_container_hardening_audit"],
+        "target_types": ["cloud", "container", "container_image", "docker", "dockerfile", "iac", "source", "local_repo", "cloud_sast"],
+        "framework_refs": ["CIS-Docker", "NIST-800-190", "OWASP-Docker-Top10"],
+    },
+    "cloud_k8s_privileged_pod_capabilities": {
+        "category": "Network & Infrastructure Security",
+        "mode": "passive",
+        "assessment_type": "Local Static",
+        "agents": ["AG-10"],
+        "phases": ["P05"],
+        "task_types": ["run_local_sast_sca", "audit_infra_dependencies"],
+        "skills": ["infra/kubernetes_rbac_and_cis_audit", "custom/advanced_cloud_and_container_hardening_audit"],
+        "target_types": ["cloud", "kubernetes", "k8s", "iac", "infra_source", "container", "source", "local_repo", "cloud_sast"],
+        "framework_refs": ["CIS-Kubernetes", "NSA-CISA-K8s", "OWASP-Kubernetes-Top10"],
+    },
+    "cloud_terraform_iam_and_public_exposure": {
+        "category": "Network & Infrastructure Security",
+        "mode": "passive",
+        "assessment_type": "Local Static",
+        "agents": ["AG-10"],
+        "phases": ["P05"],
+        "task_types": ["run_local_sast_sca", "audit_infra_dependencies"],
+        "skills": ["infra/terraform_iac_security_audit", "redteam/cloud_iam_privilege_path_audit"],
+        "target_types": ["cloud", "iac", "terraform", "infra_source", "source", "local_repo", "cloud_sast"],
+        "framework_refs": ["CIS-AWS-Benchmark", "NIST-800-53-AC-6", "OWASP-IaC"],
+    },
+    "supply_chain_sbom_cve_correlation": {
+        "category": "Dependency & Supply Chain Security",
+        "mode": "passive",
+        "assessment_type": "Local Static",
+        "agents": ["AG-10", "AG-14"],
+        "phases": ["P05", "P09"],
+        "task_types": ["audit_supply_chain_cve_mapping", "audit_dependency_vulnerabilities"],
+        "skills": ["appsec/devsecops_sbom_and_pipeline_hardening", "infra/tob_supply_chain_risk_auditor"],
+        "target_types": ["cloud", "sast", "source", "local_repo", "container", "iac", "supply_chain", "cloud_sast"],
+        "framework_refs": ["NTIA-SBOM", "CISA-KEV", "SLSA", "NIST-800-53-SR-3"],
+    },
+    "supply_chain_deep_secret_and_git_history": {
+        "category": "Dependency & Supply Chain Security",
+        "mode": "passive",
+        "assessment_type": "Local Static",
+        "agents": ["AG-10"],
+        "phases": ["P05"],
+        "task_types": ["audit_secret_scanning", "run_local_sast_sca"],
+        "skills": ["appsec/cryptography_pki_and_secrets_mgmt", "custom/static_and_secrets_scan"],
+        "target_types": ["cloud", "sast", "source", "local_repo", "container", "iac", "supply_chain", "cloud_sast"],
+        "framework_refs": ["OWASP-ASVS-V14", "NIST-800-53-IA-5"],
+    },
+    "sast_offline_python_injection_and_deser": {
+        "category": "Web Application Security",
+        "mode": "passive",
+        "assessment_type": "Local Static",
+        "agents": ["AG-11", "AG-10"],
+        "phases": ["P05"],
+        "task_types": ["run_local_sast_sca"],
+        "skills": ["research/semgrep_sast_rule_intelligence", "custom/find_security_vulnerabilities_in_code", "custom/owasp_code_audit"],
+        "target_types": ["sast", "source", "local_repo", "code", "cloud_sast"],
+        "framework_refs": ["OWASP-ASVS-V5", "OWASP-Code-Review", "MITRE-CWE-Top25"],
+    },
+    "sast_offline_js_ts_xss_ssrf_proto": {
+        "category": "Client-Side Security",
+        "mode": "passive",
+        "assessment_type": "Local Static",
+        "agents": ["AG-05", "AG-11"],
+        "phases": ["P05"],
+        "task_types": ["run_local_sast_sca", "analyze_javascript_intelligence"],
+        "skills": ["research/semgrep_sast_rule_intelligence", "custom/find_security_vulnerabilities_in_code", "bugbounty/source_code_to_live_correlation"],
+        "target_types": ["sast", "source", "local_repo", "code", "cloud_sast"],
+        "framework_refs": ["OWASP-ASVS-V5", "OWASP-DOM-XSS", "NIST-800-53-SI-10"],
+    },
+    "sast_offline_java_kotlin_android_sinks": {
+        "category": "Web Application Security",
+        "mode": "passive",
+        "assessment_type": "Local Static",
+        "agents": ["AG-11", "AG-10"],
+        "phases": ["P05"],
+        "task_types": ["run_local_sast_sca"],
+        "skills": ["research/semgrep_sast_rule_intelligence", "appsec/mobile_app_owasp_masvs_audit", "custom/owasp_code_audit"],
+        "target_types": ["sast", "source", "local_repo", "code", "cloud_sast"],
+        "framework_refs": ["OWASP-ASVS-V5", "OWASP-MASVS-CODE", "NIST-800-53-SI-10"],
+    },
+    "sast_offline_ai_llm_prompt_and_agent_safety": {
+        "category": "Web Application Security",
+        "mode": "passive",
+        "assessment_type": "Local Static",
+        "agents": ["AG-11", "AG-04"],
+        "phases": ["P05"],
+        "task_types": ["run_local_sast_sca"],
+        "skills": ["custom/advanced_ai_llm_app_security_audit", "agentic/redhat_tool_injection_prevention", "research/semgrep_sast_rule_intelligence"],
+        "target_types": ["sast", "source", "local_repo", "code", "cloud_sast"],
+        "framework_refs": ["OWASP-LLM-Top10", "MITRE-ATLAS", "NIST-AI-RMF"],
+    },
+    "infra_tls_x509_cipher_and_hsts_posture": {
+        "category": "Network & Infrastructure Security",
+        "mode": "passive",
+        "assessment_type": "Configuration Audit",
+        "agents": ["AG-03", "AG-10"],
+        "phases": ["P02", "P05"],
+        "task_types": ["audit_network_and_tls"],
+        "skills": ["infra/ssl_tls_and_network_posture", "appsec/cryptography_pki_and_secrets_mgmt"],
+        "target_types": ["cloud", "infra", "infra_source", "cloud_sast"],
+        "framework_refs": ["NIST-800-52r2", "OWASP-ASVS-V9", "D3FEND-D3-NTF"],
+    },
+    "infra_ssh_kex_terrapin_crypto_audit": {
+        "category": "Network & Infrastructure Security",
+        "mode": "passive",
+        "assessment_type": "Configuration Audit",
+        "agents": ["AG-03", "AG-10"],
+        "phases": ["P05"],
+        "task_types": ["audit_ssh_configuration", "audit_network_and_tls"],
+        "skills": ["infra/ssl_tls_and_network_posture", "blueteam/linux_and_host_hardening_cis"],
+        "target_types": ["cloud", "infra", "infra_source", "container", "iac", "cloud_sast"],
+        "framework_refs": ["CIS-Linux-SSH", "NIST-800-53-SC-8", "CVE-2023-48795"],
+    },
+    "api_schema_conformance_and_contract_fuzz": {
+        "category": "API Security",
+        "mode": "active",
+        "assessment_type": "Active / Controlled",
+        "approval_required": True,
+        "agents": ["AG-06", "AG-12"],
+        "phases": ["P04", "P06"],
+        "task_types": ["audit_discovered_api_routes", "run_controlled_live_validation"],
+        "skills": ["vapt/owasp_api_top10_vapt", "vulnerabilities/api_security_comprehensive_testing"],
+        "target_types": ["cloud", "sast", "source", "local_repo", "openapi", "api_contract", "cloud_sast"],
+        "framework_refs": ["OWASP-API-2023", "OpenAPI-3.x", "NIST-800-53-SI-10"],
+    },
+}
+
+
+def _mobile_target_types_for_platform(platform: str) -> list[str]:
+    p = str(platform or "cross_platform").strip().lower()
+    if p == "android":
+        return ["mobile", "apk", "aab", "android", "mobile_repo"]
+    if p == "ios":
+        return ["mobile", "ipa", "ios", "mobile_repo"]
+    if p == "flutter":
+        return ["mobile", "apk", "ipa", "flutter", "android", "ios", "mobile_repo"]
+    if p == "react_native":
+        return ["mobile", "apk", "ipa", "react_native", "android", "ios", "mobile_repo"]
+    return ["mobile", "apk", "aab", "ipa", "android", "ios", "mobile_repo"]
+
+
+def _finalize_extended_entry(
+    entry: dict[str, Any],
+    *,
+    catalog_source: str,
+    domain: str,
+    extended_category: str,
+    extra_meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    _raw_sk = list(entry.get("skills") or [])
+    _fixed_sk: list[str] = []
+    for _sk in _raw_sk:
+        _mapped = _PHASE48_BROKEN_SKILL_FIXES.get(_sk, _sk)
+        if _mapped not in _fixed_sk:
+            _fixed_sk.append(_mapped)
+    if not _fixed_sk:
+        _fixed_sk = list(_PHASE48_CATEGORY_DEFAULT_SKILLS.get(str(entry.get("category") or ""), ["custom/application_security_testing"]))
+    entry["skills"] = _fixed_sk
+
+    _cwes, _frefs, _rem = _PHASE48_CATEGORY_FRAMEWORK_MAP.get(
+        str(entry.get("category") or ""),
+        (["CWE-693"], ["OWASP-ASVS"], "Apply defense-in-depth remediation verified by regression testing."),
+    )
+    if not entry.get("cwe_ids"):
+        entry["cwe_ids"] = list(_cwes)
+    if not entry.get("framework_refs"):
+        entry["framework_refs"] = list(_frefs)
+    if not entry.get("remediation_guidance"):
+        entry["remediation_guidance"] = _rem
+
+    entry["domain"] = domain
+    entry["extended_category"] = extended_category
+    if extra_meta:
+        entry.update(extra_meta)
+
+    _ph = (entry.get("task_types") or [""])[0]
+    _h_cls = HANDLER_CLASSIFICATION.get(_ph, "PASSIVE_ANALYSIS")
+    entry["handler_classification"] = _h_cls
+    entry["execution_authority"] = "defensive_handler"
+    entry["test_classification"] = _h_cls
+    if entry.get("approval_required"):
+        entry["policy_tier"] = "routine_approved"
+    else:
+        entry["policy_tier"] = "passive_readonly"
+    entry["evidence_proof_criteria"] = "Reproducible static/tool/protocol output archived with SHA-256 hash & verified output parser."
+    entry["outcome_distinction"] = {
+        "vulnerable": "Reproducible evidence + AG-15 independent review confirming security boundary failure.",
+        "not_vulnerable": "Target artifact/surface inspected within scope and verified defensive control is properly enforced.",
+        "inconclusive": "Static/config indicator observed or artifact incomplete; requires further verification.",
+        "not_tested": "Methodology not selected, surface not present, out of scope, or awaiting operator approval.",
+    }
+
+    _op_cat, _local_cap, _req_native_act = _classify_operational_metadata(entry)
+    entry["operational_category"] = _op_cat
+    entry["operational_category_label"] = OPERATIONAL_CATEGORIES.get(_op_cat, "Static Analysis")
+    entry["local_handler_capability"] = _local_cap
+    entry["requires_native_active_execution"] = bool(_req_native_act)
+    entry["allow_silent_passive_downgrade"] = True
+    entry["restricted_requirements"] = None
+    entry["native_execution_spec"] = None
+
+    _apply_normalized_runtime_fields(entry, is_extended=True, catalog_source=catalog_source)
+    _team = build_agent_team_for_methodology(entry, max_agents=5)
+    entry["agent_team"] = _team
+    entry["team_agents"] = list(dict.fromkeys(s["agent_id"] for s in _team)) if _team else []
+    return entry
+
+
+def _build_extended_methodology_catalog() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Normalize and merge all 36 MOBILE_MASVS + 12 CLOUD_AND_SAST methodologies with zero ID collisions."""
+    from nexus.mobile_security_intelligence import MOBILE_MASVS_METHODOLOGIES
+    from nexus.semgrep_rules_intelligence import CLOUD_AND_SAST_METHODOLOGIES
+
+    seen_ids: set[str] = set(METHODOLOGY_BY_ID.keys())
+    mobile_out: list[dict[str, Any]] = []
+    cloud_sast_out: list[dict[str, Any]] = []
+
+    for raw in MOBILE_MASVS_METHODOLOGIES:
+        mid = str(raw.get("id") or "").strip()
+        if not mid or mid in seen_ids:
+            raise ValueError(f"Duplicate or empty mobile extended methodology ID: {mid!r}")
+        seen_ids.add(mid)
+        domain = str(raw.get("domain") or "MASVS-CODE")
+        platform = str(raw.get("platform") or "cross_platform")
+        defaults = _MASVS_DOMAIN_DEFAULTS.get(domain, _MASVS_DOMAIN_DEFAULTS["MASVS-CODE"])
+        ovr = _MASVS_ID_OVERRIDES.get(mid, {})
+
+        is_dynamic = mid in _MOBILE_RUNTIME_DYNAMIC_IDS
+        mode = "active" if is_dynamic else "passive"
+        approval_req = bool(is_dynamic)
+        all_tools = list(dict.fromkeys(str(t) for t in (raw.get("tools") or []) if t))
+        req_tools = [t for t in all_tools if t not in _MOBILE_OPTIONAL_TOOL_NAMES]
+        if not req_tools:
+            req_tools = ["semgrep"]
+        opt_tools = [t for t in all_tools if t not in req_tools]
+        target_types = _mobile_target_types_for_platform(platform)
+
+        task_types = list(ovr.get("task_types") or defaults["task_types"])
+        if is_dynamic and "run_controlled_live_validation" not in task_types:
+            task_types = ["run_controlled_live_validation"] + task_types
+        elif is_dynamic:
+            task_types = ["run_controlled_live_validation"] + [t for t in task_types if t != "run_controlled_live_validation"]
+
+        entry = _m(
+            mid,
+            str(ovr.get("category") or defaults["category"]),
+            str(raw.get("label") or mid),
+            (
+                f"[{raw.get('masvs_id', domain)} | {platform}] "
+                f"{raw.get('label', mid)} — {raw.get('evidence_requirements', '')}"
+            ).strip(),
+            mode=mode,
+            assessment_type="Active / Controlled" if is_dynamic else "Local Static",
+            agents=list(ovr.get("agents") or defaults["agents"]),
+            phases=["P06", "P08"] if is_dynamic else ["P05"],
+            task_types=task_types,
+            required_tools=req_tools,
+            optional_tools=opt_tools,
+            skills=list(ovr.get("skills") or defaults["skills"]),
+            dependencies=[],
+            scope_requirements="Authorized mobile artifact (.apk/.aab/.ipa) or mobile source repository in ScopeManifest.",
+            evidence_requirements=str(raw.get("evidence_requirements") or "Redacted SHA-256 archived mobile audit artifact."),
+            approval_required=approval_req,
+            requires_config=False,
+            supported_targets=target_types,
+            implemented=True,
+            tested_live=False,
+            recommended=not is_dynamic,
+        )
+        entry["cwe_ids"] = list(raw.get("cwe_ids") or [])
+        entry["framework_refs"] = [str(raw.get("masvs_id") or domain)] + [str(r) for r in (raw.get("mastg_refs") or [])]
+        entry["remediation_guidance"] = str(raw.get("remediation") or "")
+        _finalize_extended_entry(
+            entry,
+            catalog_source="mobile_masvs",
+            domain=domain,
+            extended_category="Mobile Application Security (OWASP MASVS)",
+            extra_meta={
+                "masvs_id": str(raw.get("masvs_id") or ""),
+                "mastg_refs": list(raw.get("mastg_refs") or []),
+                "platform": platform,
+            },
+        )
+        mobile_out.append(entry)
+
+    for raw in CLOUD_AND_SAST_METHODOLOGIES:
+        mid = str(raw.get("id") or "").strip()
+        if not mid or mid in seen_ids:
+            raise ValueError(f"Duplicate or empty cloud/SAST extended methodology ID: {mid!r}")
+        seen_ids.add(mid)
+        domain = str(raw.get("domain") or "Offline White-Box SAST")
+        spec = _CLOUD_SAST_SPEC_MAP[mid]
+        mode = str(spec["mode"])
+        approval_req = bool(spec.get("approval_required", False))
+        all_tools = list(dict.fromkeys(str(t) for t in (raw.get("tools") or []) if t))
+        target_types = list(spec["target_types"])
+
+        entry = _m(
+            mid,
+            str(spec["category"]),
+            str(raw.get("label") or mid),
+            (
+                f"[{domain} | pack={raw.get('rule_pack', 'generic')}] "
+                f"{raw.get('label', mid)} — {raw.get('evidence_requirements', '')}"
+            ).strip(),
+            mode=mode,
+            assessment_type=str(spec["assessment_type"]),
+            agents=list(spec["agents"]),
+            phases=list(spec["phases"]),
+            task_types=list(spec["task_types"]),
+            required_tools=all_tools,
+            optional_tools=[],
+            skills=list(spec["skills"]),
+            dependencies=[],
+            scope_requirements="Authorized local repository, IaC/container artifact, or scoped service endpoint in ScopeManifest.",
+            evidence_requirements=str(raw.get("evidence_requirements") or "Redacted SHA-256 archived SAST/IaC/container scan output."),
+            approval_required=approval_req,
+            requires_config=False,
+            supported_targets=target_types,
+            implemented=True,
+            tested_live=False,
+            recommended=not approval_req,
+        )
+        entry["cwe_ids"] = list(raw.get("cwe_ids") or [])
+        entry["framework_refs"] = list(spec.get("framework_refs") or ["OWASP-ASVS"])
+        entry["remediation_guidance"] = str(raw.get("remediation") or "")
+        _finalize_extended_entry(
+            entry,
+            catalog_source="cloud_and_sast",
+            domain=domain,
+            extended_category="Cloud, Container & SAST Security",
+            extra_meta={
+                "rule_pack": str(raw.get("rule_pack") or "generic"),
+            },
+        )
+        cloud_sast_out.append(entry)
+
+    return mobile_out, cloud_sast_out
+
+
+EXTENDED_MOBILE_METHODOLOGY_CATALOG, EXTENDED_CLOUD_SAST_METHODOLOGY_CATALOG = _build_extended_methodology_catalog()
+EXTENDED_METHODOLOGY_CATALOG: list[dict[str, Any]] = (
+    EXTENDED_MOBILE_METHODOLOGY_CATALOG + EXTENDED_CLOUD_SAST_METHODOLOGY_CATALOG
+)
+EXTENDED_METHODOLOGY_BY_ID: dict[str, dict[str, Any]] = {m["id"]: m for m in EXTENDED_METHODOLOGY_CATALOG}
+EXTENDED_MOBILE_METHODOLOGY_IDS: frozenset[str] = frozenset(m["id"] for m in EXTENDED_MOBILE_METHODOLOGY_CATALOG)
+EXTENDED_CLOUD_SAST_METHODOLOGY_IDS: frozenset[str] = frozenset(m["id"] for m in EXTENDED_CLOUD_SAST_METHODOLOGY_CATALOG)
+EXTENDED_METHODOLOGY_IDS: frozenset[str] = frozenset(m["id"] for m in EXTENDED_METHODOLOGY_CATALOG)
+
+FULL_METHODOLOGY_CATALOG: list[dict[str, Any]] = METHODOLOGY_CATALOG + EXTENDED_METHODOLOGY_CATALOG
+FULL_METHODOLOGY_BY_ID: dict[str, dict[str, Any]] = {**METHODOLOGY_BY_ID, **EXTENDED_METHODOLOGY_BY_ID}
+EXTENDED_IMPLEMENTED_IDS: list[str] = [m["id"] for m in EXTENDED_METHODOLOGY_CATALOG if m["implemented"]]
+FULL_IMPLEMENTED_IDS: list[str] = [m["id"] for m in FULL_METHODOLOGY_CATALOG if m["implemented"]]
+FULL_PASSIVE_IDS: list[str] = [m["id"] for m in FULL_METHODOLOGY_CATALOG if m["execution_mode"] == "passive" and m["implemented"]]
+FULL_ACTIVE_IDS: list[str] = [m["id"] for m in FULL_METHODOLOGY_CATALOG if m["execution_mode"] == "active" and m["implemented"]]
+FULL_ALL_IDS: list[str] = [m["id"] for m in FULL_METHODOLOGY_CATALOG]
+
+
+_MOBILE_MARKER_FILES: frozenset[str] = frozenset({
+    "AndroidManifest.xml", "Info.plist", "pubspec.yaml", "Podfile", "build.gradle", "build.gradle.kts",
+})
+_CONTAINER_MARKER_FILES: frozenset[str] = frozenset({
+    "Dockerfile", "Containerfile", "docker-compose.yml", "docker-compose.yaml",
+})
+_IAC_MARKER_FILES: frozenset[str] = frozenset({
+    "Chart.yaml", "deployment.yaml", "kustomization.yaml",
+})
+
+
+def _extract_surface_tokens(raw_surface: Any) -> set[str]:
+    tokens: set[str] = set()
+    if raw_surface is None:
+        return tokens
+    if isinstance(raw_surface, dict):
+        for k, v in raw_surface.items():
+            kl = str(k).strip().lower()
+            if kl == "tokens" and isinstance(v, (list, tuple, set, frozenset)):
+                tokens.update(str(x).strip().lower() for x in v if str(x).strip())
+            elif v is True and kl:
+                tokens.add(kl.replace("has_", ""))
+            elif isinstance(v, str) and v.strip():
+                tokens.update(p for p in re.split(r"[\s,;|+]+", v.strip().lower()) if p)
+            elif isinstance(v, (list, tuple, set, frozenset)):
+                for item in v:
+                    tokens.update(_extract_surface_tokens(item))
+        return tokens
+    if isinstance(raw_surface, (list, tuple, set, frozenset)):
+        for item in raw_surface:
+            tokens.update(_extract_surface_tokens(item))
+        return tokens
+    for part in re.split(r"[\s,;|+]+", str(raw_surface).strip().lower()):
+        if part:
+            tokens.add(part)
+    return tokens
+
+
+def detect_target_surfaces(
+    target: str = "",
+    *,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    manifest: Any | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    Detect target surface capabilities (mobile/apk/ipa, cloud/sast/source/iac/container, remote_web/api)
+    from explicit `surface`, `target` path/URI, `manifest`, and `config` without polluting pure web runs.
+    """
+    tokens = _extract_surface_tokens(surface)
+
+    # Normalize aliases inside explicit surface tokens
+    if "masvs" in tokens or "mastg" in tokens or "mobile_app" in tokens:
+        tokens.add("mobile")
+    if "apk" in tokens or "aab" in tokens:
+        tokens.update({"mobile", "android"})
+    if "ipa" in tokens:
+        tokens.update({"mobile", "ios"})
+    if "flutter" in tokens or "react_native" in tokens:
+        tokens.add("mobile")
+    if "k8s" in tokens or "kubernetes" in tokens:
+        tokens.update({"cloud", "iac", "kubernetes", "k8s"})
+    if "terraform" in tokens:
+        tokens.update({"cloud", "iac", "terraform"})
+    if "docker" in tokens or "dockerfile" in tokens or "container_image" in tokens:
+        tokens.update({"cloud", "container", "container_image"})
+    if "infra_source" in tokens or "infra" in tokens:
+        tokens.update({"cloud", "iac", "infra_source"})
+    if "source" in tokens or "local_repo" in tokens or "repo" in tokens or "code" in tokens:
+        tokens.update({"sast", "source", "local_repo"})
+    if "cloud_sast" in tokens:
+        tokens.update({"cloud", "sast", "source", "iac", "container"})
+
+    tgt_candidates: list[str] = []
+    if target:
+        tgt_candidates.append(str(target).strip())
+
+    if manifest is not None:
+        if isinstance(manifest, dict):
+            for k in ("seed_url", "target", "target_path", "primary_domain"):
+                val = str(manifest.get(k) or "").strip()
+                if val and not val.startswith(("http://", "https://")) and k == "primary_domain":
+                    pass
+                elif val:
+                    tgt_candidates.append(val)
+            for k in ("surface", "target_type", "target_types", "surfaces", "platform"):
+                if manifest.get(k):
+                    tokens.update(_extract_surface_tokens(manifest.get(k)))
+        else:
+            for attr in ("seed_url", "target_path"):
+                val = str(getattr(manifest, attr, "") or "").strip()
+                if val:
+                    tgt_candidates.append(val)
+            for attr in ("surface", "target_type", "target_types", "surfaces", "platform"):
+                val = getattr(manifest, attr, None)
+                if val:
+                    tokens.update(_extract_surface_tokens(val))
+
+    ext_cfg = (config or {}).get("external_inputs") or {}
+    if isinstance(ext_cfg, dict):
+        if str(ext_cfg.get("local_source_dir") or "").strip():
+            src_d = str(ext_cfg.get("local_source_dir") or "").strip()
+            tgt_candidates.append(src_d)
+            tokens.update({"sast", "source", "local_repo"})
+        if str(ext_cfg.get("container_image") or "").strip():
+            tokens.update({"cloud", "container", "container_image"})
+        if str(ext_cfg.get("infra_source_dir") or "").strip():
+            tokens.update({"cloud", "iac", "infra_source"})
+        if str(ext_cfg.get("mobile_artifact") or ext_cfg.get("apk_path") or ext_cfg.get("ipa_path") or "").strip():
+            tgt_candidates.append(str(ext_cfg.get("mobile_artifact") or ext_cfg.get("apk_path") or ext_cfg.get("ipa_path") or "").strip())
+
+    for cand in tgt_candidates:
+        low = cand.lower()
+        if low.startswith(("http://", "https://")):
+            tokens.update({"remote_web", "api"})
+            if low.endswith((".apk", ".aab")):
+                tokens.update({"mobile", "apk", "android"})
+            elif low.endswith(".ipa"):
+                tokens.update({"mobile", "ipa", "ios"})
+            continue
+        if low.startswith(("s3://", "gs://", "arn:")):
+            tokens.update({"cloud", "iac"})
+            continue
+        if low.endswith((".apk", ".aab", ".xapk", ".dex")):
+            tokens.update({"mobile", "apk", "android"})
+            continue
+        if low.endswith(".ipa"):
+            tokens.update({"mobile", "ipa", "ios"})
+            continue
+        if low.endswith((".tar", ".tar.gz", ".tgz", ".oci")) or os.path.basename(cand) in ("Dockerfile", "Containerfile"):
+            tokens.update({"cloud", "container", "container_image"})
+            continue
+        if low.endswith((".tf", ".tfvars")):
+            tokens.update({"cloud", "iac", "terraform", "infra_source", "sast", "source"})
+            continue
+
+        try:
+            p = Path(cand).expanduser()
+            if p.is_dir():
+                tokens.update({"sast", "source", "local_repo"})
+                try:
+                    names = []
+                    for idx_f, entry_p in enumerate(p.iterdir()):
+                        names.append(entry_p.name)
+                        if idx_f >= 80:
+                            break
+                    name_set = set(names)
+                    if name_set & _MOBILE_MARKER_FILES or any(n.endswith((".apk", ".aab", ".ipa")) for n in names):
+                        tokens.add("mobile")
+                        if "AndroidManifest.xml" in name_set or "build.gradle" in name_set or "build.gradle.kts" in name_set or any(n.endswith((".apk", ".aab")) for n in names):
+                            tokens.update({"apk", "android"})
+                        if "Info.plist" in name_set or "Podfile" in name_set or any(n.endswith(".ipa") for n in names):
+                            tokens.update({"ipa", "ios"})
+                    if "android" in name_set and "ios" in name_set:
+                        tokens.update({"mobile", "apk", "ipa", "android", "ios"})
+                    if name_set & _CONTAINER_MARKER_FILES:
+                        tokens.update({"cloud", "container", "container_image"})
+                    if name_set & _IAC_MARKER_FILES or any(n.endswith((".tf", ".tfvars")) for n in names) or bool({"terraform", "k8s", "kubernetes", "helm"} & name_set):
+                        tokens.update({"cloud", "iac", "infra_source"})
+                except OSError:
+                    pass
+            elif p.is_file():
+                tokens.update({"sast", "source"})
+        except Exception:
+            pass
+
+    has_android = bool(tokens & {"apk", "aab", "android", "flutter", "react_native"})
+    has_ios = bool(tokens & {"ipa", "ios", "flutter", "react_native"})
+    has_mobile = bool(tokens & SURFACE_TAGS_MOBILE)
+    if has_mobile and not has_android and not has_ios:
+        # Generic "mobile" surface covers both Android and iOS MASVS checks
+        tokens.update(_MOBILE_SURFACE_TOKENS_ALL)
+        has_android = True
+        has_ios = True
+
+    has_container = bool(tokens & {"container", "container_image", "docker", "dockerfile"})
+    has_iac = bool(tokens & {"iac", "terraform", "kubernetes", "k8s", "infra_source"})
+    has_cloud = bool(tokens & {"cloud", "infra", "cloud_sast"} or has_container or has_iac)
+    has_sast = bool(tokens & {"sast", "source", "local_repo", "code", "cloud_sast"})
+    has_cloud_sast = bool(tokens & SURFACE_TAGS_CLOUD_SAST)
+    has_web = bool(tokens & {"remote_web", "web", "api", "http", "https"})
+
+    if has_mobile and not has_cloud_sast and not has_web:
+        primary = "mobile"
+    elif has_cloud_sast and not has_web and not has_mobile:
+        primary = "cloud" if has_cloud and not has_sast else ("sast" if has_sast else "cloud")
+    elif has_mobile and has_cloud_sast:
+        primary = "mobile+cloud_sast"
+    elif has_web:
+        primary = "remote_web"
+    elif has_mobile:
+        primary = "mobile"
+    elif has_cloud_sast:
+        primary = "cloud_sast"
+    else:
+        primary = "unconfigured"
+
+    return {
+        "tokens": sorted(tokens),
+        "has_mobile": has_mobile,
+        "has_android": has_android,
+        "has_ios": has_ios,
+        "has_cloud_sast": has_cloud_sast,
+        "has_cloud": has_cloud,
+        "has_sast": has_sast,
+        "has_container": has_container,
+        "has_iac": has_iac,
+        "has_web": has_web,
+        "extended_surface_active": bool(has_mobile or has_cloud_sast),
+        "primary_surface": primary,
+    }
+
+
+def filter_methodologies_by_surface(
+    catalog: list[dict[str, Any]],
+    *,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
+    include_extended: bool | None = None,
+    include_core: bool = True,
+    manifest: Any | None = None,
+    config: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Filter a methodology catalog cleanly by target surface and `include_extended` policy:
+      - Core 180 methodologies are preserved whenever `include_core=True`.
+      - Extended 48 methodologies are EXCLUDED when `include_extended is False`.
+      - When `include_extended is True` with no explicit narrow `surface`/`target`, ALL 48 extended are included.
+      - When `surface` or `target` identifies mobile/apk/ipa or cloud/sast/source/iac/container,
+        matching extended methodologies are included without polluting unrelated web runs.
+    """
+    surfaces = detect_target_surfaces(target=target, surface=surface, manifest=manifest, config=config)
+    tok_set = set(surfaces["tokens"])
+    explicit_all = bool(tok_set & {"all", "full", "*"})
+    has_narrow_surface = bool(surface is not None or (include_extended is None and target and surfaces["extended_surface_active"]))
+
+    out: list[dict[str, Any]] = []
+    for m in catalog:
+        is_ext = bool(m.get("is_extended") or m.get("id") in EXTENDED_METHODOLOGY_IDS)
+        if not is_ext:
+            if include_core:
+                out.append(m)
+            continue
+
+        if include_extended is False:
+            continue
+
+        if include_extended is True and not has_narrow_surface:
+            out.append(m)
+            continue
+
+        if explicit_all:
+            out.append(m)
+            continue
+
+        if not surfaces["extended_surface_active"]:
+            if include_extended is True and not surface:
+                out.append(m)
+            continue
+
+        m_targets = {str(t).strip().lower() for t in (m.get("target_types") or m.get("supported_targets") or []) if str(t).strip()}
+        if tok_set & m_targets:
+            if m.get("catalog_source") == "mobile_masvs":
+                if surfaces["has_android"] and not surfaces["has_ios"] and "android" not in m_targets:
+                    continue
+                if surfaces["has_ios"] and not surfaces["has_android"] and "ios" not in m_targets:
+                    continue
+            out.append(m)
+
+    return out
+
+
+def get_extended_methodology_catalog(
+    *,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
+    manifest: Any | None = None,
+    config: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Return normalized copies of the 48 extended methodologies (36 MASVS + 12 Cloud/SAST), optionally surface-filtered."""
+    if surface is None and not target and manifest is None and config is None:
+        return [dict(m) for m in EXTENDED_METHODOLOGY_CATALOG]
+    return [
+        dict(m)
+        for m in filter_methodologies_by_surface(
+            EXTENDED_METHODOLOGY_CATALOG,
+            surface=surface,
+            target=target,
+            include_extended=True if (surface is None and not target) else None,
+            include_core=False,
+            manifest=manifest,
+            config=config,
+        )
+    ]
+
+
+def get_full_runtime_methodology_catalog(
+    *,
+    include_extended: bool = True,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
+    manifest: Any | None = None,
+    config: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Return the full runtime methodology catalog (180 core + 48 extended = 228 when `include_extended=True`).
+    Core `METHODOLOGY_CATALOG` (180) remains strictly untouched for core-180 invariants.
+    """
+    if not include_extended:
+        return [dict(m) for m in METHODOLOGY_CATALOG]
+    if surface is None and not target and manifest is None and config is None:
+        return [dict(m) for m in FULL_METHODOLOGY_CATALOG]
+    return [
+        dict(m)
+        for m in filter_methodologies_by_surface(
+            FULL_METHODOLOGY_CATALOG,
+            surface=surface,
+            target=target,
+            include_extended=True,
+            include_core=True,
+            manifest=manifest,
+            config=config,
+        )
+    ]
+
+
+def get_runtime_methodology_by_id(methodology_id: str, *, include_extended: bool = True) -> dict[str, Any] | None:
+    """Resolve a methodology entry from core (180) or full runtime catalog (228)."""
+    mid = str(methodology_id or "").strip()
+    if include_extended:
+        return FULL_METHODOLOGY_BY_ID.get(mid)
+    return METHODOLOGY_BY_ID.get(mid)
+
+
+def get_methodology_catalog_counts(
+    *,
+    include_extended: bool = True,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
+) -> dict[str, int]:
+    """Return authoritative methodology counts across core (180), extended (48), and full runtime (228)."""
+    active_cat = get_full_runtime_methodology_catalog(
+        include_extended=include_extended,
+        surface=surface,
+        target=target,
+    )
+    return {
+        "core": len(METHODOLOGY_CATALOG),
+        "extended": len(EXTENDED_METHODOLOGY_CATALOG),
+        "mobile_masvs": len(EXTENDED_MOBILE_METHODOLOGY_CATALOG),
+        "cloud_and_sast": len(EXTENDED_CLOUD_SAST_METHODOLOGY_CATALOG),
+        "full_runtime": len(FULL_METHODOLOGY_CATALOG),
+        "active_runtime": len(active_cat),
+        "implemented_core": len(IMPLEMENTED_IDS),
+        "implemented_extended": len(EXTENDED_IMPLEMENTED_IDS),
+        "implemented_full": len(FULL_IMPLEMENTED_IDS),
+        "reference_only": 24,
+    }
+
 

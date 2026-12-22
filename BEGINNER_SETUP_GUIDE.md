@@ -1,110 +1,130 @@
-# Beginner Setup Guide — STRIX Phase 4.9.2 (Complete Portable CTF Edition)
+# Beginner Setup Guide — STRIX CTF v1.0.0
 
-This guide gets you running **STRIX Phase 4.9.2** on **Kali Linux**, **Ubuntu / Debian**, or **Windows WSL2** in under 3 minutes — with zero prior experience required.
+This guide gets you running **STRIX CTF v1.0.0** on **Kali Linux**, **Ubuntu / Debian**, or **Windows WSL2** in under 3 minutes — no API keys or prior setup required.
 
 ---
 
-## Step 1: Prerequisites
+## Step 1: Check Prerequisites
 
+You need:
 - **Linux / Kali / Ubuntu / Debian / WSL2**
-- **Python 3.10+** and `git`
-- **~250 MB** free disk space
+- **Python 3.10+** (`python3-venv` and `python3-pip`)
+- `git` and `curl`
 
 On Ubuntu/Debian/WSL2:
-
 ```bash
 sudo apt update
 sudo apt install -y git python3 python3-venv python3-pip curl
 ```
 
-*(Optional — not required because pure-Python analyzers are built in)*:
-
+*(Optional CLI helpers — pure-Python solvers still work without them)*:
 ```bash
-sudo apt install -y file binutils exiftool binwalk tshark gdb
+sudo apt install -y file binutils jq sqlite3 openssl exiftool binwalk tshark gdb
 ```
 
 ---
 
-## Step 2: Clone & Install
+## Step 2: Install STRIX CTF
 
+Inside your cloned `strix-ctf` folder:
 ```bash
-git clone https://github.com/Aabidak/strix-phase4.9.git
-cd strix-phase4.9
+chmod +x install.sh start_strix_ctf.sh stop_strix_ctf.sh verify_install.sh
 ./install.sh
 ```
 
-If `~/.local/bin` is not yet in your `PATH`, add it once:
+What `./install.sh` creates:
+- `.venv/` using `--system-site-packages` (keeps system Python clean)
+- Placeholder-only local config files: `.env`, `config/api_keys.env`, `config/providers.json`, `config/settings.json`, `config/mcp-config.json`
+- Isolated workspace directories: `ctf_projects/`, `logs/`, `data/`
 
+By default, `./install.sh` **does not** modify `~/.local/bin`. Run `./bin/strix` directly — or opt in with `./install.sh --install-user-bin` if you want `strix-ctf` on your user `PATH`.
+
+To inspect optional tool packs (read-only — never changes system packages):
 ```bash
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-source ~/.bashrc
+./install.sh --tool-pack core
+./install.sh --tool-pack crypto-math
+./install.sh --tool-pack re-pwn
+./install.sh --tool-pack forensics-stego
+./install.sh --tool-pack network-web
 ```
-
-*(On Kali Zsh, use `~/.zshrc` instead of `~/.bashrc`.)*
 
 ---
 
-## Step 3: Launch STRIX & Run `"Start CTF challenge"`
+## Step 3: Verify Everything Works
 
 ```bash
-strix
+./verify_install.sh
 ```
+You should see all 14 offline checks pass (`0 failed`), covering Python packages, CLI status, read-only KB (`9,425` docs), placeholder skipping, `240` specialists, `630` skills, `225` methodologies, `30` playbooks, `120` patterns, `168` tools, `14` providers, `60` verification strategies, `11`-table SQLite WAL memory, inline workspace solving, `6/6` practice pack, Visual Brain graph builder, and `15` MCP tool definitions.
 
-Inside the interactive STRIX prompt (`strix> `), type:
+---
 
+## Step 4: Try Your First Guided CTF Challenge
+
+```bash
+./bin/strix
+```
+At the `strix-ctf> ` prompt, type:
 ```text
 Start CTF challenge
 ```
+Follow the prompts to provide:
+1. A challenge title & optional description
+2. Category (`auto` detects it automatically using `120` patterns)
+3. Artifact file paths (single or multiple) and/or pasted encoded text/code
+4. Optional authorized CTF lab URL *(press Enter to skip for offline challenges!)*
+5. Flag prefix (`CTF`, `picoCTF`, `HTB`, `flag`, etc.)
+6. Optional blind SHA-256 hash to independently confirm the flag
 
-STRIX guides you step by step:
-1. Challenge title & description
-2. Category (`auto` automatically detects it from your files/input)
-3. Challenge files (one or multiple paths), pasted encoded data/source code, and/or an authorized isolated CTF lab URL *(press Enter to skip URL for offline challenges!)*
-4. Expected flag prefix (default auto-matches `CTF{}`, `flag{}`, `picoCTF{}`, `HTB{}`, `THM{}`)
-
-STRIX automatically builds a **10-step investigation TODO plan** (`PENDING` → `RUNNING` → `COMPLETED`/`BLOCKED`/`FAILED`/`VERIFIED`), queries the **9,425-doc Knowledge Base**, coordinates specialists (`CTF-00`–`CTF-11`), collects evidence, distinguishes **Confirmed** vs **Unverified Candidate** flags, gives progressive hints, and saves a reproducible Markdown + HTML + JSON writeup!
+STRIX CTF will:
+- Build a dynamic **5–9 specialist team** from the **240-specialist registry**
+- Execute the **10-step investigation workflow** & **6-state TODO DAG** (`PENDING`, `RUNNING`, `COMPLETED`, `BLOCKED`, `FAILED`, `VERIFIED`)
+- Recommend relevant **skills**, **methodologies**, **playbooks**, and **read-only KB references**
+- Run **Independent Verification Authority** checks (strictly separating `VERIFIED` vs `CANDIDATE` vs `INVALID`)
+- Save reproducible Markdown, HTML, and JSON writeups inside `ctf_projects/<workspace_id>/reports/`
 
 ---
 
-## Step 4: Start the Dashboard & Functional Visual Brain
+## Step 5: Run the Built-In 6-Challenge Offline Practice Pack
 
 ```bash
-./start_strix.sh
-./verify_install.sh
+./bin/strix practice
 ```
+All 6 beginner-friendly offline challenges run through full STRIX CTF Workspaces and finish **`VERIFIED` (`6/6`)**.
 
-Open in your browser (`127.0.0.1` localhost-only):
-- **Web Dashboard & Interactive CTF Workspace:** http://127.0.0.1:9095/
-- **Functional Visual Brain (Live CTF Graph):** http://127.0.0.1:9096/brain
-- **AI Router Status (Optional):** http://127.0.0.1:9092/status
+---
 
-To use custom ports if `9092/9095/9096` are already busy:
+## Step 6: Start the Dashboard & Visual Brain UI
 
 ```bash
-STRIX_ROUTER_PORT=19092 STRIX_DASHBOARD_PORT=19095 STRIX_BRAIN_PORT=19096 ./start_strix.sh
+./start_strix_ctf.sh
 ```
+Open in your browser (`127.0.0.1` localhost only):
+- **Web Dashboard:** http://127.0.0.1:9195/
+- **Visual Brain (Live CTF Graph):** http://127.0.0.1:9196/brain
+- **AI Router Status (Optional):** http://127.0.0.1:9192/status
+
+*(These ports are completely isolated from Enterprise ports `9092/9095/9096`.)*
 
 Stop services cleanly anytime:
-
 ```bash
-./stop_strix.sh
+./stop_strix_ctf.sh
 ```
 
 ---
 
-## Step 5 (Optional): Enable AI-ASSISTED MODE
+## Step 7 (Optional): Enable AI-Assisted Mode
 
-Everything above works **100% in OFFLINE MODE** with zero API keys. To add optional LLM challenge explanation and interactive `ask` Q&A:
+STRIX CTF works **100% offline** with zero API keys. To add optional natural-language explanations and `ask` Q&A:
 
 ```bash
 nano config/api_keys.env
 ```
+Replace **only** the `YOUR_*_HERE` placeholder(s) for providers you have keys for (leave unused entries untouched — placeholders are skipped automatically). You can also enable local Ollama (`OLLAMA_ENABLED=1`) or a custom OpenAI-compatible endpoint (`CUSTOM_OPENAI_*`).
 
-Replace **any one or more** `YOUR_*_HERE` placeholder with a free-tier key (leave the rest untouched — placeholders are skipped automatically):
-- **NVIDIA NIM:** `NVIDIA_API_KEY` (https://build.nvidia.com/)
-- **Google Gemini:** `GEMINI_API_KEY` (https://aistudio.google.com/apikey)
-- **Groq** *(fast free tier)*: `GROQ_API_KEY` (https://console.groq.com/keys)
-- **OpenRouter:** `OPENROUTER_API_KEY` (https://openrouter.ai/keys)
-- **Also supported:** `OPENCODE_API_KEY`, `ORCAROUTER_API_KEY`, `CEREBRAS_API_KEY`, `MISTRAL_API_KEY`, `SAMBANOVA_API_KEY`, `GITHUB_TOKEN`, `HF_TOKEN`, `COHERE_API_KEY`, plus optional keyless `POLLINATIONS_ENABLED=1` / local `G4F_ENABLED=0`.
-
-Then restart services (`./stop_strix.sh && ./start_strix.sh`) and run `mode` inside `strix` to confirm `AI-ASSISTED MODE`. If an upstream API fails, STRIX automatically recovers back to Offline guidance.
+Then restart services and verify:
+```bash
+./stop_strix_ctf.sh && ./start_strix_ctf.sh
+./bin/strix providers --profile BALANCED
+```
+If an external API fails or is unreachable, STRIX CTF automatically falls back to deterministic Offline guidance.

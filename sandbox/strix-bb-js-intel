@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 PROJECT STRIX — Dedicated JavaScript & Hidden API Intelligence Engine
-(${STRIX_HOME:-$HOME/.strix-phase49}/bugbounty/js_api_intel.py | Sandbox CLI: /usr/local/bin/strix-bb-js-intel)
+(~/.strix/bugbounty/js_api_intel.py | Sandbox CLI: /usr/local/bin/strix-bb-js-intel)
 
 Identifies from authorized JS bundles, sourcemaps, and web assets:
   1. Endpoints & hidden API routes (REST, GraphQL, WebSocket, internal/admin)
@@ -143,53 +143,66 @@ def analyze_js_text(content: str, source_name: str, use_jsluice: bool = True) ->
                     "handling_policy": "SENSITIVE_CREDENTIAL_INDICATOR — Treat as sensitive; NEVER use without explicit written authorization.",
                 })
 
-    # 2. Optional jsluice AST enrichment (when BishopFox/jsluice is installed)
-    if use_jsluice and shutil.which("jsluice"):
-        ok_u, out_u = _run_tool_if_present(["jsluice", "urls"], stdin_text=content, timeout=20)
-        if ok_u:
-            tools_used.append("jsluice:urls")
-            for line in out_u.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    obj = json.loads(line)
-                    u = str(obj.get("url") or "").strip()
-                    if u:
-                        endpoints.add(u)
-                        if any(k in u.lower() for k in ("/api", "/rest", "/graphql", "/v1", "/v2", "/auth", "/admin")):
-                            api_routes.add(u)
-                    for qk in (obj.get("queryParams") or []):
-                        if isinstance(qk, str) and qk:
-                            params.add(qk)
-                    for bk in (obj.get("bodyParams") or []):
-                        if isinstance(bk, str) and bk:
-                            params.add(bk)
-                except Exception:
-                    continue
+    # 2. Optional jsluice AST enrichment (when BishopFox/jsluice is installed; pass temp .js file, never bare stdin)
+    jsluice_bin = shutil.which("jsluice") or ("$STRIX_CTF_HOME/bin-tools/jsluice" if Path("$STRIX_CTF_HOME/bin-tools/jsluice").is_file() else "")
+    if use_jsluice and jsluice_bin:
+        import tempfile as _tf_jsl
+        tmp_js: Path | None = None
+        try:
+            with _tf_jsl.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                tf.write(content)
+                tmp_js = Path(tf.name)
+            ok_u, out_u = _run_tool_if_present([jsluice_bin, "urls", str(tmp_js)], timeout=20)
+            if ok_u:
+                tools_used.append("jsluice:urls")
+                for line in out_u.splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                        u = str(obj.get("url") or "").strip()
+                        if u:
+                            endpoints.add(u)
+                            if any(k in u.lower() for k in ("/api", "/rest", "/graphql", "/v1", "/v2", "/auth", "/admin")):
+                                api_routes.add(u)
+                        for qk in (obj.get("queryParams") or []):
+                            if isinstance(qk, str) and qk:
+                                params.add(qk)
+                        for bk in (obj.get("bodyParams") or []):
+                            if isinstance(bk, str) and bk:
+                                params.add(bk)
+                    except Exception:
+                        continue
 
-        ok_s, out_s = _run_tool_if_present(["jsluice", "secrets"], stdin_text=content, timeout=20)
-        if ok_s:
-            tools_used.append("jsluice:secrets")
-            for line in out_s.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
+            ok_s, out_s = _run_tool_if_present([jsluice_bin, "secrets", str(tmp_js)], timeout=20)
+            if ok_s:
+                tools_used.append("jsluice:secrets")
+                for line in out_s.splitlines():
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                        kind = str(obj.get("kind") or "jsluice_secret")
+                        data_blob = json.dumps(obj.get("data") or "", sort_keys=True)
+                        redacted = redact_secret(data_blob, kind)
+                        if redacted not in seen_hashes:
+                            seen_hashes.add(redacted)
+                            secret_indicators.append({
+                                "kind": kind,
+                                "source": source_name,
+                                "redacted_indicator": redacted,
+                                "handling_policy": "SENSITIVE_CREDENTIAL_INDICATOR — Treat as sensitive; NEVER use without explicit written authorization.",
+                            })
+                    except Exception:
+                        continue
+        finally:
+            if tmp_js is not None:
                 try:
-                    obj = json.loads(line)
-                    kind = str(obj.get("kind") or "jsluice_secret")
-                    data_blob = json.dumps(obj.get("data") or "", sort_keys=True)
-                    redacted = redact_secret(data_blob, kind)
-                    if redacted not in seen_hashes:
-                        seen_hashes.add(redacted)
-                        secret_indicators.append({
-                            "kind": kind,
-                            "source": source_name,
-                            "redacted_indicator": redacted,
-                            "handling_policy": "SENSITIVE_CREDENTIAL_INDICATOR — Treat as sensitive; NEVER use without explicit written authorization.",
-                        })
-                except Exception:
-                    continue
+                    tmp_js.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     return {
         "source": source_name,

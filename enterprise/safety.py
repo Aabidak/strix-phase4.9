@@ -168,8 +168,35 @@ def is_passive_reference_service(candidate: str, *, method: str = "GET") -> tupl
     return False, ""
 
 
+_MULTITENANT_PAAS_SUFFIXES = (
+    "vercel.app", "herokuapp.com", "onrender.com", "netlify.app", "github.io",
+    "gitlab.io", "pages.dev", "workers.dev", "fly.dev", "railway.app",
+    "supabase.co", "azurewebsites.net", "appspot.com", "cloudfunctions.net", "run.app",
+)
+_TWO_PART_SLDS = (
+    "co", "com", "org", "net", "gov", "gob", "go", "or", "ne", "edu", "ac",
+    "mil", "me", "ltd", "plc", "nic", "ind", "jus", "leg",
+)
+
+
+def _compute_registrable_root(host: str) -> str:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h or is_ip_address(h) or h == "localhost":
+        return h
+    for paas in _MULTITENANT_PAAS_SUFFIXES:
+        if h == paas or h.endswith("." + paas):
+            # Never collapse multi-tenant PaaS tenant subdomains to the shared provider apex!
+            return h
+    parts = [pt for pt in h.split(".") if pt]
+    if len(parts) >= 3 and parts[-2] in _TWO_PART_SLDS and len(parts[-1]) == 2:
+        return ".".join(parts[-3:])
+    if len(parts) >= 2:
+        return ".".join(parts[-2:])
+    return h
+
+
 def normalize_host(target: str) -> tuple[str, str, str]:
-    """Return (host, root_domain, seed_url) safely (including local filesystem and wildcard targets)."""
+    """Return (host, root_domain, seed_url) safely (including IPv6, local filesystem, multi-tenant PaaS, and wildcard targets)."""
     raw = target.strip()
     if re.match(r"^https?://", raw, re.I):
         p = urllib.parse.urlparse(raw)
@@ -179,34 +206,41 @@ def normalize_host(target: str) -> tuple[str, str, str]:
             host = host[2:]
             netloc = netloc.replace("*.", "", 1)
         seed = f"{p.scheme}://{netloc}"
-    elif raw.startswith(("/", "./", "../", "~")) or Path(raw).expanduser().exists():
+    elif raw.lower().startswith("file://") or raw.startswith(("/", "./", "../", "~")) or (not raw.startswith("[") and ":" not in raw and Path(raw).expanduser().exists()):
         import hashlib
-        resolved = str(Path(raw).expanduser().resolve())
+        raw_path = raw[7:] if raw.lower().startswith("file://") else raw
+        resolved = str(Path(raw_path).expanduser().resolve())
         base = re.sub(r"[^a-z0-9]+", "-", Path(resolved).name.lower()).strip("-") or "workspace"
         digest = hashlib.sha256(resolved.encode("utf-8")).hexdigest()[:8]
         slug = f"local-{base[:24]}-{digest}"
         return slug, slug, f"file://{resolved}"
     else:
-        host = raw.split("/", 1)[0].split(":", 1)[0].lower()
-        if host.startswith("*."):
-            host = host[2:]
-        port_part = ""
-        if ":" in raw.split("/", 1)[0]:
-            port_part = ":" + raw.split("/", 1)[0].split(":", 1)[1]
-        scheme = "http" if host in ("127.0.0.1", "localhost") or host.startswith("127.") else "https"
-        seed = f"{scheme}://{host}{port_part}"
+        auth_part = raw.split("/", 1)[0]
+        if is_ip_address(auth_part):
+            host = auth_part.lower()
+            is_v6 = ":" in host
+            scheme = "http" if host in ("127.0.0.1", "::1") or host.startswith("127.") else "https"
+            seed = f"{scheme}://[{host}]" if is_v6 else f"{scheme}://{host}"
+        elif auth_part.startswith("["):
+            p = urllib.parse.urlparse(f"http://{auth_part}")
+            host = (p.hostname or auth_part.strip("[]")).lower()
+            port_part = f":{p.port}" if p.port else ""
+            scheme = "http" if host in ("::1", "127.0.0.1") else "https"
+            seed = f"{scheme}://[{host}]{port_part}"
+        else:
+            host = auth_part.split(":", 1)[0].lower().rstrip(".")
+            if host.startswith("*."):
+                host = host[2:]
+            port_part = ""
+            if ":" in auth_part:
+                port_part = ":" + auth_part.split(":", 1)[1]
+            scheme = "http" if host in ("127.0.0.1", "localhost") or host.startswith("127.") else "https"
+            seed = f"{scheme}://{host}{port_part}"
 
     if is_ip_address(host) or host == "localhost":
         return host, host, seed
 
-    parts = [pt for pt in host.split(".") if pt]
-    if len(parts) >= 3 and parts[-2] in ("co", "com", "org", "net", "gov", "edu", "ac") and len(parts[-1]) == 2:
-        root = ".".join(parts[-3:])
-    elif len(parts) >= 2:
-        root = ".".join(parts[-2:])
-    else:
-        root = host
-    return host, root, seed
+    return host, _compute_registrable_root(host), seed
 
 
 def is_ip_address(val: str) -> bool:
@@ -256,10 +290,36 @@ def _parse_candidate_url(candidate: str) -> tuple[str, str, int | None, str]:
     return "", host, port, path
 
 
+def _normalize_url_path_for_scope(raw_path: str) -> str:
+    """Decode percent-encoding (up to 2 passes) and collapse `.`/`..` traversal segments."""
+    import posixpath
+
+    cur = raw_path or "/"
+    for _ in range(2):
+        nxt = urllib.parse.unquote(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    cur = cur.replace("\\", "/")
+    normed = posixpath.normpath("/" + cur.lstrip("/"))
+    return normed if normed.startswith("/") else "/" + normed
+
+
+def _effective_port(scheme: str, port: int | None) -> int | None:
+    if port is not None:
+        return port
+    s = (scheme or "").lower()
+    if s in ("http", "ws"):
+        return 80
+    if s in ("https", "wss"):
+        return 443
+    return None
+
+
 def _path_matches_boundary(path: str, excl_path: str) -> bool:
-    """Match a URL path strictly at a segment boundary (never arbitrary substring)."""
-    p_norm = "/" + path.lstrip("/")
-    e_norm = "/" + excl_path.lstrip("/")
+    """Match a canonicalized URL path strictly at a segment boundary (resistant to `../` and `%xx`)."""
+    p_norm = _normalize_url_path_for_scope(path)
+    e_norm = _normalize_url_path_for_scope(excl_path)
     if e_norm == "/":
         return True
     e_trim = e_norm.rstrip("/")
@@ -273,10 +333,11 @@ def _matches_excluded_asset(
     path: str,
     exclusion: str,
 ) -> bool:
-    """Match an exclusion rule strictly against host/domain boundary, CIDR, port, scheme, or path."""
+    """Match an exclusion rule strictly against host/domain boundary, CIDR (including IPv4-mapped IPv6), port, scheme, or path."""
     ex = exclusion.strip().lower()
     if not ex:
         return False
+    cand_eff_port = _effective_port(scheme, port)
 
     # 1. Path-only exclusion (e.g., "/admin/delete" or "/billing")
     if ex.startswith("/"):
@@ -296,17 +357,23 @@ def _matches_excluded_asset(
             return False
         if not ex_host or not (host == ex_host or host.endswith("." + ex_host)):
             return False
-        if ex_port is not None and port != ex_port:
-            return False
-        if ex_path not in ("", "/"):
+        if ex_port is not None:
+            ex_eff_port = _effective_port(ex_scheme, ex_port)
+            if cand_eff_port != ex_eff_port:
+                return False
+        if _normalize_url_path_for_scope(ex_path) != "/":
             return _path_matches_boundary(path, ex_path)
         return True
 
-    # 3. IP / CIDR exclusion (e.g., "10.0.0.0/24" or "10.0.0.5")
+    # 3. IP / CIDR exclusion (e.g., "10.0.0.0/24", "169.254.0.0/16", or "10.0.0.5")
     if "/" in ex and not ex.startswith("*."):
         try:
             net = ipaddress.ip_network(ex, strict=False)
-            return is_ip_address(host) and (ipaddress.ip_address(host) in net)
+            if not is_ip_address(host):
+                return False
+            ip_obj = ipaddress.ip_address(host)
+            ip_unwrapped = getattr(ip_obj, "ipv4_mapped", None) or ip_obj
+            return (ip_obj in net) or (ip_unwrapped.version == net.version and ip_unwrapped in net)
         except ValueError:
             # Host + path exclusion (e.g., "app.example.com/internal")
             host_part, path_part = ex.split("/", 1)
@@ -318,7 +385,7 @@ def _matches_excluded_asset(
                     ex_host_clean, ex_port_val = hp.rstrip("."), int(pp)
             if not ex_host_clean or not (host == ex_host_clean or host.endswith("." + ex_host_clean)):
                 return False
-            if ex_port_val is not None and port != ex_port_val:
+            if ex_port_val is not None and cand_eff_port != ex_port_val:
                 return False
             return _path_matches_boundary(path, "/" + path_part)
 
@@ -334,8 +401,12 @@ def _matches_excluded_asset(
     ex_clean = ex_clean.rstrip(".")
     if not ex_clean:
         return False
-    if ex_port_val is not None and port != ex_port_val:
+    if ex_port_val is not None and cand_eff_port != ex_port_val:
         return False
+    if is_ip_address(ex_clean) and is_ip_address(host):
+        ip_c = ipaddress.ip_address(host)
+        ip_e = ipaddress.ip_address(ex_clean)
+        return (getattr(ip_c, "ipv4_mapped", None) or ip_c) == (getattr(ip_e, "ipv4_mapped", None) or ip_e)
     return host == ex_clean or host.endswith("." + ex_clean)
 
 
@@ -998,15 +1069,7 @@ _HOST_TOKEN_RE = re.compile(
 
 
 def _extract_root_from_host(host: str) -> str:
-    h = (host or "").strip().lower().rstrip(".")
-    if not h or is_ip_address(h) or h == "localhost":
-        return h
-    parts = [pt for pt in h.split(".") if pt]
-    if len(parts) >= 3 and parts[-2] in ("co", "com", "org", "net", "gov", "edu", "ac") and len(parts[-1]) == 2:
-        return ".".join(parts[-3:])
-    if len(parts) >= 2:
-        return ".".join(parts[-2:])
-    return h
+    return _compute_registrable_root(host)
 
 
 def classify_operation_scope(
@@ -1278,7 +1341,7 @@ def apply_authenticated_scope_update(
 
     if program_obj is None and manifest.program_slug:
         try:
-            from bugbounty.program_profile import ProgramProfile
+            from strix_paths import load_optional_module; _bb = load_optional_module('bugbounty.program_profile'); ProgramProfile = getattr(_bb, 'ProgramProfile', None)
             program_obj = ProgramProfile.load(manifest.program_slug)
         except Exception:
             program_obj = None

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 import time
+import weakref
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, TypeVar
@@ -17,6 +18,8 @@ T = TypeVar("T")
 
 # Shared bounded daemon executor for SWR background refreshes (prevents unbounded OS thread spawning)
 _SWR_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="strix-swr")
+_ALL_BOUNDED_TTL_CACHES: weakref.WeakSet["BoundedTTLCache"] = weakref.WeakSet()
+_REGISTRY_LOCK = threading.Lock()
 
 
 class BoundedTTLCache:
@@ -36,6 +39,8 @@ class BoundedTTLCache:
         self._misses = 0
         self._evictions = 0
         self._expirations = 0
+        with _REGISTRY_LOCK:
+            _ALL_BOUNDED_TTL_CACHES.add(self)
 
     def _get_key_lock(self, key: Any) -> threading.Lock:
         with self._lock:
@@ -167,6 +172,32 @@ class BoundedTTLCache:
         with self._lock:
             self._data.clear()
 
+    def purge_expired(self, *, max_age_override: float | None = None) -> int:
+        """Evict expired entries and trim idle key locks to keep process RSS/PSS flat."""
+        now = time.monotonic()
+        removed = 0
+        eff_max_age = (
+            max(0.0, float(max_age_override))
+            if max_age_override is not None
+            else (self.ttl_sec + self.swr_sec)
+        )
+        with self._lock:
+            if eff_max_age > 0.0:
+                expired_keys = [
+                    k for k, (ts, _) in list(self._data.items()) if (now - ts) >= eff_max_age
+                ]
+                for ek in expired_keys:
+                    self._data.pop(ek, None)
+                    self._expirations += 1
+                    removed += 1
+            stale_locks = [
+                k for k, lk in list(self._key_locks.items())
+                if k not in self._data and not lk.locked()
+            ]
+            for sk in stale_locks:
+                self._key_locks.pop(sk, None)
+        return removed
+
     def __len__(self) -> int:
         with self._lock:
             return len(self._data)
@@ -185,3 +216,16 @@ class BoundedTTLCache:
                 "evictions": self._evictions,
                 "expirations": self._expirations,
             }
+
+
+def purge_all_expired_caches() -> dict[str, Any]:
+    """Sweep all live BoundedTTLCache instances and purge expired entries & idle locks."""
+    with _REGISTRY_LOCK:
+        caches = list(_ALL_BOUNDED_TTL_CACHES)
+    total_removed = 0
+    for c in caches:
+        try:
+            total_removed += c.purge_expired()
+        except Exception:
+            continue
+    return {"caches_swept": len(caches), "entries_purged": total_removed}

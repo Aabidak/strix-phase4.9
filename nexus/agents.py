@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from enterprise.executor import DESKTOP_BASE, EnterpriseOrchestrator
-from enterprise.safety import check_emergency_stop, is_in_scope, is_ip_address, is_third_party_host, redact_sensitive
+from enterprise.safety import ScopeManifest, check_emergency_stop, is_in_scope, is_ip_address, is_third_party_host, redact_sensitive
 from enterprise.state import AssessmentStateStore, new_id, utc_now
 
 from .app_model import build_application_model
@@ -70,7 +70,11 @@ from .methodology_selector import (
     reset_selected_for_rerun,
     update_methodology_status,
 )
+from .cli_tool_engine import CancellationToken, UnifiedToolExecutor
+from .cli_tool_scheduler import Phase49VerificationEngine, ToolExecutionScheduler
+from .dynamic_reasoning_engine import ContextAwareToolSelector, DynamicTargetProfile
 from .tool_registry import (
+    ADAPTER_SCHEMAS,
     inspect_registry,
     load_cached_tool_health,
     preflight_check_tools,
@@ -78,6 +82,7 @@ from .tool_registry import (
     run_verified_defensive_tool,
     select_tools_for_question,
 )
+from .unified_brain import UnifiedBrain
 
 # Backwards-compatible 3-tuple roster + full structured permissions/inputs/outputs spec
 AGENT_SPECS: list[dict[str, str]] = [
@@ -104,7 +109,7 @@ AGENT_ROSTER = [(a["id"], a["name"], a["role"]) for a in AGENT_SPECS]
 
 def get_unified_agent_registry(activity_log: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Return authoritative 16-agent registry enriched with mapped skills (registry.json), verified tools, and status."""
-    reg_path = Path(str(Path(os.environ.get("STRIX_HOME") or Path.home() / ".strix-phase49") / "skill-registry/registry.json"))
+    reg_path = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "skill-registry/registry.json")
     skills_by_ag: dict[str, list[str]] = {}
     if reg_path.is_file():
         try:
@@ -163,7 +168,7 @@ AGENT_SKILL_BRIDGE: dict[str, tuple[str, ...]] = {
 def load_agent_skills_from_registry() -> dict[str, list[str]]:
     """Resolve real enabled skills from ~/.strix/skill-registry/registry.json for every 16-agent specialist."""
     import json as _json
-    reg_p = Path(os.environ.get("STRIX_HOME") or (Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox") else Path(__file__).resolve().parent)) / "skill-registry" / "registry.json"
+    reg_p = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "skill-registry" / "registry.json"
     out: dict[str, list[str]] = {a["id"]: [] for a in AGENT_SPECS}
     if not reg_p.is_file():
         return out
@@ -229,6 +234,370 @@ class StrixNexusCore:
             "is_local_dir": False,
             "active_run_interrupted": False,
         }
+        self._unified_brain: UnifiedBrain | None = None
+        self._tool_executor: UnifiedToolExecutor | None = None
+        self._tool_scheduler: ToolExecutionScheduler | None = None
+        self._verification_engine: Phase49VerificationEngine | None = None
+        self._context_tool_selector: ContextAwareToolSelector | None = None
+
+    def get_unified_brain(self) -> UnifiedBrain:
+        """Return lazily initialized UnifiedBrain synced to the active bus run_id."""
+        with self._ctx_lock:
+            eff_rid = str(self.bus.active_run_id or getattr(self.manifest, "run_id", "") or "")
+            if self._unified_brain is None:
+                self._unified_brain = UnifiedBrain(
+                    self.store,
+                    self.manifest,
+                    run_id=eff_rid,
+                    mode=str(getattr(self.manifest, "engagement_mode", "") or "vapt"),
+                )
+            elif eff_rid:
+                self._unified_brain.run_id = eff_rid
+            return self._unified_brain
+
+    def get_tool_executor(self) -> UnifiedToolExecutor:
+        """Return lazily initialized UnifiedToolExecutor covering 81 CLI tools + 54 ADAPTER_SCHEMAS."""
+        with self._ctx_lock:
+            eff_rid = str(self.bus.active_run_id or getattr(self.manifest, "run_id", "") or "")
+            if self._tool_executor is None:
+                self._tool_executor = UnifiedToolExecutor(self.store, self.manifest, run_id=eff_rid)
+            elif eff_rid:
+                self._tool_executor.run_id = eff_rid
+            return self._tool_executor
+
+    def get_tool_scheduler(
+        self,
+        *,
+        scheduler_id: str = "",
+        max_workers: int | None = None,
+        max_resource_units: int = 6,
+        max_project_executions: int = 200,
+        reuse: bool = False,
+    ) -> ToolExecutionScheduler:
+        """Create (or optionally reuse) a ToolExecutionScheduler bound to UnifiedToolExecutor."""
+        with self._ctx_lock:
+            if reuse and self._tool_scheduler is not None:
+                return self._tool_scheduler
+            sched = self.get_tool_executor().create_scheduler(
+                scheduler_id=scheduler_id,
+                max_workers=max_workers,
+                max_resource_units=max_resource_units,
+                max_project_executions=max_project_executions,
+            )
+            self._tool_scheduler = sched
+            return sched
+
+    def get_verification_engine(self) -> Phase49VerificationEngine:
+        """Return lazily initialized Phase49VerificationEngine coupled to this core's executor."""
+        with self._ctx_lock:
+            if self._verification_engine is None:
+                self._verification_engine = self.get_tool_executor().create_verification_engine()
+            return self._verification_engine
+
+    def get_context_tool_selector(self) -> ContextAwareToolSelector:
+        """Return lazily initialized ContextAwareToolSelector bound to ScopeManifest."""
+        with self._ctx_lock:
+            if self._context_tool_selector is None:
+                self._context_tool_selector = ContextAwareToolSelector(self.manifest)
+            return self._context_tool_selector
+
+    def discover_adapter_schemas(
+        self,
+        *,
+        scope_mode: str = "",
+        include_approval_gated: bool = True,
+        check_availability: bool = False,
+    ) -> dict[str, Any]:
+        """Discover all 54 typed ADAPTER_SCHEMAS with scope_mode & approval metadata."""
+        adapters = self.get_tool_executor().list_supported_adapters(
+            scope_mode=scope_mode,
+            include_approval_gated=include_approval_gated,
+            check_availability=check_availability,
+        )
+        by_scope: dict[str, int] = {}
+        approval_tools: list[str] = []
+        for item in adapters:
+            sm = str(item.get("scope_mode") or "unknown")
+            by_scope[sm] = by_scope.get(sm, 0) + 1
+            if item.get("requires_approval"):
+                approval_tools.append(str(item.get("tool_name") or item.get("tool") or ""))
+        return {
+            "ok": True,
+            "total_registered_adapters": len(ADAPTER_SCHEMAS),
+            "filtered_count": len(adapters),
+            "by_scope_mode": by_scope,
+            "requires_approval_tools": approval_tools,
+            "adapters": adapters,
+        }
+
+    def select_adaptive_tools_for_specialist(
+        self,
+        methodology_id: str,
+        *,
+        objective: str = "",
+        target: str = "",
+        endpoint: str = "/",
+        specialist_id: str = "AG-01",
+        hypothesis_id: str = "",
+        allow_intrusive: bool = False,
+        approved: bool = False,
+        execution_mode: str = "authorized_low_impact",
+        exclude_tools: list[str] | set[str] | None = None,
+        max_tools: int = 3,
+        record_decision: bool = True,
+        memory_path: str | Path | None = None,
+        asset_type: str = "web_application",
+        source_code_path: str = "",
+        completed_signatures: set[str] | None = None,
+        previous_failures: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Select adaptive specialist tools combining UnifiedBrain, ContextAwareToolSelector & 54 ADAPTER_SCHEMAS fail-closed."""
+        if not bool(getattr(self.manifest, "authorization_confirmed", False)):
+            return {
+                "ok": False,
+                "scope_ok": False,
+                "reason": "AUTHORIZATION_NOT_CONFIRMED",
+                "methodology_id": methodology_id,
+                "specialist_id": specialist_id,
+                "selected_tool": "",
+                "selected_adapters": [],
+                "adapter_candidates": [],
+                "blocked_approval_tools": [],
+            }
+
+        eff_target = str(
+            target or getattr(self.manifest, "seed_url", "") or getattr(self.manifest, "primary_domain", "") or ""
+        ).strip()
+        is_local_target = bool(eff_target) and (
+            eff_target.startswith("/") or Path(eff_target).exists()
+        ) and not eff_target.lower().startswith(("http://", "https://"))
+        if eff_target and not is_local_target:
+            ok_sc, sc_why = is_in_scope(eff_target, self.manifest)
+            if not ok_sc:
+                return {
+                    "ok": False,
+                    "scope_ok": False,
+                    "reason": f"OUT_OF_SCOPE:{sc_why}",
+                    "methodology_id": methodology_id,
+                    "specialist_id": specialist_id,
+                    "selected_tool": "",
+                    "selected_adapters": [],
+                    "adapter_candidates": [],
+                    "blocked_approval_tools": [],
+                }
+
+        excl = {str(t).strip() for t in (exclude_tools or ()) if str(t).strip()}
+        brain = self.get_unified_brain()
+        brain_sel: dict[str, Any] = {}
+        try:
+            brain_sel = brain.select_adaptive_tool(
+                methodology_id,
+                hypothesis_id=hypothesis_id,
+                endpoint=endpoint,
+                specialist_id=specialist_id,
+                allow_intrusive=allow_intrusive,
+                exclude_tools=excl,
+                max_tools=max_tools,
+                record_decision=record_decision,
+                memory_path=memory_path,
+            ) or {}
+        except Exception as exc:
+            brain_sel = {"ok": False, "error": str(exc)}
+
+        ctx_sel: dict[str, Any] = {}
+        try:
+            src_hint = source_code_path or (eff_target if is_local_target else "")
+            profile = DynamicTargetProfile(self.manifest, asset_type=asset_type, source_code_path=src_hint)
+            ctx_sel = self.get_context_tool_selector().select_action(
+                objective=objective or f"{specialist_id}:{methodology_id}",
+                target=eff_target or endpoint,
+                profile=profile,
+                execution_mode=execution_mode,
+                methodology_id=methodology_id,
+                completed_signatures=completed_signatures,
+                previous_failures=previous_failures,
+                approval_confirmed=bool(allow_intrusive and approved),
+            ) or {}
+        except Exception as exc:
+            ctx_sel = {"ok": False, "error": str(exc)}
+
+        aliases = {"httpx": "httpx-toolkit", "r2": "radare2"}
+        raw_ranked: list[tuple[str, str]] = []
+
+        def _push(val: Any, source: str) -> None:
+            if isinstance(val, str) and val.strip():
+                raw_ranked.append((val.strip(), source))
+            elif isinstance(val, dict):
+                name = str(val.get("tool") or val.get("tool_id") or val.get("tool_name") or val.get("name") or "").strip()
+                if name:
+                    raw_ranked.append((name, source))
+            elif isinstance(val, (list, tuple)):
+                for item in val:
+                    _push(item, source)
+
+        for key in ("selected_tool", "primary_tool", "recommended_tool", "selected_tools", "recommended_tools", "candidates"):
+            if key in brain_sel:
+                _push(brain_sel.get(key), "unified_brain")
+        for key in ("selected_tool", "recommended_tool", "top_candidates", "candidates"):
+            if key in ctx_sel:
+                _push(ctx_sel.get(key), "context_selector")
+
+        seen: set[str] = set()
+        eligible: list[dict[str, Any]] = []
+        blocked_approval: list[str] = []
+        for raw_name, source in raw_ranked:
+            canon = aliases.get(raw_name, raw_name)
+            if raw_name in excl or canon in excl or canon in seen:
+                continue
+            seen.add(canon)
+            spec = ADAPTER_SCHEMAS.get(canon)
+            req_app = bool(spec.get("requires_approval")) if spec else False
+            if req_app and not (allow_intrusive and approved):
+                blocked_approval.append(canon)
+                continue
+            eligible.append(
+                {
+                    "tool": canon,
+                    "raw_tool": raw_name,
+                    "source": source,
+                    "in_adapter_schemas": bool(spec),
+                    "scope_mode": str(spec.get("scope_mode") or "") if spec else "cli_registry",
+                    "requires_approval": req_app,
+                    "description": str(spec.get("description") or "") if spec else "",
+                }
+            )
+
+        selected_adapters = [c["tool"] for c in eligible if c["in_adapter_schemas"]][: max(1, int(max_tools or 3))]
+        top_tool = selected_adapters[0] if selected_adapters else (eligible[0]["tool"] if eligible else "")
+        return {
+            "ok": True,
+            "scope_ok": True,
+            "scope_reason": "authorized",
+            "methodology_id": methodology_id,
+            "specialist_id": specialist_id,
+            "selected_tool": top_tool,
+            "selected_adapters": selected_adapters,
+            "adapter_candidates": eligible[: max(1, int(max_tools or 3)) * 2],
+            "blocked_approval_tools": blocked_approval,
+            "brain_selection": brain_sel,
+            "context_selection": ctx_sel,
+        }
+
+    def dispatch_verified_adapter(
+        self,
+        tool_name: str,
+        target: str,
+        *,
+        agent_id: str = "AG-01",
+        execution_mode: str = "authorized_low_impact",
+        approved: bool = False,
+        record_type: str = "A",
+        port: int = 443,
+        stdin_text: str | None = None,
+        jsluice_mode: str = "urls",
+        amass_mode: str = "enum",
+        timeout_sec: float | None = None,
+        methodology_id: str = "",
+        phase_id: str = "P05",
+        cancel_token: CancellationToken | None = None,
+        suppress_duplicates: bool = False,
+        security_property: str = "",
+        probe_token: str = "",
+        classify_outcome: bool = True,
+        state_ctx: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Dispatch any of the 54 ADAPTER_SCHEMAS via UnifiedToolExecutor + UnifiedBrain outcome classification."""
+        res = self.get_tool_executor().execute_adapter(
+            tool_name,
+            target,
+            agent_id=agent_id,
+            execution_mode=execution_mode,
+            approved=approved,
+            record_type=record_type,
+            port=port,
+            stdin_text=stdin_text,
+            jsluice_mode=jsluice_mode,
+            amass_mode=amass_mode,
+            timeout_sec=timeout_sec,
+            methodology_id=methodology_id,
+            phase_id=phase_id,
+            cancel_token=cancel_token,
+            suppress_duplicates=suppress_duplicates,
+            security_property=security_property,
+            probe_token=probe_token,
+            classify_outcome=classify_outcome,
+        )
+        if state_ctx is not None and isinstance(res, dict) and res.get("ok"):
+            self._record_agent_matrix_event(
+                state_ctx,
+                agent_id,
+                tool=str(res.get("tool") or tool_name),
+                evidence_id=str(res.get("evidence_id") or ""),
+            )
+        if classify_outcome and isinstance(res, dict):
+            try:
+                brain = self.get_unified_brain()
+                if hasattr(brain, "record_tool_execution_feedback"):
+                    brain.record_tool_execution_feedback(
+                        res,
+                        security_property=security_property,
+                        probe_token=probe_token,
+                        endpoint=str(target or "/"),
+                        methodology_id=methodology_id,
+                        specialist_id=agent_id,
+                        record_decision=False,
+                    )
+            except Exception:
+                pass
+        return res
+
+    def schedule_adapter_batch(
+        self,
+        jobs: list[dict[str, Any]],
+        *,
+        scheduler_id: str = "",
+        max_workers: int | None = None,
+        max_resource_units: int = 6,
+        timeout_sec: float = 120.0,
+        classify_outcomes: bool = True,
+        register_candidates_on_findings: bool = False,
+        state_ctx: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Execute a dependency-aware batch of typed ADAPTER_SCHEMAS/CLI jobs via ToolExecutionScheduler."""
+        summary = self.get_tool_executor().execute_scheduled_batch(
+            jobs,
+            scheduler_id=scheduler_id,
+            max_workers=max_workers,
+            max_resource_units=max_resource_units,
+            timeout_sec=timeout_sec,
+            classify_outcomes=classify_outcomes,
+        )
+        results_map = summary.get("results") if isinstance(summary.get("results"), dict) else {}
+        registered_candidates: list[dict[str, Any]] = []
+        ve = self.get_verification_engine() if register_candidates_on_findings else None
+        for jid, rec in results_map.items():
+            if not isinstance(rec, dict):
+                continue
+            if state_ctx is not None and rec.get("ok"):
+                self._record_agent_matrix_event(
+                    state_ctx,
+                    str(rec.get("agent_id") or "AG-01"),
+                    tool=str(rec.get("tool_id") or rec.get("tool") or ""),
+                    evidence_id=str(rec.get("evidence_id") or ""),
+                )
+            if ve is not None and int(rec.get("items_count") or 0) > 0:
+                try:
+                    cand = ve.register_from_execution(
+                        rec,
+                        proposer_agent=str(rec.get("agent_id") or "AG-01"),
+                        endpoint=str(rec.get("target") or "/"),
+                    )
+                    registered_candidates.append(cand)
+                except Exception:
+                    pass
+        if registered_candidates:
+            summary["registered_candidates"] = registered_candidates
+        return summary
 
     def _log_agent(self, agent_id: str, agent_name: str, status: str, summary: str) -> None:
         rec = {"agent_id": agent_id, "agent_name": agent_name, "status": status, "summary": summary, "timestamp": utc_now()}
@@ -322,14 +691,20 @@ class StrixNexusCore:
                 set_cookies = resp.headers.get_all("Set-Cookie") or []
                 return {"ok": True, "status": resp.status, "headers": hdrs, "set_cookies": set_cookies, "body": raw}
         except urllib.error.HTTPError as exc:
-            raw = exc.read(50_000).decode("utf-8", errors="ignore") if hasattr(exc, "read") else ""
-            hdrs = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
-            if exc.code == 403 and (
-                hdrs.get("x-strix-egress-guard", "").startswith("BLOCKED:")
-                or "TARGET_SCOPE_MISMATCH" in str(exc.reason or "")
-            ):
-                return {"ok": False, "blocked": True, "status": exc.code, "headers": hdrs, "set_cookies": [], "body": raw, "error": hdrs.get("x-strix-egress-guard") or str(exc.reason)}
-            return {"ok": True, "status": exc.code, "headers": hdrs, "set_cookies": [], "body": raw}
+            try:
+                raw = exc.read(50_000).decode("utf-8", errors="ignore") if hasattr(exc, "read") else ""
+                hdrs = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+                if exc.code == 403 and (
+                    hdrs.get("x-strix-egress-guard", "").startswith("BLOCKED:")
+                    or "TARGET_SCOPE_MISMATCH" in str(exc.reason or "")
+                ):
+                    return {"ok": False, "blocked": True, "status": exc.code, "headers": hdrs, "set_cookies": [], "body": raw, "error": hdrs.get("x-strix-egress-guard") or str(exc.reason)}
+                return {"ok": True, "status": exc.code, "headers": hdrs, "set_cookies": [], "body": raw}
+            finally:
+                try:
+                    exc.close()
+                except Exception:
+                    pass
         except Exception as exc:
             return {"ok": False, "status": 0, "headers": {}, "set_cookies": [], "body": "", "error": str(exc)[:160]}
 
@@ -385,9 +760,66 @@ class StrixNexusCore:
                 if ck in tool_cache:
                     return dict(tool_cache[ck])
             res = run_verified_defensive_tool(tool_name, target_arg, **kwargs)
+            if isinstance(res, dict) and "outcome_classification" not in res:
+                try:
+                    res_reason = str(res.get("reason") or "")
+                    res_err = str(res.get("error") or "")
+                    reason_upper = res_reason.upper()
+                    err_upper = res_err.upper()
+                    blocked_prefixes = (
+                        "SCOPE_BLOCKED",
+                        "TARGET_SCOPE_MISMATCH",
+                        "BLOCKED_SENSITIVE_PATH",
+                        "POLICY_BLOCKED",
+                        "OUT_OF_SCOPE",
+                        "APPROVAL_REQUIRED",
+                        "HUMAN_APPROVAL_REQUIRED",
+                        "LOCAL_ONLY_TOOL_CALLED_WITH_URL",
+                        "BLOCKED_TARGET_",
+                        "EMERGENCY_STOP_ACTIVE",
+                        "SCOPE_NOT_CONFIRMED",
+                        "THIRD_PARTY_BLOCKED",
+                    )
+                    is_pol_blk = (
+                        bool(res.get("blocked"))
+                        or bool(res.get("policy_blocked"))
+                        or bool(res.get("requires_human_approval"))
+                        or any(reason_upper.startswith(p) or err_upper.startswith(p) for p in blocked_prefixes)
+                    )
+                    pol_raw = str(res.get("policy_decision") or res_reason or res_err or "")
+                    pol_dec = (
+                        pol_raw
+                        if (not is_pol_blk or pol_raw.lower().startswith("policy_blocked:"))
+                        else f"policy_blocked:{pol_raw or 'blocked'}"
+                    )
+                    res["outcome_classification"] = UnifiedBrain.classify_tool_execution_outcome(
+                        {
+                            "tool": str(res.get("tool") or tool_name),
+                            "target": str(res.get("target") or target_arg),
+                            "ok": bool(res.get("ok")),
+                            "blocked": is_pol_blk,
+                            "execution_status": (
+                                "policy_blocked"
+                                if is_pol_blk
+                                else ("completed" if res.get("ok") else "failed")
+                            ),
+                            "reason": res_reason or res_err,
+                            "error": res_err,
+                            "requires_human_approval": bool(res.get("requires_human_approval")),
+                            "policy_decision": pol_dec,
+                            "exit_code": res.get("exit_code", 0 if res.get("ok") else (-3 if is_pol_blk else 1)),
+                            "stdout": str(res.get("stdout") or res.get("raw_output") or ""),
+                            "stderr": str(res.get("stderr") or res_err),
+                            "parsed_items": list(res.get("items") or res.get("parsed_items") or []),
+                            "items_count": int(res.get("items_count") or 0),
+                            "policy_blocked": is_pol_blk,
+                        }
+                    )
+                except Exception:
+                    pass
             with tool_cache_lock:
                 tool_cache[ck] = dict(res)
-            return res
+            return dict(res) if isinstance(res, dict) else res
 
         def _cached_docker_adapter(adapter_name: str, target_arg: str, **kwargs: Any) -> dict[str, Any]:
             """Execute a centralized docker_adapters script ONCE per (run_id, adapter_name, target)."""
@@ -764,7 +1196,7 @@ class StrixNexusCore:
             aggregated_secrets: list[dict[str, Any]] = []
             tools_used: set[str] = set()
 
-            from bugbounty.js_api_intel import analyze_js_text
+            from strix_paths import load_optional_module; _jsi = load_optional_module('bugbounty.js_api_intel'); analyze_js_text = getattr(_jsi, 'analyze_js_text', None)
             for jsu in js_urls:
                 resp = self._safe_http_get(jsu)
                 if not resp.get("ok") or resp.get("status") != 200 or not resp.get("body"):
@@ -1496,25 +1928,84 @@ class StrixNexusCore:
 
         def h_local_sast_sca(task: dict[str, Any], bus: CollaborationBus) -> dict[str, Any]:
             self._record_agent_matrix_event(state_ctx, "AG-10", received_task=True)
-            local_dir = task["target_ref"]
+            local_dir = str(task.get("target_ref") or "")
             selected = select_tools_for_question("P05", {"local_repo", "code_repo", "iac"}, set())
-            ran: list[dict[str, Any]] = []
+            allowed_local_tools = ["gitleaks", "osv-scanner", "trivy", "semgrep"]
+            chosen_tools: list[str] = []
             for t in selected:
-                tname = t["name"]
-                if tname not in ("gitleaks", "osv-scanner", "trivy", "semgrep"):
-                    continue
-                res = run_verified_defensive_tool(
-                    tname,
-                    local_dir,
-                    store=self.store,
-                    manifest=self.manifest,
-                    exec_id=task["task_id"],
-                    phase_id="P05",
-                    timeout=35,
+                tname = str(t.get("name") or "").strip()
+                if tname in allowed_local_tools and tname not in chosen_tools:
+                    chosen_tools.append(tname)
+            if local_dir and Path(local_dir).is_dir():
+                adaptive = self.select_adaptive_tools_for_specialist(
+                    "P05",
+                    objective="local static analysis and dependency scanning",
+                    target=local_dir,
+                    specialist_id="AG-10",
+                    allow_intrusive=False,
+                    max_tools=4,
+                    record_decision=False,
+                    asset_type="source_repository",
+                    source_code_path=local_dir,
                 )
-                ran.append({"tool": tname, "ok": res.get("ok"), "items_count": res.get("items_count", 0), "version": res.get("version", "")})
-                if res.get("ok"):
-                    self._record_agent_matrix_event(state_ctx, "AG-10", tool=tname, evidence_id=res.get("evidence_id", ""))
+                for cand in adaptive.get("adapter_candidates") or []:
+                    cname = str(cand.get("tool") or "").strip()
+                    if (
+                        cname in ADAPTER_SCHEMAS
+                        and ADAPTER_SCHEMAS[cname].get("scope_mode") == "local_dir"
+                        and not ADAPTER_SCHEMAS[cname].get("requires_approval")
+                        and cname in ("gitleaks", "osv-scanner", "trivy", "semgrep", "bandit", "checkov", "detect-secrets")
+                        and cname not in chosen_tools
+                    ):
+                        chosen_tools.append(cname)
+            batch_jobs = [
+                {
+                    "tool_name": tname,
+                    "target": local_dir,
+                    "job_kind": "adapter",
+                    "agent_id": "AG-10",
+                    "methodology_id": "P05",
+                    "timeout_sec": 35.0,
+                    "job_id": f"AG10-{idx + 1:02d}-{tname}",
+                    "adapter_options": {"phase_id": "P05"},
+                }
+                for idx, tname in enumerate(chosen_tools)
+            ]
+            ran: list[dict[str, Any]] = []
+            if batch_jobs:
+                batch_res = self.schedule_adapter_batch(
+                    batch_jobs,
+                    scheduler_id=f"AG10-{task.get('task_id', 'LOCAL')}",
+                    max_workers=2,
+                    timeout_sec=120.0,
+                    classify_outcomes=True,
+                    state_ctx=state_ctx,
+                )
+                res_map = batch_res.get("results") if isinstance(batch_res.get("results"), dict) else {}
+                for job_spec in batch_jobs:
+                    jid = job_spec["job_id"]
+                    tname = job_spec["tool_name"]
+                    rec = res_map.get(jid) if isinstance(res_map.get(jid), dict) else {}
+                    out_cls = rec.get("outcome_classification") if isinstance(rec.get("outcome_classification"), dict) else {}
+                    adp_inner = rec.get("adapter_result") if isinstance(rec.get("adapter_result"), dict) else {}
+                    ver_str = str(rec.get("version") or rec.get("tool_version") or adp_inner.get("version") or "")
+                    out_str = str(
+                        out_cls.get("canonical_outcome")
+                        or out_cls.get("outcome_class")
+                        or out_cls.get("outcome")
+                        or ""
+                    )
+                    ran.append(
+                        {
+                            "tool": tname,
+                            "ok": bool(rec.get("ok")),
+                            "blocked": bool(rec.get("blocked") or rec.get("policy_blocked")),
+                            "reason": str(rec.get("reason") or rec.get("error") or ""),
+                            "items_count": int(rec.get("items_count") or 0),
+                            "version": ver_str,
+                            "outcome": out_str,
+                        }
+                    )
             self.store.save_dataset("nexus_local_static_analysis", ran)
             self._record_agent_matrix_event(state_ctx, "AG-10", processed=True)
             self._log_agent("AG-10", "Agent 10 — Infrastructure Intelligence", "completed", f"Executed {len(ran)} verified defensive local static scanner(s)")
@@ -1663,11 +2154,12 @@ class StrixNexusCore:
                 return None, "No deterministic live probe registered for this finding class"
 
             for f in (p08.get("all_findings") or []):
-                if f.get("classification") not in ("Confirmed", "Candidate"):
-                    f["confidence_score"] = 35 if f.get("classification") == "Likely" else 15
+                _orig_cls = str(f.get("classification") or "")
+                if _orig_cls not in ("Confirmed", "Candidate", "Awaiting_Verification", "Likely", "Unverified"):
+                    f["confidence_score"] = 15
                     f["validation_method"] = f.get("validation_method") or "offline_rule_based_validation"
                     continue
-                was_candidate = (f.get("classification") == "Candidate")
+                was_candidate = (_orig_cls in ("Candidate", "Awaiting_Verification", "Likely", "Unverified"))
                 if check_emergency_stop(self.store.project_dir):
                     f["verification_skipped"] = True
                     f["verification_skipped_reason"] = "emergency_stop_active"
@@ -1720,7 +2212,7 @@ class StrixNexusCore:
                     f["validation_method"] = "awaiting_verification_no_automated_probe"
                     f["verification_gap_reason"] = note1
                     if was_candidate:
-                        f["classification"] = "Inconclusive"
+                        f["classification"] = "Awaiting_Verification" if _orig_cls == "Awaiting_Verification" else "Inconclusive"
                         f["lifecycle_state"] = "AWAITING_VERIFICATION"
                         f["verification_stage"] = "awaiting_verification"
                     continue
@@ -1787,7 +2279,15 @@ class StrixNexusCore:
                             _orig_ag = str(f.get("agent_name") or f.get("agent") or "AG-04")
                             if _orig_ag.upper() == "AG-12":
                                 _orig_ag = "AG-04"
-                            _guard = IndependentVerificationGuard(self.store, run_id=str(getattr(self.manifest, "run_id", "") or ""))
+                            _eff_rid = str(
+                                f.get("run_id")
+                                or getattr(bus, "active_run_id", "")
+                                or self.bus.active_run_id
+                                or getattr(self.manifest, "run_id", "")
+                                or (self.store.get_active_run_id() if hasattr(self.store, "get_active_run_id") else "")
+                                or ""
+                            ).strip()
+                            _guard = IndependentVerificationGuard(self.store, run_id=_eff_rid)
                             _vrec = _guard.verify_finding(
                                 finding_id=str(f["id"]),
                                 original_agent=_orig_ag,
@@ -1801,10 +2301,44 @@ class StrixNexusCore:
                                 cwe=str(f.get("cwe") or ""),
                                 severity=str(f.get("severity") or "medium").lower(),
                             )
+                            try:
+                                _ve = self.get_verification_engine()
+                                _cand = _ve.register_from_execution(
+                                    {
+                                        "ok": True,
+                                        "tool_id": "controlled_live_validation",
+                                        "execution_id": str(fev_id or f["id"]),
+                                        "target": str(ep or "/"),
+                                        "items_count": 1,
+                                        "evidence_id": str(fev_id or ""),
+                                        "stdout": f"Reproduced 2/2 ({note1}; {note2})",
+                                    },
+                                    title=str(f.get("title") or f.get("name") or f["id"]),
+                                    proposer_agent=str(_orig_ag or "AG-01"),
+                                    severity=str(f.get("severity") or "medium").lower(),
+                                    cwe=str(f.get("cwe") or ""),
+                                    endpoint=str(ep or "/"),
+                                    parameter=str(f.get("parameter") or ""),
+                                    candidate_id=f"CAND-{str(f['id'])}",
+                                )
+                                _ve.verify_with_brain(
+                                    str(_cand.get("candidate_id") or f"CAND-{str(f['id'])}"),
+                                    brain=self.get_unified_brain(),
+                                    verifier_agent="AG-12",
+                                    reproduced=True,
+                                    proof_kind="state_change",
+                                    reproducible_evidence=f"Reproduced 2/2 ({note1}; {note2})",
+                                    baseline_comparison=f"Endpoint {ep} enforces security control",
+                                    security_impact=f"Confirmed {str(f.get('severity') or 'medium').lower()} security impact on {ep}",
+                                    severity_justification="Controlled 2/2 live validation reproduction",
+                                    evidence_refs=[fev_id] if fev_id else [],
+                                )
+                            except Exception:
+                                pass
                             _g = enforce_confirmed_promotion_gate(
                                 f, store=self.store, manifest=self.manifest,
                                 project_id=str(getattr(self.manifest, "project_id", "") or ""),
-                                run_id=str(getattr(self.manifest, "run_id", "") or ""),
+                                run_id=_eff_rid,
                             )
                             if _g["allowed_confirmed"]:
                                 f["classification"] = "Confirmed"
@@ -1960,8 +2494,14 @@ class StrixNexusCore:
             self._record_agent_matrix_event(state_ctx, "AG-16", received_task=True)
             bb_evals: list[dict[str, Any]] = []
             try:
-                from bugbounty.program_profile import ProgramProfile
-                from bugbounty.submission_engine import evaluate_submission_quality, save_submission_draft
+                from strix_paths import load_optional_module
+                _bb_p = load_optional_module('bugbounty.program_profile')
+                _bb_s = load_optional_module('bugbounty.submission_engine')
+                if _bb_p is None or _bb_s is None:
+                    raise ImportError('bugbounty excluded in CTF edition')
+                ProgramProfile = _bb_p.ProgramProfile
+                evaluate_submission_quality = _bb_s.evaluate_submission_quality
+                save_submission_draft = _bb_s.save_submission_draft
 
                 prog = None
                 if self.manifest.program_slug:
@@ -2042,18 +2582,42 @@ class StrixNexusCore:
             redaction_repaired = 0
             manifest_entries: list[dict[str, Any]] = []
 
+            sealed_ev_ids: set[str] = set()
+            if hasattr(self.store, "get_verification_records"):
+                try:
+                    for _vr in (self.store.get_verification_records(limit=500) or []):
+                        for _eref in (_vr.get("independent_evidence_refs") or []):
+                            if _eref:
+                                sealed_ev_ids.add(str(_eref))
+                except Exception:
+                    pass
+
             for ev in ev_rows:
+                ev_id_s = str(ev.get("evidence_id") or "")
                 fp = Path(str(ev.get("file_path") or ""))
                 sha_db = str(ev.get("sha256") or "")
                 file_ok = False
                 sha_actual = ""
                 if fp.is_file():
                     raw = fp.read_text(encoding="utf-8", errors="ignore")
-                    sanitized = _redact_all(raw)
-                    if sanitized != raw:
-                        fp.write_text(sanitized, encoding="utf-8")
-                        redaction_repaired += 1
-                    sha_actual = hashlib.sha256(sanitized.encode("utf-8")).hexdigest()
+                    if ev_id_s in sealed_ev_ids:
+                        # Never mutate an AG-12 cryptographically sealed evidence artifact post-seal
+                        sha_actual = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+                    else:
+                        sanitized = _redact_all(raw)
+                        if sanitized != raw:
+                            fp.write_text(sanitized, encoding="utf-8")
+                            redaction_repaired += 1
+                            sha_actual = hashlib.sha256(sanitized.encode("utf-8")).hexdigest()
+                            try:
+                                with self.store._conn() as _c:
+                                    _c.execute("UPDATE evidence_records SET sha256=? WHERE evidence_id=?", (sha_actual, ev_id_s))
+                                    _c.commit()
+                                sha_db = sha_actual
+                            except Exception:
+                                pass
+                        else:
+                            sha_actual = hashlib.sha256(raw.encode("utf-8")).hexdigest()
                     file_ok = True
                     verified_files += 1
                 else:
@@ -2551,6 +3115,20 @@ class StrixNexusCore:
                     run_kind="resume", preset=preset_name,
                 )
             self.bus.active_run_id = eff_run
+            run_prog = (
+                (
+                    self.store.load_run_dataset(eff_run, "methodology_progress", {})
+                    if hasattr(self.store, "load_run_dataset")
+                    else {}
+                )
+                or (
+                    self.store.get_run_methodology_states(eff_run)
+                    if hasattr(self.store, "get_run_methodology_states")
+                    else {}
+                )
+            )
+            if run_prog:
+                self.store.save_dataset("methodology_progress", run_prog)
             self.bus.requeue_incomplete_tasks(eff_run)
             run_kind = "resume"
         else:
@@ -2563,6 +3141,11 @@ class StrixNexusCore:
             reset_progress_for_fresh_run(self.store, run_id=eff_run)
             run_kind = "fresh"
 
+        self.bus.active_run_id = eff_run
+        try:
+            self.manifest.run_id = eff_run
+        except Exception:
+            pass
         self.store.save_dataset("active_run_meta", {
             "run_id": eff_run,
             "run_kind": run_kind,
@@ -2593,6 +3176,7 @@ class StrixNexusCore:
         health_snap = load_cached_tool_health(max_age_seconds=3600)
         self.store.save_dataset("nexus_tool_health", health_snap)
         self.store.save_dataset("nexus_tool_registry", inspect_registry())
+        self.store.save_dataset("nexus_adapter_schemas_summary", self.discover_adapter_schemas())
         self.store.save_dataset("nexus_agent_skills", load_agent_skills_from_registry())
 
         # ---- STAGE 1: DISCOVERY, APPLICATION MODELING & HYPOTHESES (P01..P05 + P07) ----

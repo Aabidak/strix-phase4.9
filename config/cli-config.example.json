@@ -1,8 +1,10 @@
 {
-  "version": "4.9.1-ctf-student",
-  "router_url": "http://127.0.0.1:9092/v1",
-  "dashboard_url": "http://127.0.0.1:9095",
-  "visual_brain_url": "http://127.0.0.1:9096/brain",
+  "product_name": "STRIX Hybrid CTF V1",
+  "technical_id": "Strix_Hybrid-CTF_V1",
+  "version": "V1.0.0",
+  "router_url": "http://127.0.0.1:9192/v1",
+  "dashboard_url": "http://127.0.0.1:9195",
+  "visual_brain_url": "http://127.0.0.1:9196/brain",
   "env": {
     "GROQ_API_KEY": "YOUR_GROQ_API_KEY_HERE",
     "GEMINI_API_KEY": "YOUR_GEMINI_API_KEY_HERE",

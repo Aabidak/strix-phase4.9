@@ -1153,6 +1153,7 @@ def collect_controlled_http_response(
     max_body_chars: int = 4096,
     allowed_hosts: set[str] | list[str] | None = None,
     allow_local_fixture_only: bool = True,
+    manifest: Any = None,
 ) -> dict[str, Any]:
     """
     Execute a bounded, scope-checked HTTP/API request and collect full structured
@@ -1181,6 +1182,11 @@ def collect_controlled_http_response(
         allowed_hosts=allowed_hosts,
         allow_local_fixture_only=allow_local_fixture_only,
     )
+    if auth_ok and manifest is not None:
+        from enterprise.safety import is_in_scope
+        sc_ok, sc_why = is_in_scope(full_url, manifest)
+        if not sc_ok:
+            auth_ok, auth_reason = False, sc_why
     if not auth_ok:
         return {
             "executed": False,
@@ -1243,6 +1249,11 @@ def collect_controlled_http_response(
                 allowed_hosts=allowed_hosts,
                 allow_local_fixture_only=allow_local_fixture_only,
             )
+            if hop_ok and manifest is not None:
+                from enterprise.safety import is_in_scope
+                sc_hop_ok, sc_hop_why = is_in_scope(current_url, manifest)
+                if not sc_hop_ok:
+                    hop_ok, hop_reason = False, sc_hop_why
             if not hop_ok:
                 error_info = {
                     "error_class": "permission_error",
@@ -1266,12 +1277,18 @@ def collect_controlled_http_response(
                     raw_sha = hashlib.sha256(raw_bytes).hexdigest()
                     body_text = raw_bytes.decode("utf-8", errors="replace")
             except urllib.error.HTTPError as he:
-                status_code = int(he.code or 0)
-                resp_headers = dict(he.headers.items()) if he.headers else {}
-                raw_bytes = he.read(max(4096, max_body_chars * 4)) if hasattr(he, "read") else b""
-                raw_len = len(raw_bytes)
-                raw_sha = hashlib.sha256(raw_bytes).hexdigest() if raw_bytes else ""
-                body_text = raw_bytes.decode("utf-8", errors="replace")
+                try:
+                    status_code = int(he.code or 0)
+                    resp_headers = dict(he.headers.items()) if he.headers else {}
+                    raw_bytes = he.read(max(4096, max_body_chars * 4)) if hasattr(he, "read") else b""
+                    raw_len = len(raw_bytes)
+                    raw_sha = hashlib.sha256(raw_bytes).hexdigest() if raw_bytes else ""
+                    body_text = raw_bytes.decode("utf-8", errors="replace")
+                finally:
+                    try:
+                        he.close()
+                    except Exception:
+                        pass
 
             loc = ""
             for hk, hv in resp_headers.items():
@@ -1539,3 +1556,25 @@ def analyze_response_behavior(
         "recommended_evidence_strength": strength,
         "http_200_alone_not_confirmation": True,
     }
+
+
+def evaluate_execution_monitor_state(
+    messages: list[dict[str, Any]],
+    *,
+    window: int = 8,
+    repeat_threshold: int = 3,
+) -> dict[str, Any]:
+    """
+    Combine PentAGI ExecutionMonitor loop/CLI-hang analysis with STRIX's verified
+    feature-compatible `TOOL_FALLBACK_CHAINS`.
+    """
+    from nexus.pentagi_engine import analyze_execution_loop
+
+    res = analyze_execution_loop(messages, window=window, repeat_threshold=repeat_threshold)
+    rep_tool = str(res.get("repeated_tool") or "").strip().lower()
+    fallbacks: list[str] = []
+    if rep_tool in TOOL_FALLBACK_CHAINS:
+        fallbacks = [str(fb["tool"]) for fb in TOOL_FALLBACK_CHAINS[rep_tool] if fb.get("tool")]
+    res["recommended_fallbacks"] = fallbacks
+    return res
+

@@ -48,7 +48,7 @@ from .workbook_builder import build_master_workbook
 
 # Adaptive execution order: P07 (Strategy) runs right before P06 (Active Verification)
 EXECUTION_SEQUENCE = ["P01", "P02", "P03", "P04", "P05", "P07", "P06", "P08", "P09", "P10", "P11", "P12"]
-STRIX_BIN = Path(str(Path(os.environ.get("STRIX_HOME") or Path.home() / ".strix-phase49") / "bin/strix"))
+STRIX_BIN = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "bin/strix")
 DESKTOP_BASE = Path.home() / "Desktop" / "Strix-Reports"
 
 
@@ -123,19 +123,25 @@ def _http_fetch(
                 "error": "",
             }
     except urllib.error.HTTPError as he:
-        raw = he.read(120_000) if hasattr(he, "read") else b""
-        hdrs = {k.lower(): v for k, v in he.headers.items()} if he.headers else {}
-        set_cookies = he.headers.get_all("Set-Cookie") if he.headers else []
-        return {
-            "url": url,
-            "status": he.code,
-            "headers": hdrs,
-            "set_cookies": set_cookies or [],
-            "content_type": hdrs.get("content-type", ""),
-            "length": len(raw),
-            "body": raw.decode("utf-8", errors="ignore"),
-            "error": f"HTTP {he.code}",
-        }
+        try:
+            raw = he.read(120_000) if hasattr(he, "read") else b""
+            hdrs = {k.lower(): v for k, v in he.headers.items()} if he.headers else {}
+            set_cookies = he.headers.get_all("Set-Cookie") if he.headers else []
+            return {
+                "url": url,
+                "status": he.code,
+                "headers": hdrs,
+                "set_cookies": set_cookies or [],
+                "content_type": hdrs.get("content-type", ""),
+                "length": len(raw),
+                "body": raw.decode("utf-8", errors="ignore"),
+                "error": f"HTTP {he.code}",
+            }
+        finally:
+            try:
+                he.close()
+            except Exception:
+                pass
     except Exception as exc:
         return {"url": url, "status": 0, "headers": {}, "set_cookies": [], "content_type": "", "length": 0, "body": "", "error": str(exc)[:180]}
 
@@ -171,6 +177,7 @@ def _run_logged_cmd(
 
 def _inspect_tls(host: str, port: int = 443) -> dict[str, Any] | None:
     try:
+        import datetime as _dt
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -178,20 +185,38 @@ def _inspect_tls(host: str, port: int = 443) -> dict[str, Any] | None:
             with ctx.wrap_socket(sock, server_hostname=host) as ssock:
                 ver = ssock.version() or ""
                 cipher = ssock.cipher()[0] if ssock.cipher() else ""
-                cert = ssock.getpeercert() or {}
                 cn = ""
-                for item in cert.get("subject", ()):
-                    for k, v in item:
-                        if k == "commonName":
-                            cn = v
-                sans = [v for k, v in cert.get("subjectAltName", ()) if k == "DNS"]
+                sans: list[str] = []
+                expired = "Unknown"
+                self_signed = "Check"
+                der = ssock.getpeercert(binary_form=True)
+                if der:
+                    try:
+                        from cryptography import x509
+                        from cryptography.x509.oid import NameOID
+
+                        xcert = x509.load_der_x509_certificate(der)
+                        cns = xcert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+                        if cns:
+                            cn = str(cns[0].value)
+                        try:
+                            san_ext = xcert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+                            sans = [str(v) for v in san_ext.value.get_values_for_type(x509.DNSName)]
+                        except Exception:
+                            sans = []
+                        now_utc = _dt.datetime.now(_dt.timezone.utc)
+                        nva = getattr(xcert, "not_valid_after_utc", None) or xcert.not_valid_after.replace(tzinfo=_dt.timezone.utc)
+                        expired = "Yes" if nva < now_utc else "No"
+                        self_signed = "Yes" if xcert.issuer == xcert.subject else "No"
+                    except Exception:
+                        pass
                 return {
                     "host": f"{host}:{port}",
                     "tls_version": ver,
                     "cipher": cipher,
-                    "cn_san": ", ".join([cn] + sans[:5]).strip(", "),
-                    "expired": "Unknown",
-                    "self_signed": "Check",
+                    "cn_san": ", ".join([x for x in ([cn] + sans[:5]) if x]),
+                    "expired": expired,
+                    "self_signed": self_signed,
                     "hsts": "Pending",
                     "status": "Checked",
                 }
@@ -279,6 +304,16 @@ class EnterpriseOrchestrator:
 
         if len(self.store.completed_phase_ids(run_id=eff_run)) == len(EXECUTION_SEQUENCE):
             self.store.update_project_status("completed")
+            try:
+                from nexus.doc_platform.lifecycle_engine import trigger_automatic_documentation
+                trigger_automatic_documentation(
+                    self.store,
+                    run_id=eff_run,
+                    trigger_source="project_closure",
+                    blocking=False,
+                )
+            except Exception:
+                pass
         return results
 
     def _execute_phase(self, pid: str, exec_id: str, *, strix_mode: str, import_strix_run: str) -> dict[str, Any]:
@@ -298,7 +333,174 @@ class EnterpriseOrchestrator:
             "P11": self._phase_11_reassessment,
             "P12": self._phase_12_deliverables,
         }
-        return handlers[pid](exec_id)
+        out = handlers[pid](exec_id)
+        try:
+            self._sync_phase49_1_reasoning_state(pid, exec_id, out)
+        except Exception:
+            pass
+        return out
+
+    def _sync_phase49_1_reasoning_state(self, pid: str, exec_id: str, summary: dict[str, Any]) -> None:
+        """
+        Phase 4.9.1 Runtime Accountability Bridge:
+        Synchronize `EnterpriseOrchestrator` live phase evidence into `DynamicTargetProfile`,
+        `DynamicCoverageAnalyzer`, `HypothesisManager`, and `reasoning_decision_telemetry`.
+        """
+        from nexus.dynamic_reasoning_engine import (
+            DynamicCoverageAnalyzer,
+            DynamicTargetProfile,
+            HypothesisManager,
+        )
+
+        p02 = self.store.load_dataset("p02_recon", {}) or {}
+        p03 = self.store.load_dataset("p03_attack_surface", {}) or {}
+        p04 = self.store.load_dataset("p04_endpoints", {}) or {}
+        p05 = self.store.load_dataset("p05_tech_infra", {}) or {}
+        p06 = self.store.load_dataset("p06_raw_findings", {}) or {}
+        p08 = self.store.load_dataset("p08_validated_findings", {}) or {}
+
+        profile = DynamicTargetProfile(self.manifest)
+        ev_ref = f"phase:{pid}:{exec_id}"
+
+        if p03.get("js_urls"):
+            profile.record_observation("language", "javascript", evidence_ref=f"phase:P03:{exec_id}", is_confirmed_fact=True)
+        apis = p04.get("apis") or []
+        if apis:
+            profile.record_observation("api_type", "rest_api", evidence_ref=f"phase:P04:{exec_id}", is_confirmed_fact=True)
+            if any("openapi" in str(a.get("protocol") or "").lower() for a in apis):
+                profile.record_observation(
+                    "openapi_spec",
+                    f"{self.manifest.seed_url.rstrip('/')}/openapi.json",
+                    evidence_ref=f"phase:P04:{exec_id}",
+                    is_confirmed_fact=True,
+                )
+        if p05.get("cookies") or any(h.get("set_cookies") for h in (p02.get("active") or [])):
+            profile.record_observation("session", "http_cookie", evidence_ref=f"phase:P05:{exec_id}", is_confirmed_fact=True)
+        if p05.get("tls"):
+            profile.record_observation("tls", str(p05["tls"][0].get("tls_version") or "TLS"), evidence_ref=f"phase:P05:{exec_id}", is_confirmed_fact=True)
+
+        for tech in (p05.get("technologies") or []):
+            tname = str(tech.get("name") or "").strip()
+            if not tname:
+                continue
+            tlow = tname.lower()
+            if tech.get("contradicted"):
+                cms_tok = "WordPress" if "wordpress" in tlow else ("Joomla" if "joomla" in tlow else ("Drupal" if "drupal" in tlow else tname))
+                profile.record_contradiction(
+                    cms_tok,
+                    reason=str(tech.get("contradiction_reason") or "Banner contradicted by endpoint verification"),
+                    evidence_ref=f"phase:P05:{exec_id}",
+                )
+            elif str(tech.get("confidence") or "") == "Confirmed":
+                profile.record_observation("framework", tname, evidence_ref=f"phase:P05:{exec_id}", is_confirmed_fact=True)
+            else:
+                profile.record_observation("framework", tname, evidence_ref=f"phase:P05:{exec_id}", is_confirmed_fact=False, confidence=0.45)
+
+        self.store.save_dynamic_target_profile(profile.to_dict(), project_id=self.manifest.project_id, run_id=exec_id)
+
+        cov = DynamicCoverageAnalyzer(self.store, project_id=self.manifest.project_id)
+        cov.evaluate_applicability(profile)
+        done_phases = set(self.store.completed_phase_ids()) | {pid}
+        if done_phases & {"P02", "P03"}:
+            cov.update_category_state("surface_and_asset_discovery", "ASSESSED", evidence_ref=f"phase:P03:{exec_id}", reason="Assessed in P02/P03 recon & attack surface")
+        if "P03" in done_phases and p03.get("js_urls"):
+            cov.update_category_state("javascript_and_client_surface", "ASSESSED", evidence_ref=f"phase:P03:{exec_id}", reason="JS bundles analyzed in P03/P04")
+        if "P04" in done_phases and apis:
+            cov.update_category_state("api_schema_and_contract_security", "ASSESSED", evidence_ref=f"phase:P04:{exec_id}", reason="API & OpenAPI endpoints mapped in P04")
+        if "P05" in done_phases:
+            hdr_state = "INDEPENDENTLY_VERIFIED" if "P08" in done_phases else "ASSESSED"
+            cov.update_category_state("http_headers_and_configuration", hdr_state, evidence_ref=f"phase:P05:{exec_id}", reason="HTTP headers, cookies & CORS audited in P05")
+            if p05.get("tls"):
+                cov.update_category_state("tls_and_transport_security", "ASSESSED", evidence_ref=f"phase:P05:{exec_id}", reason="TLS handshake audited in P05")
+
+        hm = HypothesisManager(self.store, project_id=self.manifest.project_id, run_id=exec_id)
+        if pid == "P06":
+            for rf in (p06.get("raw_findings") or []):
+                hm.create_or_merge_hypothesis(
+                    associated_asset=str(rf.get("target") or self.manifest.seed_url),
+                    security_control_under_assessment=str(rf.get("title") or "Security Control"),
+                    applicable_methodology=str(rf.get("tool_used") or "owasp_vapt"),
+                    proposing_agent="AG-04",
+                    supporting_observation=str(rf.get("evidence") or rf.get("description") or ""),
+                    evidence_ref=f"phase:P06:{rf.get('id', exec_id)}",
+                    proposed_severity=str(rf.get("severity") or "low"),
+                )
+        elif pid == "P08":
+            for cf in (p08.get("confirmed") or []):
+                h_rec = hm.create_or_merge_hypothesis(
+                    associated_asset=str(cf.get("target") or self.manifest.seed_url),
+                    security_control_under_assessment=str(cf.get("title") or "Security Control"),
+                    applicable_methodology=str(cf.get("tool_used") or "owasp_vapt"),
+                    proposing_agent="AG-04",
+                    supporting_observation=str(cf.get("evidence") or ""),
+                    evidence_ref=f"phase:P08:{cf.get('id', exec_id)}",
+                    proposed_severity=str(cf.get("severity") or "low"),
+                )
+                hm.set_disposition(
+                    h_rec["hypothesis_id"],
+                    "VERIFIED",
+                    verification_status="independently_verified",
+                    verifier_agent="AG-12-A",
+                    evidence_ref=f"phase:P08:{cf.get('id', exec_id)}",
+                    confidence_level=0.92,
+                )
+            for fp_f in (p08.get("false_positives") or []):
+                h_fp = hm.create_or_merge_hypothesis(
+                    associated_asset=str(fp_f.get("target") or self.manifest.seed_url),
+                    security_control_under_assessment=str(fp_f.get("title") or "Security Control"),
+                    applicable_methodology=str(fp_f.get("tool_used") or "owasp_vapt"),
+                    proposing_agent="AG-04",
+                    supporting_observation=str(fp_f.get("evidence") or ""),
+                    evidence_ref=f"phase:P08:{fp_f.get('id', exec_id)}",
+                    proposed_severity=str(fp_f.get("severity") or "low"),
+                )
+                hm.set_disposition(
+                    h_fp["hypothesis_id"],
+                    "REJECTED",
+                    verification_status="rejected_false_positive",
+                    verifier_agent="AG-12-B",
+                    confidence_level=0.05,
+                )
+
+        all_hyps = hm.list_all()
+        ver_hyps = [h for h in all_hyps if h.get("final_disposition") == "VERIFIED"]
+        cov_sum = cov.compute_summary(findings_count=len(all_hyps), verified_findings_count=len(ver_hyps))
+        phase_agent_map = {
+            "P01": "AG-01", "P02": "AG-02", "P03": "AG-02-D", "P04": "AG-06-A",
+            "P05": "AG-04-E", "P07": "AG-01", "P06": "AG-04", "P08": "AG-12-A",
+            "P09": "AG-14", "P10": "AG-15", "P11": "AG-13", "P12": "AG-16",
+        }
+        comp_st = (
+            "COMPLETED_WITH_LIMITATIONS"
+            if ("P11" in done_phases and cov_sum["state_counts"].get("BLOCKED_BY_MISSING_PREREQUISITES", 0) > 0)
+            else ("COMPLETED" if ("P11" in done_phases and cov_sum["coverage_completion_pct"] >= 100.0) else "PARTIALLY_COMPLETED")
+        )
+        self.store.record_reasoning_decision_telemetry(
+            {
+                "current_assessment_objective": f"Enterprise Phase {pid}",
+                "current_agent": phase_agent_map.get(pid, "AG-01"),
+                "selected_methodology": f"enterprise_{pid.lower()}",
+                "selected_tool": f"enterprise_orchestrator:{pid.lower()}",
+                "concise_selection_rationale": f"Completed {pid} within ScopeManifest ({json.dumps(summary)[:180]}).",
+                "supporting_evidence_references": [ev_ref],
+                "current_hypothesis_status": f"total={len(all_hyps)},verified={len(ver_hyps)}",
+                "tool_execution_status": "success",
+                "policy_decision": "ALLOWED:ScopeManifest_verified",
+                "remaining_execution_budget": max(0, 12 - len(done_phases)),
+                "coverage_progress": {
+                    "coverage_completion_pct": cov_sum["coverage_completion_pct"],
+                    "completed_applicable": cov_sum["completed_applicable_categories"],
+                    "applicable_total": cov_sum["applicable_categories_total"],
+                },
+                "verification_progress": {
+                    "hypotheses_total": len(all_hyps),
+                    "verified": len(ver_hyps),
+                },
+                "completion_state": comp_st,
+            },
+            project_id=self.manifest.project_id,
+            run_id=exec_id,
+        )
 
     # ---------- PHASE 01 ----------
     def _phase_01_scope(self, exec_id: str) -> dict[str, Any]:
@@ -346,7 +548,7 @@ class EnterpriseOrchestrator:
         probe_urls = [seed]
         seen_hosts = {seed_host}
         for h in sorted(cand_hosts):
-            if h not in seen_hosts and h != prim:
+            if h and h not in seen_hosts:
                 seen_hosts.add(h)
                 probe_urls.append(f"https://{h}")
 
@@ -478,7 +680,10 @@ class EnterpriseOrchestrator:
             elif re.search(r"type=[\"']password[\"']", body, re.I):
                 cat = "login_portal"
 
-            # Extract links, forms, script URLs strictly within scope
+            # Extract links, forms, script URLs strictly within scope (scoped per-host first)
+            host_links: list[str] = []
+            host_js: list[str] = []
+            host_maps = 0
             raw_hrefs = re.findall(r"""(?:href|action|src)=["']([^"'#]+)["']""", body, re.I)
             for h in raw_hrefs:
                 full = urllib.parse.urljoin(base + "/", h)
@@ -486,8 +691,10 @@ class EnterpriseOrchestrator:
                 if not ok_sc:
                     continue
                 if re.search(r"\.m?js(\?|$)", full, re.I):
+                    host_js.append(full)
                     js_urls.append(full)
                 else:
+                    host_links.append(full)
                     discovered_links.append(full)
 
             # Check baseline discovery files safely (robots.txt, openapi.json, swagger.json)
@@ -498,18 +705,21 @@ class EnterpriseOrchestrator:
                     c_base = (p02.get("canary_baselines") or {}).get(base, {})
                     if pr["status"] == 200 and c_base.get("spa_soft_200") and "text/html" in pr["content_type"].lower():
                         continue
+                    host_links.append(pu)
                     discovered_links.append(pu)
                     if probe_p == "/robots.txt" and pr["status"] == 200:
                         for m in re.findall(r"(?i)(?:disallow|allow)\s*:\s*(\S+)", pr["body"]):
                             if m.startswith("/"):
+                                host_links.append(base + m)
                                 discovered_links.append(base + m)
 
-            # Verify any JS sourcemaps
-            for jsu in sorted(set(js_urls))[:15]:
+            # Verify any JS sourcemaps for THIS host only
+            for jsu in sorted(set(host_js))[:15]:
                 m_url = jsu.split("?", 1)[0] + ".map"
                 mr = _http_fetch(m_url)
                 if mr["status"] == 200 and '"sources"' in mr["body"][:300] and "text/html" not in mr["content_type"].lower():
                     exposed_sourcemaps.append({"url": m_url, "length": mr["length"], "js_url": jsu})
+                    host_maps += 1
 
             assets.append({
                 "id": f"AST-{idx:03d}",
@@ -517,7 +727,7 @@ class EnterpriseOrchestrator:
                 "category": cat,
                 "auth_required": "Yes" if re.search(r"login|password", body, re.I) else "Mixed/Public",
                 "environment": self.manifest.environment,
-                "relationships": f"Links={len(set(discovered_links))}, JS={len(set(js_urls))}",
+                "relationships": f"Links={len(set(host_links))}, JS={len(set(host_js))}",
                 "priority": "High" if cat in ("login_portal", "api", "admin_panel", "staging_env") else "Medium",
                 "notes": f"Title: {host_rec.get('title', '')}",
             })
@@ -527,8 +737,8 @@ class EnterpriseOrchestrator:
                 "url": base,
                 "app_type": "SPA" if host_rec.get("spa_soft_200") else "Web App / API",
                 "auth_mechanism": "Cookie/Session" if host_rec.get("set_cookies") else ("Form/Token" if re.search(r"password|token|bearer", body, re.I) else "Unknown"),
-                "js_bundles": len(set(js_urls)),
-                "exposed_sourcemaps": len(exposed_sourcemaps),
+                "js_bundles": len(set(host_js)),
+                "exposed_sourcemaps": host_maps,
                 "notes": f"Server={host_rec.get('server', 'undisclosed')}",
             })
 
@@ -548,7 +758,7 @@ class EnterpriseOrchestrator:
         p03 = self.store.load_dataset("p03_attack_surface", {})
         endpoints: list[dict[str, Any]] = []
         apis: list[dict[str, Any]] = []
-        seen_ep: set[tuple[str, str]] = set()
+        seen_ep: set[tuple[str, str, str]] = set()
         canary_map = p02.get("canary_baselines") or {}
 
         def _relevant_classes(path: str, method: str, params: list[str]) -> list[str]:
@@ -571,7 +781,7 @@ class EnterpriseOrchestrator:
         def _add_ep(url: str, method: str = "GET", params: list[str] | None = None, status: int = 0, auth_b: str = "Public/Unknown", role_s: str = "Any"):
             p = urllib.parse.urlparse(url)
             path = p.path or "/"
-            key = (method.upper(), path)
+            key = ((p.netloc or "").lower(), method.upper(), path)
             if key in seen_ep:
                 return
             seen_ep.add(key)
@@ -610,6 +820,8 @@ class EnterpriseOrchestrator:
                     act_m = re.search(r"""action=["']([^"']+)["']""", attrs, re.I)
                     met_m = re.search(r"""method=["']([^"']+)["']""", attrs, re.I)
                     f_url = urllib.parse.urljoin(u, act_m.group(1)) if act_m else u
+                    if not is_in_scope(f_url, self.manifest)[0]:
+                        continue
                     f_met = (met_m.group(1) if met_m else "POST").upper()
                     f_inputs = re.findall(r"""name=["']([^"']+)["']""", inner, re.I)
                     _add_ep(f_url, f_met, f_inputs, r["status"], "Form Input")
@@ -687,11 +899,33 @@ class EnterpriseOrchestrator:
             body = host_rec.get("body_sample") or ""
             p = urllib.parse.urlparse(u)
 
-            # Confirmed vs Inferred technology fingerprinting
+            # Confirmed vs Inferred technology fingerprinting (corroborate CMS banners against actual endpoints!)
             if hdrs.get("server"):
-                technologies.append({"url": u, "category": "Web Server", "name": hdrs["server"], "version": hdrs["server"], "confidence": "Confirmed", "evidence": f"Server: {hdrs['server']}", "notes": "Banner observed directly; do not assume CVEs without verification."})
+                technologies.append({
+                    "url": u, "category": "Web Server", "name": hdrs["server"], "version": hdrs["server"],
+                    "confidence": "Inferred", "evidence": f"Server: {hdrs['server']}",
+                    "notes": "Banner observed in header; uncorroborated banner never establishes version/CVE without behavioral verification.",
+                })
             if hdrs.get("x-powered-by"):
-                technologies.append({"url": u, "category": "Backend Runtime", "name": hdrs["x-powered-by"], "version": hdrs["x-powered-by"], "confidence": "Confirmed", "evidence": f"X-Powered-By: {hdrs['x-powered-by']}", "notes": "Remove X-Powered-By header for defense-in-depth."})
+                xpb = hdrs["x-powered-by"]
+                xpb_low = xpb.lower()
+                if "wordpress" in xpb_low:
+                    r_wp = _http_fetch(f"{p.scheme}://{p.netloc}/wp-json/")
+                    wp_ok = r_wp["status"] == 200 and "namespaces" in (r_wp.get("body") or "") and "json" in (r_wp.get("content_type") or "").lower()
+                    technologies.append({
+                        "url": u, "category": "Backend Runtime", "name": xpb, "version": xpb,
+                        "confidence": "Confirmed" if wp_ok else "Inferred",
+                        "contradicted": not wp_ok,
+                        "contradiction_reason": "" if wp_ok else f"GET /wp-json/ returned HTTP {r_wp['status']} without WP REST namespaces; banner contradicted.",
+                        "evidence": f"X-Powered-By: {xpb} (/wp-json/ -> HTTP {r_wp['status']})",
+                        "notes": "Corroborated via /wp-json/" if wp_ok else "Uncorroborated/spoofed X-Powered-By banner refuted by /wp-json/ probe.",
+                    })
+                else:
+                    technologies.append({
+                        "url": u, "category": "Backend Runtime", "name": xpb, "version": xpb,
+                        "confidence": "Inferred", "evidence": f"X-Powered-By: {xpb}",
+                        "notes": "Remove X-Powered-By header for defense-in-depth; verify runtime behaviorally.",
+                    })
             for fw_name, pat in (("React", r"__REACT|react-dom|id=\"root\""), ("Angular", r"ng-version|ng-app"), ("Vue.js", r"__VUE__|data-v-"), ("Next.js", r"__NEXT_DATA__|/_next/static")):
                 if re.search(pat, body, re.I):
                     technologies.append({"url": u, "category": "Frontend Framework", "name": fw_name, "version": "Undisclosed", "confidence": "Inferred", "evidence": f"HTML pattern matched {fw_name}", "notes": "Inferred from markup."})
@@ -879,11 +1113,11 @@ class EnterpriseOrchestrator:
             env = dict(os.environ)
             env["STRIX_NO_HUD"] = "1"
             env["STRIX_NO_UNIVERSAL"] = "1"
-            proc = subprocess.run(cmd, env=env, text=True, capture_output=True, check=False)
+            proc = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=int(os.environ.get("STRIX_P06_TIMEOUT_SEC", "7200")), check=False)
             out_p = self.store.project_dir / "logs" / f"{exec_id}_strix_cli.log"
             out_p.write_text(redact_sensitive((proc.stdout or "") + "\n" + (proc.stderr or "")), encoding="utf-8")
             self.store.record_tool_log(
-                self.manifest.project_id, exec_id, "P06", "strix_cli", " ".join(cmd),
+                self.manifest.project_id, exec_id, "P06", "strix_cli", redact_sensitive(" ".join(cmd)),
                 proc.returncode, t0, utc_now(), str(out_p), f"Strix exited rc={proc.returncode}",
             )
             if runs_dir.is_dir():
@@ -983,9 +1217,23 @@ class EnterpriseOrchestrator:
         wb_path = build_master_workbook(self.store)
         rep_summary = generate_all_reports(self.store)
 
-        # Mirror enterprise archive cleanly to ~/Desktop/Strix-Reports/Enterprise-<domain>-<project_id>/
+        # Mirror enterprise archive cleanly into ~/Desktop/Strix-Reports/<Category>/Enterprise-<domain>-<project_id>/
         safe_dom = re.sub(r"[^a-z0-9._-]+", "_", self.manifest.primary_domain.lower()).strip("._-") or "target"
-        desk_dir = DESKTOP_BASE / f"Enterprise-{safe_dom}-{self.manifest.project_id}"
+        folder_name = f"Enterprise-{safe_dom}-{self.manifest.project_id}"
+        try:
+            import desktop_sync as _ds_mod
+            desk_dir = _ds_mod.resolve_report_dir(
+                folder_name,
+                [
+                    str(getattr(self.manifest, "cli_target", "") or ""),
+                    str(getattr(self.manifest, "seed_url", "") or ""),
+                    str(self.manifest.primary_domain or ""),
+                ],
+                prompt=str(getattr(self.manifest, "operator_instruction", "") or ""),
+                base_dir=DESKTOP_BASE,
+            )
+        except Exception:
+            desk_dir = DESKTOP_BASE / folder_name
         desk_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(wb_path, desk_dir / wb_path.name)
         for sub_name in ("evidence", "reports"):

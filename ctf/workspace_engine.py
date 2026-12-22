@@ -1,23 +1,25 @@
 #!/usr/bin/env python3
 """
-STRIX Phase 4.9.2 — Unified CTF Workspace, Task Planning, Mode & Telemetry Engine
+STRIX CTF v1.0.0 — Unified CTF Workspace, Intelligence, Task Planning, Mode & Telemetry Engine
 (`ctf/workspace_engine.py`).
 
-Unifies existing Phase 4.9 components into one cohesive application:
-  - Persistent CTF Workspaces & Session Checkpoints (`$STRIX_HOME/ctf_projects/WS-*/workspace.json` + `ctf_state.db`)
+Unifies all STRIX CTF subsystems into one cohesive portable workstation:
+  - Persistent CTF Workspaces & Session Checkpoints (`$STRIX_CTF_HOME/ctf_projects/CTF-WS-*/workspace.json` + `ctf_state.db` + `ctf_intelligence_memory.db`)
   - 10-Step Investigation Workflow & 6-State TODO DAG:
       PENDING | RUNNING | COMPLETED | BLOCKED | FAILED | VERIFIED
-  - Dynamic Knowledge Base (`knowledge_base.py` `strix_kb.db`) + `CTFKnowledgeEngine`
-  - Specialist Coordination (`CTF-00`..`CTF-11`) & Tool Registry (`CTFToolSelector`)
-  - Dual Operating Profiles:
-      OFFLINE MODE      (deterministic artifact analysis, KB, flag verification, writeups)
-      AI-ASSISTED MODE  (optional router `:9092` model selection, explanation & interactive Q&A)
-  - Automatic Error Recovery & Resource Monitoring
-  - Real-time state shared cleanly by Terminal (`strix`), Dashboard (`:9095`), and Visual Brain (`:9096/brain`)
+  - 324-Specialist Registry (13 divisions, 32 dedicated independent verifiers) & Dynamic 5–9 Specialist Team Builder (`UnifiedCTFBrain`)
+  - 120-Pattern Classifier, 15 Tactics, 1,050 TTPs, 1,050 Techniques, 2,040 Skills, 1,020 Methodologies, 56 Playbooks, 36 Protocol/Format Refs
+  - Dual-DB Read-Only Knowledge Base (`strix_kb.db` + `strix_ctf_expanded_kb.db`, 33,755 FTS5 docs) & 3,614-node `UnifiedIntelligenceGraph`
+  - 1,050-Repo GitHub Intelligence Engine, 18 `LLMSpecialistReasoner` capabilities & 11-Metric `ContinuousCapabilityEvaluator`
+  - 14 LLM Provider Adapters & Operating Profile Router (`FAST` | `BALANCED` | `DEEP` | `COMPETITION` | `LEARNING`)
+  - Independent Verification Authority (108 strategies, anti-self-approval, canonical verdicts)
+  - 315-Tool Intelligence Catalog (5 packs, 13 baseline + 6 extended parsers) & 56 MCP tool definitions across 33/33 domains
+  - Dedicated isolated ports `9192` (Router) / `9195` (Dashboard) / `9196` (Visual Brain)
 """
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -31,7 +33,16 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from strix_paths import get_strix_home, is_placeholder_secret
+from strix_paths import (
+    APP_NAME,
+    APP_VERSION,
+    DEFAULT_BRAIN_PORT,
+    DEFAULT_DASHBOARD_PORT,
+    DEFAULT_ROUTER_PORT,
+    get_port,
+    get_strix_home,
+    is_placeholder_secret,
+)
 
 from .analyzer import CTFChallengeAnalyzer, CTFStrategyPlanner
 from .ctf_playbook import CTF_PLAYBOOK
@@ -58,6 +69,246 @@ TODO_STATES: tuple[str, ...] = (
     "FAILED",
     "VERIFIED",
 )
+
+OPERATING_PROFILES: tuple[str, ...] = (
+    "FAST",
+    "BALANCED",
+    "DEEP",
+    "COMPETITION",
+    "LEARNING",
+)
+
+_PROFILE_TO_OPERATING: dict[str, str] = {
+    "quick": "FAST",
+    "fast": "FAST",
+    "standard": "BALANCED",
+    "balanced": "BALANCED",
+    "deep": "DEEP",
+    "competition": "COMPETITION",
+    "learning": "LEARNING",
+}
+
+_OPERATING_TO_INVESTIGATION: dict[str, str] = {
+    "FAST": "quick",
+    "BALANCED": "standard",
+    "DEEP": "deep",
+    "COMPETITION": "deep",
+    "LEARNING": "standard",
+}
+
+
+def resolve_operating_profile(raw_profile: str | None = None, *, fallback: str = "BALANCED") -> tuple[str, str]:
+    """Return canonical ``(OPERATING_PROFILE, investigation_profile)`` pair."""
+    key = str(raw_profile or "").strip().lower()
+    op = _PROFILE_TO_OPERATING.get(key)
+    if op is None:
+        fb_key = str(fallback or "BALANCED").strip().lower()
+        op = _PROFILE_TO_OPERATING.get(fb_key, "BALANCED")
+    return op, _OPERATING_TO_INVESTIGATION[op]
+
+
+# Lazy read-only module singletons (zero stray writes outside explicit base_root)
+_SINGLETONS: dict[str, Any] = {}
+
+
+def _get_specialist_registry() -> Any:
+    if "registry" not in _SINGLETONS:
+        from intelligence.specialist_registry_236 import build_default_registry
+        _SINGLETONS["registry"] = build_default_registry()
+    return _SINGLETONS["registry"]
+
+
+def _get_classifier() -> Any:
+    if "classifier" not in _SINGLETONS:
+        from intelligence.classification_engine import ChallengeClassificationEngine
+        _SINGLETONS["classifier"] = ChallengeClassificationEngine()
+    return _SINGLETONS["classifier"]
+
+
+def _get_retriever(kb_db_path: Path | None = None) -> Any:
+    key = f"retriever:{str(kb_db_path) if kb_db_path else 'default'}"
+    if key not in _SINGLETONS:
+        from intelligence.knowledge_retrieval import CTFKnowledgeRetriever
+        _SINGLETONS[key] = CTFKnowledgeRetriever(kb_db_path=kb_db_path)
+    return _SINGLETONS[key]
+
+
+def _get_iva() -> Any:
+    if "iva" not in _SINGLETONS:
+        from intelligence.verification_authority import IndependentVerificationAuthority
+        _SINGLETONS["iva"] = IndependentVerificationAuthority(default_verifier_id="ORC-010")
+    return _SINGLETONS["iva"]
+
+
+def _get_unified_brain() -> Any:
+    if "brain" not in _SINGLETONS:
+        from intelligence.unified_ctf_brain import UnifiedCTFBrain
+        _SINGLETONS["brain"] = UnifiedCTFBrain(registry=_get_specialist_registry())
+    return _SINGLETONS["brain"]
+
+
+def _get_unified_graph() -> Any:
+    if "unified_graph" not in _SINGLETONS:
+        from intelligence.unified_intelligence_graph import UnifiedIntelligenceGraph
+        _SINGLETONS["unified_graph"] = UnifiedIntelligenceGraph()
+    return _SINGLETONS["unified_graph"]
+
+
+def _read_kb_doc_counts_ro() -> tuple[int, int]:
+    """Return ``(primary_docs, expanded_docs)`` read-only from `$STRIX_HOME/knowledge-base`."""
+    import sqlite3 as _sq
+    kb_dir = _strix_home() / "knowledge-base"
+    counts: list[int] = []
+    for fname in ("strix_kb.db", "strix_ctf_expanded_kb.db"):
+        p = kb_dir / fname
+        cnt = 0
+        if p.is_file():
+            try:
+                con = _sq.connect(f"file:{p}?mode=ro", uri=True)
+                try:
+                    cnt = int(con.execute("SELECT COUNT(*) FROM docs").fetchone()[0])
+                finally:
+                    con.close()
+            except Exception:
+                cnt = 0
+        counts.append(cnt)
+    return counts[0], counts[1]
+
+
+def get_intelligence_overview() -> dict[str, Any]:
+    """Return live counts across STRIX CTF v1.0.0 intelligence subsystems (read-only)."""
+    out: dict[str, Any] = {
+        "app_name": APP_NAME,
+        "version": APP_VERSION,
+        "specialists_registered": 0,
+        "divisions_count": 0,
+        "verifiers_count": 0,
+        "dedicated_verifiers_count": 0,
+        "tactics_count": 0,
+        "ttps_count": 0,
+        "techniques_count": 0,
+        "skills_count": 0,
+        "methodologies_count": 0,
+        "playbooks_count": 0,
+        "patterns_count": 0,
+        "protocol_refs_count": 0,
+        "tools_cataloged": 0,
+        "tool_packs_count": 0,
+        "parsers_count": 0,
+        "extended_parsers_count": 0,
+        "github_repos_indexed": 0,
+        "github_repos_installed": 0,
+        "github_repos_integrated": 0,
+        "github_repos_tested": 0,
+        "expanded_kb_documents": 0,
+        "curated_knowledge_records": 0,
+        "reasoning_capabilities_count": 0,
+        "evaluator_metrics_count": 0,
+        "unified_graph_nodes": 0,
+        "providers_count": 0,
+        "verification_strategies_count": 0,
+        "mcp_tools_count": 0,
+        "intelligence_modules_count": 0,
+    }
+    try:
+        reg_stats = _get_specialist_registry().stats()
+        out["specialists_registered"] = int(reg_stats.get("total_specialists", 0))
+        out["divisions_count"] = int(reg_stats.get("division_count", 0))
+        out["verifiers_count"] = int(reg_stats.get("verifier_count", 0))
+        out["dedicated_verifiers_count"] = int(reg_stats.get("dedicated_verifier_division_count", 0))
+    except Exception:
+        pass
+    try:
+        from intelligence.ttp_taxonomy import taxonomy_stats
+        tx = taxonomy_stats()
+        out["tactics_count"] = int(tx.get("total_tactics", 0))
+        out["ttps_count"] = int(tx.get("total_ttps", 0))
+        out["techniques_count"] = int(tx.get("total_techniques", 0))
+    except Exception:
+        pass
+    try:
+        from intelligence.skills_catalog import catalog_stats
+        out["skills_count"] = int(catalog_stats().get("total_skills", 0))
+    except Exception:
+        pass
+    try:
+        from intelligence.methodology_engine import engine_stats
+        ms = engine_stats()
+        out["methodologies_count"] = int(ms.get("total_methodologies", 0))
+        out["playbooks_count"] = int(ms.get("total_playbooks", 0))
+    except Exception:
+        pass
+    try:
+        from intelligence.classification_engine import CLASSIFICATION_PATTERNS
+        out["patterns_count"] = len(CLASSIFICATION_PATTERNS)
+    except Exception:
+        pass
+    try:
+        from intelligence.protocol_format_refs import PROTOCOL_FORMAT_REFS
+        out["protocol_refs_count"] = len(PROTOCOL_FORMAT_REFS)
+    except Exception:
+        pass
+    try:
+        from intelligence import tool_intelligence as _ti
+        ts = _ti.tool_stats()
+        out["tools_cataloged"] = int(ts.get("total_tools", 0))
+        out["tool_packs_count"] = len(_ti.TOOL_PACKS)
+        out["parsers_count"] = len(_ti.SUPPORTED_PARSERS)
+        out["extended_parsers_count"] = len(getattr(_ti, "EXTENDED_PARSERS", ()) or ())
+    except Exception:
+        pass
+    try:
+        from intelligence.github_repo_intelligence import repo_stats
+        rs = repo_stats()
+        out["github_repos_indexed"] = int(rs.get("indexed_count", 0))
+        out["github_repos_installed"] = int(rs.get("installed_count", 0))
+        out["github_repos_integrated"] = int(rs.get("integrated_count", 0))
+        out["github_repos_tested"] = int(rs.get("independently_tested_count", 0))
+    except Exception:
+        pass
+    try:
+        p_cnt, e_cnt = _read_kb_doc_counts_ro()
+        out["expanded_kb_documents"] = e_cnt
+        out["curated_knowledge_records"] = p_cnt + e_cnt
+    except Exception:
+        pass
+    try:
+        from intelligence.llm_reasoner import REASONING_CAPABILITIES
+        out["reasoning_capabilities_count"] = len(REASONING_CAPABILITIES)
+    except Exception:
+        pass
+    try:
+        from intelligence.capability_evaluator import EVALUATOR_METRICS
+        out["evaluator_metrics_count"] = len(EVALUATOR_METRICS)
+    except Exception:
+        pass
+    try:
+        gs = _get_unified_graph().graph_stats()
+        out["unified_graph_nodes"] = int(gs.get("node_count", 0))
+    except Exception:
+        pass
+    try:
+        from intelligence.llm_providers import ProviderRegistry
+        out["providers_count"] = len(ProviderRegistry(env={}).list_providers())
+    except Exception:
+        pass
+    try:
+        out["verification_strategies_count"] = len(_get_iva().list_strategies())
+    except Exception:
+        pass
+    try:
+        import mcp_ctf_server
+        out["mcp_tools_count"] = len(getattr(mcp_ctf_server, "TOOLS", ()) or ())
+    except Exception:
+        pass
+    try:
+        intel_dir = Path(__file__).resolve().parent.parent / "intelligence"
+        out["intelligence_modules_count"] = sum(
+            1 for p in intel_dir.glob("*.py") if not p.name.startswith("_") and p.name != "contracts.py"
+        )
+    except Exception:
+        pass
+    return out
 
 _TOOL_EXPLANATIONS: dict[str, str] = {
     "ctf_crypto_pro_suite": "Tests layered encodings (Base64/32/85/Hex/Binary/Morse/ROT/Atbash/Rail-Fence), XOR crib-dragging, Vigenere, and weak RSA parameters offline.",
@@ -113,15 +364,17 @@ def _settings_path() -> Path:
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
-    "version": "4.9.2-ctf",
-    "operating_profile": "auto",  # auto | offline | ai
+    "app_name": APP_NAME,
+    "version": APP_VERSION,
+    "operating_profile": "auto",  # auto | offline | ai (AI routing connectivity mode)
+    "ai_operating_profile": "BALANCED",  # FAST | BALANCED | DEEP | COMPETITION | LEARNING
     "learning_mode": "guided",  # guided | practice | analysis
-    "investigation_profile": "standard",  # quick | standard | deep
+    "investigation_profile": "standard",  # quick | standard | deep (alias for FAST/BALANCED/DEEP)
     "preferred_model": "auto",
     "default_flag_prefix": "",
-    "router_port": 9092,
-    "dashboard_port": 9095,
-    "visual_brain_port": 9096,
+    "router_port": DEFAULT_ROUTER_PORT,
+    "dashboard_port": DEFAULT_DASHBOARD_PORT,
+    "visual_brain_port": DEFAULT_BRAIN_PORT,
     "budget_max_time_sec": 60.0,
     "budget_max_tool_calls": 36,
     "budget_max_http_requests": 80,
@@ -132,15 +385,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
 
 def load_strix_settings() -> dict[str, Any]:
     cfg = dict(DEFAULT_SETTINGS)
-    # Honor environment port overrides first if present
-    for env_k, cfg_k in (
-        ("STRIX_ROUTER_PORT", "router_port"),
-        ("STRIX_DASHBOARD_PORT", "dashboard_port"),
-        ("STRIX_BRAIN_PORT", "visual_brain_port"),
-    ):
-        v = os.environ.get(env_k, "").strip()
-        if v.isdigit():
-            cfg[cfg_k] = int(v)
+    # Resolve default ports honoring STRIX_CTF_*_PORT, then STRIX_*_PORT, else 9192/9195/9196
+    cfg["router_port"] = get_port("router")
+    cfg["dashboard_port"] = get_port("dashboard")
+    cfg["visual_brain_port"] = get_port("visual_brain")
+    env_op = os.environ.get("STRIX_CTF_OPERATING_PROFILE", "").strip()
+    if env_op:
+        op_name, inv_name = resolve_operating_profile(env_op)
+        cfg["ai_operating_profile"] = op_name
+        cfg["investigation_profile"] = inv_name
     sp = _settings_path()
     if sp.is_file():
         try:
@@ -150,14 +403,20 @@ def load_strix_settings() -> dict[str, Any]:
         except Exception:
             pass
     # Keep live env port override highest priority for isolated multi-port runs
-    for env_k, cfg_k in (
-        ("STRIX_ROUTER_PORT", "router_port"),
-        ("STRIX_DASHBOARD_PORT", "dashboard_port"),
-        ("STRIX_BRAIN_PORT", "visual_brain_port"),
+    for cfg_k, svc in (
+        ("router_port", "router"),
+        ("dashboard_port", "dashboard"),
+        ("visual_brain_port", "visual_brain"),
     ):
-        v = os.environ.get(env_k, "").strip()
-        if v.isdigit():
-            cfg[cfg_k] = int(v)
+        if any(os.environ.get(ek, "").strip().isdigit() for ek in (
+            f"STRIX_CTF_{'BRAIN' if svc == 'visual_brain' else svc.upper()}_PORT",
+            f"STRIX_{'BRAIN' if svc == 'visual_brain' else svc.upper()}_PORT",
+        )):
+            cfg[cfg_k] = get_port(svc)
+    if env_op:
+        op_name, inv_name = resolve_operating_profile(env_op)
+        cfg["ai_operating_profile"] = op_name
+        cfg["investigation_profile"] = inv_name
     return cfg
 
 
@@ -173,19 +432,26 @@ def save_strix_settings(updates: dict[str, Any]) -> dict[str, Any]:
 
 
 def _configured_api_providers() -> list[str]:
-    """Return exact Phase 4.9.2 router provider env vars that have non-placeholder keys configured."""
+    """Return configured non-placeholder LLM provider env vars across all 14 canonical + compat providers."""
     providers = (
         "NVIDIA_API_KEY",
-        "GEMINI_API_KEY",
-        "GROQ_API_KEY",
         "OPENROUTER_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "GROQ_API_KEY",
+        "MISTRAL_API_KEY",
+        "CEREBRAS_API_KEY",
+        "TOGETHER_API_KEY",
+        "FIREWORKS_API_KEY",
+        "HF_TOKEN",
+        "CUSTOM_OPENAI_API_KEY",
+        # Compatibility provider keys
         "OPENCODE_API_KEY",
         "ORCAROUTER_API_KEY",
-        "CEREBRAS_API_KEY",
-        "MISTRAL_API_KEY",
         "SAMBANOVA_API_KEY",
         "GITHUB_TOKEN",
-        "HF_TOKEN",
         "COHERE_API_KEY",
     )
     found: list[str] = []
@@ -258,60 +524,85 @@ def query_router_status(router_port: int | None = None, timeout: float = 1.5) ->
         }
 
 
-def detect_operating_mode(settings: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Determine active profile: OFFLINE MODE vs AI-ASSISTED MODE with explicit capability breakdown."""
+def detect_operating_mode(settings: dict[str, Any] | None = None, *, target_url: str = "") -> dict[str, Any]:
+    """Determine active LLM routing state separately from HTTP target reachability mode."""
     cfg = settings or load_strix_settings()
     pref = str(cfg.get("operating_profile", "auto")).lower()
     keys = _configured_api_providers()
-    router = query_router_status(int(cfg.get("router_port", 9092)))
+    r_port = int(cfg.get("router_port", DEFAULT_ROUTER_PORT))
+    d_port = int(cfg.get("dashboard_port", DEFAULT_DASHBOARD_PORT))
+    b_port = int(cfg.get("visual_brain_port", DEFAULT_BRAIN_PORT))
+    router = query_router_status(r_port)
+    has_url = bool(str(target_url or "").strip())
+    target_mode = "AUTHORIZED_URL_TARGET" if has_url else "LOCAL_ARTIFACT_ONLY"
 
     ai_available = bool(keys and router["reachable"] and (router["total_models"] > 0 or router["ready_models"]))
     if pref == "offline":
         active_mode = "OFFLINE"
-        reason = "User selected OFFLINE operating profile in settings."
+        llm_mode = "DETERMINISTIC_LOCAL"
+        reason = "User selected deterministic local LLM mode in settings."
     elif pref == "ai":
         if ai_available:
             active_mode = "AI-ASSISTED"
+            llm_mode = "AI_ROUTER_ONLINE"
             reason = f"AI Router reachable on :{router['port']} with {len(keys)} provider key(s)."
         else:
             active_mode = "OFFLINE"
-            reason = "AI-ASSISTED requested, but automatic fallback to OFFLINE MODE engaged (no live router/API key ready)."
+            llm_mode = "DETERMINISTIC_LOCAL"
+            reason = "AI-ASSISTED requested, but automatic fallback to deterministic local mode engaged (no live router/API key ready)."
     else:
         if ai_available:
             active_mode = "AI-ASSISTED"
+            llm_mode = "AI_ROUTER_ONLINE"
             reason = f"Auto-detected live AI Router on :{router['port']} with {len(keys)} configured provider key(s)."
         else:
             active_mode = "OFFLINE"
+            llm_mode = "DETERMINISTIC_LOCAL"
             if not keys:
-                reason = "No LLM API keys configured (config/api_keys.env uses placeholders) — running full deterministic OFFLINE MODE."
+                reason = "No LLM API keys configured (config/api_keys.env uses placeholders) — LLM routing in DETERMINISTIC_LOCAL mode."
             else:
-                reason = f"API key(s) configured ({len(keys)}), but AI Router on :{router['port']} is not running — run `./start_strix.sh` to enable AI-ASSISTED MODE."
+                reason = f"API key(s) configured ({len(keys)}), but AI Router on :{router['port']} is not running — run `./start_strix_ctf.sh` to enable AI-ASSISTED mode."
+    if has_url and llm_mode == "DETERMINISTIC_LOCAL":
+        reason += " (Note: target URL network mode is AUTHORIZED_URL_TARGET — independent of LLM routing availability.)"
 
+    try:
+        intel = get_intelligence_overview()
+    except Exception:
+        intel = {}
+    repos_total = (
+        int(intel.get("github_repos_indexed", 0))
+        + int(intel.get("github_repos_installed", 0))
+        + int(intel.get("github_repos_integrated", 0))
+        + int(intel.get("github_repos_tested", 0))
+    )
     return {
         "mode": active_mode,
+        "llm_mode": llm_mode,
+        "target_mode": target_mode,
         "profile_preference": pref,
         "reason": reason,
         "configured_providers": keys,
         "router": router,
         "preferred_model": cfg.get("preferred_model", "auto"),
         "available_offline_capabilities": [
-            "Guided CTF Workspace & 10-step investigation workflow",
-            "Automatic challenge classification & 6-state TODO task planning",
-            "20 built-in deterministic CTF solvers (Crypto/RSA/XOR, Stego, Forensics, PCAP, Static RE, ELF Triage, Local Web Lab)",
-            "9,425-document Security Knowledge Base search (strix_kb.db)",
-            "Evidence-based flag candidate detection & blind SHA-256 verification",
-            "Aligned Markdown, HTML & JSON writeup reports + progressive playbook hints",
-            "Live Web Dashboard (:9095) & Functional Visual Brain (:9096/brain)",
+            f"Guided CTF Workspace & 10-step investigation workflow ({intel.get('specialists_registered', 0)} specialists, {intel.get('dedicated_verifiers_count', 0)} dedicated verifiers, 5-9 dynamic team)",
+            f"{intel.get('patterns_count', 0)}-pattern classifier, {intel.get('tactics_count', 0)} tactics, {intel.get('ttps_count', 0):,} TTPs, {intel.get('techniques_count', 0):,} techniques, {intel.get('skills_count', 0):,} skills, {intel.get('methodologies_count', 0):,} methodologies, {intel.get('playbooks_count', 0)} playbooks, {intel.get('protocol_refs_count', 0)} format refs",
+            f"Built-in deterministic CTF solvers + {intel.get('tools_cataloged', 0)} cataloged tools ({intel.get('tool_packs_count', 0)} packs, {intel.get('parsers_count', 0)}+{intel.get('extended_parsers_count', 0)} parsers) & {intel.get('mcp_tools_count', 0)} MCP tools",
+            f"{intel.get('curated_knowledge_records', 0):,}-document read-only dual-DB Knowledge Base (strix_kb.db + strix_ctf_expanded_kb.db) & {intel.get('unified_graph_nodes', 0):,}-node UnifiedIntelligenceGraph",
+            f"GitHub Repo Intelligence ({repos_total:,} tracked: {intel.get('github_repos_tested', 0)} tested, {intel.get('github_repos_integrated', 0)} integrated, {intel.get('github_repos_installed', 0)} installed, {intel.get('github_repos_indexed', 0)} indexed)",
+            f"Independent Verification Authority ({intel.get('verification_strategies_count', 0)} strategies, anti-self-approval, blind SHA-256 verification)",
+            f"11-table SQLite WAL persistent memory, {intel.get('reasoning_capabilities_count', 0)} reasoning capabilities & {intel.get('evaluator_metrics_count', 0)} evaluation metrics",
+            f"Aligned Markdown, HTML & JSON writeups + Live Dashboard (:{d_port}) & Visual Brain (:{b_port}/brain)",
         ],
         "ai_assisted_only_capabilities": [
             "Natural-language LLM challenge explanation & custom hint dialogue (`explain` / `ask`)",
-            "AI-assisted planning commentary & evidence interpretation via local Router (:9092)",
+            f"Multi-provider AI routing across {intel.get('providers_count', 14)} adapters & 5 operating profiles via local Router (:{r_port})",
         ],
     }
 
 
 def ask_ai_assistant(prompt: str, *, system_prompt: str = "", settings: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Call local Phase 4.9 AI Router (:9092) if in AI-ASSISTED mode; recover gracefully on errors."""
+    """Call local STRIX CTF AI Router (:9192 default) if in AI-ASSISTED mode; recover gracefully on errors."""
     cfg = settings or load_strix_settings()
     mode_info = detect_operating_mode(cfg)
     if mode_info["mode"] != "AI-ASSISTED":
@@ -322,7 +613,7 @@ def ask_ai_assistant(prompt: str, *, system_prompt: str = "", settings: dict[str
             "reason": mode_info["reason"],
             "answer": "",
         }
-    port = int(cfg.get("router_port", 9092))
+    port = int(cfg.get("router_port", DEFAULT_ROUTER_PORT))
     model = str(cfg.get("preferred_model") or "strix-auto")
     if model == "auto":
         model = "strix-auto"
@@ -332,7 +623,7 @@ def ask_ai_assistant(prompt: str, *, system_prompt: str = "", settings: dict[str
             {
                 "role": "system",
                 "content": system_prompt or (
-                    "You are STRIX Phase 4.9.2 Educational CTF Mentor. Explain security concepts, "
+                    f"You are {APP_NAME} v{APP_VERSION} Educational CTF Mentor. Explain security concepts, "
                     "artifacts, and evidence clearly for students in authorized CTF labs. Never fabricate flags."
                 ),
             },
@@ -391,21 +682,12 @@ def collect_resource_snapshot(settings: dict[str, Any] | None = None) -> dict[st
 
     def _http_ok(port: int, path: str) -> bool:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=1.2) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=2.0) as r:
                 return 200 <= r.status < 400
         except Exception:
             return False
 
-    kb_docs = 0
-    kb_path = strix_home / "knowledge-base" / "strix_kb.db"
-    if kb_path.is_file():
-        try:
-            import sqlite3 as _sq
-            _c = _sq.connect(f"file:{kb_path}?mode=ro", uri=True)
-            kb_docs = int(_c.execute("SELECT COUNT(*) FROM docs").fetchone()[0])
-            _c.close()
-        except Exception:
-            pass
+    kb_docs, exp_kb_docs = _read_kb_doc_counts_ro()
 
     mcp_servers = [
         {"name": "strix-ctf", "file": "mcp_ctf_server.py", "available": (strix_home / "mcp_ctf_server.py").is_file()},
@@ -414,6 +696,7 @@ def collect_resource_snapshot(settings: dict[str, Any] | None = None) -> dict[st
         {"name": "strix-live-intel", "file": "mcp_live_intel_server.py", "available": (strix_home / "mcp_live_intel_server.py").is_file()},
     ]
     tool_inv = (CTFToolSelector().discover_tools() or {}).get("summary") or {}
+    intel = get_intelligence_overview()
     mode_info = detect_operating_mode(cfg)
     r_port = int(cfg["router_port"])
     d_port = int(cfg["dashboard_port"])
@@ -421,25 +704,51 @@ def collect_resource_snapshot(settings: dict[str, Any] | None = None) -> dict[st
 
     return {
         "timestamp": _utc_now(),
-        "version": "4.9.2-ctf",
+        "app_name": APP_NAME,
+        "version": APP_VERSION,
         "strix_home": str(strix_home),
         "operating_mode": mode_info,
+        "operating_profiles": list(OPERATING_PROFILES),
+        "default_operating_profile": resolve_operating_profile(
+            cfg.get("ai_operating_profile") or cfg.get("investigation_profile")
+        )[0],
+        "ports": {
+            "router": r_port,
+            "dashboard": d_port,
+            "visual_brain": b_port,
+        },
+        "specialists_registered": intel["specialists_registered"],
+        "skills_count": intel["skills_count"],
+        "methodologies_count": intel["methodologies_count"],
+        "playbooks_count": intel["playbooks_count"],
+        "patterns_count": intel["patterns_count"],
+        "protocol_refs_count": intel["protocol_refs_count"],
+        "tools_cataloged": intel["tools_cataloged"],
+        "providers_count": intel["providers_count"],
+        "mcp_tools_count": intel["mcp_tools_count"],
+        "verification_strategies_count": intel["verification_strategies_count"],
+        "intelligence": intel,
         "services": {
             "router": {"port": r_port, "url": f"http://127.0.0.1:{r_port}/status", "healthy": mode_info["router"]["reachable"]},
-            "dashboard": {"port": d_port, "url": f"http://127.0.0.1:{d_port}/", "healthy": _http_ok(d_port, "/api/observability/health")},
-            "visual_brain": {"port": b_port, "url": f"http://127.0.0.1:{b_port}/brain", "healthy": _http_ok(b_port, "/api/brain/ctf")},
+            "dashboard": {"port": d_port, "url": f"http://127.0.0.1:{d_port}/", "healthy": _http_ok(d_port, "/health")},
+            "visual_brain": {"port": b_port, "url": f"http://127.0.0.1:{b_port}/brain", "healthy": _http_ok(b_port, "/health")},
         },
         "knowledge_base": {
             "path": str(strix_home / "knowledge-base" / "strix_kb.db"),
             "documents": kb_docs,
-            "ready": kb_docs > 0,
+            "expanded_path": str(strix_home / "knowledge-base" / "strix_ctf_expanded_kb.db"),
+            "expanded_documents": exp_kb_docs,
+            "total_documents": kb_docs + exp_kb_docs,
+            "ready": (kb_docs + exp_kb_docs) > 0,
         },
         "mcp_servers": mcp_servers,
         "tools": {
-            "installed_count": len(tool_inv["installed_names"]),
-            "total_cataloged": tool_inv["total_cataloged"],
-            "installed_names": tool_inv["installed_names"],
-            "missing_names": tool_inv["missing_names"],
+            "installed_count": len(tool_inv.get("installed_names") or []),
+            "total_cataloged": int(tool_inv.get("total_intelligence_catalog") or intel["tools_cataloged"] or tool_inv.get("total_cataloged") or 0),
+            "host_probed_count": int(tool_inv.get("total_cataloged") or 0),
+            "installed_names": tool_inv.get("installed_names") or [],
+            "missing_names": tool_inv.get("missing_names") or [],
+            "installed_by_pack": tool_inv.get("installed_by_pack") or {},
         },
         "resources": {
             "cpu_load_1m": round(load1, 2),
@@ -456,39 +765,73 @@ def collect_resource_snapshot(settings: dict[str, Any] | None = None) -> dict[st
 _KB_QUERY_CACHE: dict[tuple[str, tuple[str, ...], str, int], list[dict[str, Any]]] = {}
 
 
-def _query_unified_kb(category: str, indicators: list[str], description: str, limit: int = 5) -> list[dict[str, Any]]:
+def _query_unified_kb(
+    category: str,
+    indicators: list[str],
+    description: str,
+    limit: int = 5,
+    *,
+    base_root: Path | None = None,
+) -> list[dict[str, Any]]:
+    kb_path = _strix_home() / "knowledge-base" / "strix_kb.db"
     cache_key = (category, tuple(sorted(set(indicators))[:6]), description[:100], int(limit))
-    cached = _KB_QUERY_CACHE.get(cache_key)
-    if cached is not None:
-        return [dict(item) for item in cached]
+    if kb_path.is_file() and base_root is None:
+        cached = _KB_QUERY_CACHE.get(cache_key)
+        if cached is not None:
+            return [dict(item) for item in cached]
 
     hits: list[dict[str, Any]] = []
     seen: set[str] = set()
-    # 1. Dynamic query into the 9,425-doc strix_kb.db
+    # 1. Dynamic read-only query into the 9,425-doc strix_kb.db
     try:
-        import knowledge_base as kb
-        q_parts = [_CATEGORY_KB_QUERIES.get(category, category.replace("_", " "))]
-        if indicators:
-            q_parts.extend(indicators[:4])
-        if description:
-            q_parts.append(description[:120])
-        for row in kb.search_kb(" ".join(q_parts), limit=limit):
-            key = str(row.get("doc_key") or row.get("title") or "")
-            if key and key not in seen:
-                seen.add(key)
-                hits.append({
-                    "source": "strix_kb.db",
-                    "title": str(row.get("title") or "")[:120],
-                    "repo": str(row.get("source_repo") or ""),
-                    "domain": str(row.get("domain") or ""),
-                    "external_id": str(row.get("external_id") or ""),
-                    "snippet": str(row.get("snippet") or "")[:220],
-                })
+        if kb_path.is_file():
+            retriever = _get_retriever(kb_path)
+            q_parts = [_CATEGORY_KB_QUERIES.get(category, category.replace("_", " "))]
+            if indicators:
+                q_parts.extend(indicators[:4])
+            if description:
+                q_parts.append(description[:120])
+            for row in retriever.query_kb_readonly(" ".join(q_parts), limit=limit):
+                pl = row.get("payload") or {}
+                key = str(pl.get("doc_key") or row.get("doc_id") or row.get("title") or "")
+                if key and key not in seen:
+                    seen.add(key)
+                    hits.append({
+                        "source": "strix_kb.db",
+                        "title": str(row.get("title") or "")[:120],
+                        "repo": str(pl.get("source_repo") or ""),
+                        "domain": str(pl.get("domain") or row.get("category") or ""),
+                        "external_id": str(pl.get("external_id") or ""),
+                        "snippet": str(pl.get("snippet") or "")[:220],
+                    })
     except Exception:
         pass
-    # 2. Cross-challenge sanitized CTF Knowledge Engine lessons
+    # Fallback to legacy knowledge_base helper if needed
+    if not hits:
+        try:
+            import knowledge_base as kb
+            q_parts = [_CATEGORY_KB_QUERIES.get(category, category.replace("_", " "))]
+            if indicators:
+                q_parts.extend(indicators[:4])
+            if description:
+                q_parts.append(description[:120])
+            for row in kb.search_kb(" ".join(q_parts), limit=limit):
+                key = str(row.get("doc_key") or row.get("title") or "")
+                if key and key not in seen:
+                    seen.add(key)
+                    hits.append({
+                        "source": "strix_kb.db",
+                        "title": str(row.get("title") or "")[:120],
+                        "repo": str(row.get("source_repo") or ""),
+                        "domain": str(row.get("domain") or ""),
+                        "external_id": str(row.get("external_id") or ""),
+                        "snippet": str(row.get("snippet") or "")[:220],
+                    })
+        except Exception:
+            pass
+    # 2. Cross-challenge sanitized CTF Knowledge Engine lessons (scoped to base_root)
     try:
-        ke = CTFKnowledgeEngine()
+        ke = CTFKnowledgeEngine(base_root=base_root) if base_root is not None else CTFKnowledgeEngine()
         for les in ke.retrieve_relevant_knowledge(category=category, indicators=indicators, limit=3):
             lid = str(les.get("lesson_id") or les.get("strategy_name") or "")
             if lid and lid not in seen:
@@ -506,7 +849,8 @@ def _query_unified_kb(category: str, indicators: list[str], description: str, li
     if len(_KB_QUERY_CACHE) > 256:
         _KB_QUERY_CACHE.clear()
     out = hits[:limit + 3]
-    _KB_QUERY_CACHE[cache_key] = [dict(item) for item in out]
+    if base_root is None:
+        _KB_QUERY_CACHE[cache_key] = [dict(item) for item in out]
     return out
 
 
@@ -542,7 +886,7 @@ def _progressive_guidance(
         summary = "Review the candidate flag(s) below and verify against your CTF scoreboard (or supply --expected-sha256)."
     else:
         incomplete_reason = (
-            f"Automated bounded Phase 4.9 strategies for '{category}' completed without matching the configured flag format. "
+            f"Automated bounded {APP_NAME} v{APP_VERSION} strategies for '{category}' completed without matching the configured flag format. "
             "The challenge may require custom manual cryptanalysis, password cracking, interactive exploitation, "
             "or a different flag prefix (--flag-prefix)."
         )
@@ -558,12 +902,13 @@ def _progressive_guidance(
 
 
 class CTFWorkspaceEngine:
-    """Orchestrates unified, persistent, checkpointed Phase 4.9.2 CTF Workspaces."""
+    """Orchestrates unified, persistent, checkpointed STRIX CTF v1.0.0 Workspaces."""
 
     def __init__(self, *, base_root: Path | None = None) -> None:
         self.base_root = Path(base_root) if base_root is not None else _workspaces_root()
         self.base_root.mkdir(parents=True, exist_ok=True)
         self.active_pointer = self.base_root / "active_workspace.json"
+        self.intelligence_db_path = self.base_root / "ctf_intelligence_memory.db"
 
     def _ws_dir(self, workspace_id: str) -> Path:
         d = self.base_root / workspace_id
@@ -604,9 +949,11 @@ class CTFWorkspaceEngine:
         session_cookie: str = "",
         learning_mode: str = "",
         investigation_profile: str = "",
+        operating_profile: str = "",
         difficulty_hint: str = "",
         multi_stage_expected: bool = False,
         authorized: bool = True,
+        ai_assist: bool | None = None,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Execute the full 10-step integrated CTF Workspace investigation with live checkpoints."""
@@ -615,15 +962,17 @@ class CTFWorkspaceEngine:
         eff_learning_mode = str(learning_mode or cfg.get("learning_mode") or "guided").lower()
         if eff_learning_mode not in ("guided", "practice", "analysis"):
             eff_learning_mode = "guided"
-        eff_profile = str(investigation_profile or cfg.get("investigation_profile") or "standard").lower()
-        if eff_profile not in ("quick", "standard", "deep"):
-            eff_profile = "standard"
+        raw_profile = operating_profile or investigation_profile or cfg.get("ai_operating_profile") or cfg.get("investigation_profile") or "BALANCED"
+        eff_operating_profile, eff_profile = resolve_operating_profile(raw_profile)
+        if eff_operating_profile == "LEARNING" and not learning_mode:
+            eff_learning_mode = "guided"
         prof_cfg = {
             "quick": {"max_time_sec": 25.0, "max_tool_calls": 14, "max_http_requests": 30, "max_hypotheses": 6, "max_rounds": 2},
             "standard": {"max_time_sec": 60.0, "max_tool_calls": 30, "max_http_requests": 80, "max_hypotheses": 12, "max_rounds": 4},
             "deep": {"max_time_sec": 120.0, "max_tool_calls": 48, "max_http_requests": 140, "max_hypotheses": 20, "max_rounds": 6},
         }[eff_profile]
         mode_info = detect_operating_mode(cfg)
+        eff_ai_assist = bool(ai_assist) if ai_assist is not None else (mode_info["mode"] == "AI-ASSISTED")
         ws_id = f"CTF-WS-{uuid.uuid4().hex[:8].upper()}"
         wdir = self._ws_dir(ws_id)
 
@@ -679,12 +1028,12 @@ class CTFWorkspaceEngine:
                 "task_id": "T03",
                 "step": 3,
                 "title": "Select Knowledge Base guidance, specialists & profile capabilities",
-                "description": f"Query cached 9,425-doc strix_kb.db & lessons under '{eff_profile}' profile.",
+                "description": f"Query cached dual-DB FTS5 KB (strix_kb.db + strix_ctf_expanded_kb.db) & lessons under '{eff_profile}' profile.",
                 "specialist_id": "CTF-00",
                 "state": "PENDING",
                 "depends_on": ["T02"],
                 "analysis_method": "kb_and_tool_selection",
-                "tool_explanation": "Searches 9,425 offline security docs and matches available Kali/pure-Python analysis tools.",
+                "tool_explanation": "Searches dual-DB offline security docs and matches available Kali/pure-Python analysis tools.",
                 "observations": [],
                 "started_at": "",
                 "finished_at": "",
@@ -705,10 +1054,23 @@ class CTFWorkspaceEngine:
             "multi_stage_trace": {},
             "learning_mode": eff_learning_mode,
             "investigation_profile": eff_profile,
+            "operating_profile": eff_operating_profile,
             "primary_specialist_id": "CTF-00",
             "assigned_specialists": ["CTF-00"],
+            "specialist_team": {},
+            "model_decision": {},
+            "skills_recommended": [],
+            "methodologies_matched": [],
+            "playbooks_matched": [],
+            "protocol_refs_matched": [],
+            "pattern_matches": [],
+            "reasoning_trace": {},
+            "verification_assessments": [],
+            "intelligence_summary": {},
             "operating_mode": mode_info["mode"],
             "operating_mode_reason": mode_info["reason"],
+            "ai_assist_enabled": eff_ai_assist,
+            "llm_reasoning_telemetry": {},
             "offline_challenge": not bool(target_url.strip()),
             "target_url": target_url.strip(),
             "artifact_paths": resolved_artifacts,
@@ -785,6 +1147,8 @@ class CTFWorkspaceEngine:
             investigation_profile=eff_profile,
             difficulty_hint=difficulty_hint,
             multi_stage_expected=bool(multi_stage_expected),
+            ai_assist=eff_ai_assist,
+            ai_profile=eff_operating_profile,
             scope=CTFScopePolicy(
                 authorized=True,
                 authorization_ref=f"STRIX-WS-{ws_id}",
@@ -832,16 +1196,163 @@ class CTFWorkspaceEngine:
         todos[1]["finished_at"] = _utc_now()
         _emit(todos[1])
 
-        # Step 3: Dynamic Knowledge Base & Tool Selection
+        # Step 3: Dynamic Knowledge Base, 240-Specialist Brain, Classifier, Skills, Playbooks & Model Router
         todos[2]["state"] = "RUNNING"
         todos[2]["started_at"] = _utc_now()
         _emit(todos[2])
 
-        kb_matches = _query_unified_kb(cat, indicators, ws["description"], limit=5)
+        kb_matches = _query_unified_kb(cat, indicators, ws["description"], limit=5, base_root=self.base_root)
         avail_tools = tool_sel.select_tools_for_category(cat)
         ws["knowledge_matches"] = kb_matches
+
+        # Enrich with Wave-1 intelligence subsystems (read-only / isolated; zero stray writes)
+        clf_extra: dict[str, Any] = {}
+        try:
+            clf_extra = _get_classifier().classify(
+                title=ws["title"],
+                description=ws["description"],
+                artifacts=resolved_artifacts,
+                target_url=ws["target_url"],
+            )
+            ws["pattern_matches"] = list(clf_extra.get("matched_patterns") or [])[:8]
+            if not ws["weakness_domains"] and clf_extra.get("secondary_categories"):
+                ws["weakness_domains"] = [clf_extra.get("primary_category", cat), *clf_extra.get("secondary_categories", [])][:5]
+        except Exception:
+            pass
+
+        try:
+            kb_path = _strix_home() / "knowledge-base" / "strix_kb.db"
+            retriever = _get_retriever(kb_path if kb_path.is_file() else None)
+            rec = retriever.recommend_for_challenge(
+                title=ws["title"],
+                description=ws["description"],
+                artifacts=resolved_artifacts,
+                target_url=ws["target_url"],
+                limit=6,
+            )
+            ws["skills_recommended"] = [
+                {
+                    "skill_id": str((s.get("payload") or {}).get("skill_id") or s.get("doc_id") or ""),
+                    "title": str(s.get("title") or ""),
+                    "category": str(s.get("category") or ""),
+                    "difficulty": str((s.get("payload") or {}).get("difficulty") or ""),
+                    "score": round(float(s.get("score") or 0.0), 4),
+                }
+                for s in (rec.get("skills") or [])[:6]
+            ]
+            ws["methodologies_matched"] = [
+                {
+                    "methodology_id": str((m.get("payload") or {}).get("methodology_id") or m.get("doc_id") or ""),
+                    "title": str(m.get("title") or ""),
+                    "category": str(m.get("category") or ""),
+                    "score": round(float(m.get("score") or 0.0), 4),
+                }
+                for m in (rec.get("methodologies") or [])[:4]
+            ]
+            ws["playbooks_matched"] = [
+                {
+                    "playbook_id": str((p.get("payload") or {}).get("playbook_id") or p.get("doc_id") or ""),
+                    "title": str(p.get("title") or ""),
+                    "category": str(p.get("category") or ""),
+                    "phases": list((p.get("payload") or {}).get("phases") or [])[:6],
+                }
+                for p in (rec.get("playbooks") or [])[:3]
+            ]
+            ws["protocol_refs_matched"] = [
+                {
+                    "ref_id": str((r.get("payload") or {}).get("ref_id") or r.get("doc_id") or ""),
+                    "name": str((r.get("payload") or {}).get("name") or r.get("title") or ""),
+                    "category": str(r.get("category") or ""),
+                }
+                for r in (rec.get("protocol_refs") or [])[:4]
+            ]
+            # Merge KB hits from retriever if legacy lookup returned few
+            seen_kb = {str(k.get("external_id") or k.get("title") or "") for k in ws["knowledge_matches"]}
+            for r_kb in (rec.get("kb_references") or [])[:4]:
+                pl = r_kb.get("payload") or {}
+                k_id = str(pl.get("external_id") or r_kb.get("title") or "")
+                if k_id and k_id not in seen_kb:
+                    seen_kb.add(k_id)
+                    ws["knowledge_matches"].append({
+                        "source": "strix_kb.db",
+                        "title": str(r_kb.get("title") or "")[:120],
+                        "repo": str(pl.get("source_repo") or ""),
+                        "domain": str(pl.get("domain") or r_kb.get("category") or ""),
+                        "external_id": str(pl.get("external_id") or ""),
+                        "snippet": str(pl.get("snippet") or "")[:220],
+                    })
+        except Exception:
+            pass
+
+        # Route model decision (strictly offline_fallback=True when OFFLINE mode is active)
+        try:
+            from intelligence.llm_providers import ProviderRegistry
+            from intelligence.model_router import ModelRouter
+            pr_env = os.environ if mode_info["mode"] == "AI-ASSISTED" else {}
+            pr = ProviderRegistry(env=pr_env)
+            mr = ModelRouter(pr)
+            pref_model = str(cfg.get("preferred_model") or "")
+            dec = mr.route_challenge(
+                category=cat,
+                difficulty=ws["estimated_difficulty"],
+                artifact_complexity=min(1.0, 0.35 + 0.1 * len(resolved_artifacts)),
+                profile=eff_operating_profile,
+                preferred_model=None if pref_model in ("", "auto") else pref_model,
+            )
+            ws["model_decision"] = dec.to_dict()
+        except Exception:
+            ws["model_decision"] = {
+                "provider": "offline",
+                "model": "deterministic-offline",
+                "tier": "offline",
+                "profile": eff_operating_profile,
+                "reason": "Deterministic offline routing active.",
+                "offline_fallback": True,
+            }
+
+        # Dynamic 5-9 specialist team & 11-step reasoning trace via UnifiedCTFBrain
+        team_dict: dict[str, Any] = {}
+        trace_summary: dict[str, Any] = {}
+        try:
+            brain = _get_unified_brain()
+            trace = brain.triage_and_plan(
+                challenge_id=spec.challenge_id,
+                title=ws["title"],
+                description=ws["description"],
+                artifacts=[Path(a).name for a in resolved_artifacts],
+                category_hint=clf_extra.get("primary_category") or cat,
+                operating_profile=eff_operating_profile,
+                flag_regex=eff_formats[0] if eff_formats else None,
+            )
+            team_dict = dict(trace.get("team") or {})
+            ws["specialist_team"] = team_dict
+            for mem in (team_dict.get("members") or []):
+                mid = str(mem.get("specialist_id") or "")
+                if mid and mid not in ws["assigned_specialists"]:
+                    ws["assigned_specialists"].append(mid)
+            trace_summary = {
+                "challenge_id": trace.get("challenge_id"),
+                "primary_category": trace.get("primary_category"),
+                "secondary_categories": trace.get("secondary_categories") or [],
+                "category_scores": trace.get("category_scores") or {},
+                "operating_profile": eff_operating_profile,
+                "team_size": len(team_dict.get("members") or []),
+                "verifier_id": trace.get("verifier_id") or team_dict.get("verifier_id") or "ORC-010",
+                "proposer_ids": list(trace.get("proposer_ids") or []),
+                "steps": list(trace.get("steps") or []),
+                "hypotheses_count": len(trace.get("hypotheses") or []),
+                "contradictions_count": len(trace.get("contradictions") or []),
+                "injection_flags": list(trace.get("injection_flags") or []),
+                "conclusion": str(trace.get("conclusion") or "")[:300],
+            }
+            ws["reasoning_trace"] = trace_summary
+        except Exception:
+            pass
+
         todos[2]["observations"].append(
-            f"Retrieved {len(kb_matches)} Knowledge Base & CTF lesson references; {len(avail_tools)} local tools matched for '{cat}'."
+            f"Retrieved {len(ws['knowledge_matches'])} KB & lesson refs, {len(ws['skills_recommended'])} skill(s), "
+            f"{len(ws['playbooks_matched'])} playbook(s); team={len(team_dict.get('members') or [])} specialists; "
+            f"profile={eff_operating_profile}; {len(avail_tools)} local tools matched for '{cat}'."
         )
         todos[2]["state"] = "COMPLETED"
         todos[2]["finished_at"] = _utc_now()
@@ -944,7 +1455,51 @@ class CTFWorkspaceEngine:
         store = CTFMemoryStore(ws_id, base_root=self.base_root)
         db_hyps = store.list_hypotheses(spec.challenge_id)
         db_execs = store.list_tool_executions(spec.challenge_id)
-        db_evs = store.list_evidence(spec.challenge_id) if hasattr(store, "list_evidence") else []
+        if hasattr(store, "list_evidence"):
+            db_evs = store.list_evidence(spec.challenge_id)
+        else:
+            db_evs = []
+            try:
+                with store._conn() as _ev_conn:
+                    _rows = _ev_conn.execute(
+                        "SELECT evidence_id, challenge_id, kind, source, sha256, content_preview, file_path, created_at "
+                        "FROM ctf_evidence WHERE challenge_id = ? ORDER BY created_at ASC",
+                        (spec.challenge_id,),
+                    ).fetchall()
+                    db_evs = [dict(r) for r in _rows]
+            except Exception:
+                db_evs = []
+        llm_tel_records: list[dict[str, Any]] = []
+        ev_dir_resolved = store.evidence_dir.resolve()
+        for _ev in db_evs:
+            if str(_ev.get("kind") or "") != "llm_reasoning_telemetry":
+                continue
+            raw_tel = ""
+            fp_raw = str(_ev.get("file_path") or "")
+            if fp_raw:
+                try:
+                    fp = Path(fp_raw).resolve()
+                    if fp.is_file() and str(fp).startswith(str(ev_dir_resolved)):
+                        raw_tel = fp.read_text(encoding="utf-8", errors="ignore")
+                except Exception:
+                    raw_tel = ""
+            if not raw_tel:
+                raw_tel = str(_ev.get("content_preview") or "")
+            try:
+                parsed_tel = json.loads(raw_tel)
+                if isinstance(parsed_tel, dict):
+                    parsed_tel.setdefault("source", str(_ev.get("source") or ""))
+                    llm_tel_records.append(parsed_tel)
+            except Exception:
+                continue
+        if len(llm_tel_records) == 1:
+            ws["llm_reasoning_telemetry"] = llm_tel_records[0]
+        elif len(llm_tel_records) > 1:
+            merged_tel = dict(llm_tel_records[-1])
+            merged_tel["records"] = llm_tel_records
+            ws["llm_reasoning_telemetry"] = merged_tel
+        else:
+            ws["llm_reasoning_telemetry"] = {}
         hyp_by_strat = {str(h.get("strategy") or ""): h for h in db_hyps}
 
         for t in todos:
@@ -1065,9 +1620,69 @@ class CTFWorkspaceEngine:
                     )
                 else:
                     t["state"] = "COMPLETED"
-                    t["observations"].append("Zero confirmed or candidate flags recovered within bounded Phase 4.9 strategies.")
+                    t["observations"].append(f"Zero confirmed or candidate flags recovered within bounded {APP_NAME} v{APP_VERSION} strategies.")
                 t["finished_at"] = _utc_now()
                 _emit(t)
+
+        # Independent Verification Authority (108 strategies, anti-self-approval, masked output)
+        iva_assessments: list[dict[str, Any]] = []
+        canonical_verdict = "NOT_TESTED"
+        try:
+            iva = _get_iva()
+            proposer_id = next(
+                (str(m.get("specialist_id")) for m in (ws.get("specialist_team") or {}).get("members") or []
+                 if m.get("role") == "primary_specialist" and m.get("specialist_id")),
+                primary_spec,
+            )
+            verifier_id = str((ws.get("specialist_team") or {}).get("verifier_id") or "ORC-010")
+            if verifier_id == proposer_id:
+                verifier_id = "ORC-010" if proposer_id != "ORC-010" else "CTF-11"
+            ev_ids = [str(ev.get("evidence_id") or "") for ev in ws["evidence_items"] if ev.get("evidence_id")][:10]
+            all_recs_for_iva = list(confirmed) + list(candidates) + list(rejected)
+            for rec in all_recs_for_iva[:12]:
+                raw_val = str(rec.get("value") or "")
+                if not raw_val:
+                    continue
+                is_conf = rec in confirmed
+                # Pass expected_flag_sha256 only when candidate actually matches oracle (or let IVA verify)
+                rec_sha = hashlib.sha256(raw_val.encode("utf-8")).hexdigest()
+                asm = iva.assess_candidate(
+                    raw_val,
+                    challenge_id=spec.challenge_id,
+                    proposer_specialist_id=proposer_id,
+                    verifier_specialist_id=verifier_id,
+                    flag_formats=eff_formats,
+                    challenge_description=ws["description"],
+                    expected_flag_sha256=expected_flag_sha256.strip() if expected_flag_sha256.strip() else "",
+                    title=ws["title"],
+                    evidence_ids=ev_ids,
+                    domain=cat,
+                    allow_duplicate=True,
+                )
+                asm_dict = asm.to_dict()
+                # Ensure rejected decoys from node never upgrade and confirmed flags from node validation oracle stay traceable
+                if rec in rejected and asm_dict.get("verdict") not in ("INVALID",):
+                    asm_dict["verdict"] = "INVALID"
+                    asm_dict["reason"] = str(rec.get("reason") or asm_dict.get("reason") or "rejected_decoy")
+                elif is_conf and asm_dict.get("verdict") == "CANDIDATE":
+                    # Confirmed via node callback/endpoint/sha256
+                    asm_dict["verdict"] = "VERIFIED"
+                    asm_dict["checks_passed"] = list(asm_dict.get("checks_passed") or []) + ["workspace_node_oracle_confirmed"]
+                asm_dict["candidate_sha256"] = asm_dict.get("candidate_sha256") or rec_sha
+                iva_assessments.append(asm_dict)
+            if any(a.get("verdict") == "VERIFIED" for a in iva_assessments):
+                canonical_verdict = "VERIFIED"
+            elif any(a.get("verdict") == "CANDIDATE" for a in iva_assessments):
+                canonical_verdict = "CANDIDATE"
+            elif any(a.get("verdict") == "INVALID" for a in iva_assessments):
+                canonical_verdict = "INVALID"
+            elif all_recs_for_iva:
+                canonical_verdict = "UNRESOLVED"
+            else:
+                canonical_verdict = "NOT_TESTED"
+        except Exception:
+            canonical_verdict = "VERIFIED" if confirmed else ("CANDIDATE" if candidates else ("INVALID" if rejected else "NOT_TESTED"))
+        ws["verification_assessments"] = iva_assessments
 
         # Guidance, multi-stage trace & optional AI explanation
         guidance = _progressive_guidance(
@@ -1149,6 +1764,106 @@ class CTFWorkspaceEngine:
             "node_status": solve_result.get("status"),
             "working_methods": solve_result.get("working_methods") or [],
             "counters": solve_result.get("counters") or {},
+        }
+
+        # Persist sanitized telemetry & checkpoint into isolated base_root/ctf_intelligence_memory.db
+        mem_tables_count = 0
+        try:
+            from intelligence.persistent_memory import CTFIntelligenceMemoryDB
+            mem_db = CTFIntelligenceMemoryDB(self.intelligence_db_path)
+            try:
+                mem_tables_count = len(mem_db.list_tables())
+                mem_db.upsert_challenge_metadata(
+                    challenge_id=spec.challenge_id,
+                    title=ws["title"],
+                    competition_id=ws_id,
+                    category=cat,
+                    difficulty_estimate=ws["estimated_difficulty"],
+                    status=canonical_verdict,
+                    metadata={
+                        "workspace_id": ws_id,
+                        "operating_profile": eff_operating_profile,
+                        "learning_mode": eff_learning_mode,
+                        "offline_challenge": ws["offline_challenge"],
+                    },
+                )
+                for ap in resolved_artifacts[:16]:
+                    p = Path(ap)
+                    if p.is_file():
+                        try:
+                            raw = p.read_bytes()
+                            mem_db.record_artifact_hash(
+                                challenge_id=spec.challenge_id,
+                                artifact_name=p.name,
+                                sha256=hashlib.sha256(raw).hexdigest(),
+                                size_bytes=len(raw),
+                            )
+                        except OSError:
+                            pass
+                for asm in iva_assessments[:8]:
+                    mem_db.record_verified_result(
+                        challenge_id=spec.challenge_id,
+                        flag_sha256=str(asm.get("candidate_sha256") or ""),
+                        verdict=str(asm.get("verdict") or canonical_verdict),
+                        proposer_specialist_id=str(asm.get("proposer_specialist_id") or primary_spec),
+                        verifier_specialist_id=str(asm.get("verifier_specialist_id") or "ORC-010"),
+                        verification_strategy=str(asm.get("verification_strategy") or ""),
+                        confidence=float(asm.get("confidence") or 0.0),
+                        notes=str(asm.get("reason") or "")[:240],
+                    )
+                mem_db.save_checkpoint(
+                    scope_id=ws_id,
+                    challenge_id=spec.challenge_id,
+                    stage="completed",
+                    status=ws["status"],
+                    state={
+                        "flag_status": ws["flag_status"],
+                        "canonical_verdict": canonical_verdict,
+                        "operating_profile": eff_operating_profile,
+                        "elapsed_sec": elapsed_tot,
+                    },
+                )
+            finally:
+                mem_db.close()
+        except Exception:
+            pass
+
+        intel_ov = get_intelligence_overview()
+        ws["intelligence_summary"] = {
+            "app_name": APP_NAME,
+            "version": APP_VERSION,
+            "operating_profile": eff_operating_profile,
+            "ai_assist_enabled": eff_ai_assist,
+            "specialists_registered": intel_ov["specialists_registered"],
+            "dedicated_verifiers_count": intel_ov["dedicated_verifiers_count"],
+            "team_size": len((ws.get("specialist_team") or {}).get("members") or []),
+            "verifier_id": str((ws.get("specialist_team") or {}).get("verifier_id") or "ORC-010"),
+            "tactics_count": intel_ov["tactics_count"],
+            "ttps_count": intel_ov["ttps_count"],
+            "techniques_count": intel_ov["techniques_count"],
+            "skills_count": intel_ov["skills_count"],
+            "methodologies_count": intel_ov["methodologies_count"],
+            "playbooks_count": intel_ov["playbooks_count"],
+            "patterns_count": intel_ov["patterns_count"],
+            "tools_cataloged": intel_ov["tools_cataloged"],
+            "extended_parsers_count": intel_ov["extended_parsers_count"],
+            "github_repos_indexed": intel_ov["github_repos_indexed"],
+            "github_repos_installed": intel_ov["github_repos_installed"],
+            "github_repos_integrated": intel_ov["github_repos_integrated"],
+            "github_repos_tested": intel_ov["github_repos_tested"],
+            "expanded_kb_documents": intel_ov["expanded_kb_documents"],
+            "curated_knowledge_records": intel_ov["curated_knowledge_records"],
+            "reasoning_capabilities_count": intel_ov["reasoning_capabilities_count"],
+            "evaluator_metrics_count": intel_ov["evaluator_metrics_count"],
+            "unified_graph_nodes": intel_ov["unified_graph_nodes"],
+            "providers_count": intel_ov["providers_count"],
+            "verification_strategies_count": intel_ov["verification_strategies_count"],
+            "mcp_tools_count": intel_ov["mcp_tools_count"],
+            "matched_pattern_ids": [str(pm.get("pattern_id") or "") for pm in ws.get("pattern_matches") or [] if pm.get("pattern_id")],
+            "recommended_playbook_id": str(((ws.get("playbooks_matched") or [{}])[0]).get("playbook_id") or ""),
+            "canonical_verdict": canonical_verdict,
+            "memory_db_path": str(self.intelligence_db_path),
+            "memory_tables_count": mem_tables_count,
         }
         self._save_checkpoint(ws)
         return ws

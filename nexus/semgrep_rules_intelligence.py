@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 PROJECT STRIX — Offline Semgrep Community Security Rules Intelligence Engine
-(`$STRIX_HOME/nexus/semgrep_rules_intelligence.py`).
+(`$STRIX_CTF_HOME/nexus/semgrep_rules_intelligence.py`).
 
 Indexes the cloned `https://github.com/semgrep/semgrep-rules` repository
-(`$STRIX_HOME/external_knowledge/semgrep-rules`) into an FTS5 SQLite catalog
-(`$STRIX_HOME/external_knowledge/semgrep_rules_index.db`) and provides:
+(`$STRIX_CTF_HOME/external_knowledge/semgrep-rules`) into an FTS5 SQLite catalog
+(`$STRIX_CTF_HOME/external_knowledge/semgrep_rules_index.db`) and provides:
   - Fast FTS5 search by language, CWE, OWASP category, or keyword
   - Exact runnable local `--config` path resolution (100% offline, zero cloud uploads)
   - Bounded offline `semgrep scan --metrics=off --json` execution against authorized local code
@@ -22,7 +22,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent)
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 SEMGREP_RULES_DIR = STRIX_HOME / "external_knowledge" / "semgrep-rules"
 SEMGREP_INDEX_DB = STRIX_HOME / "external_knowledge" / "semgrep_rules_index.db"
 SEMGREP_BIN = STRIX_HOME / "tools-venv" / "bin" / "semgrep"

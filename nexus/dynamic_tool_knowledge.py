@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 STRIX Phase 4.9.1 — Structured Tool Intelligence Knowledge Base & 12-Standard Methodology/TTP Layer
-(`$STRIX_HOME/nexus/dynamic_tool_knowledge.py`).
+(`$STRIX_CTF_HOME/nexus/dynamic_tool_knowledge.py`).
 
 Implements:
   - Section 4: 20-Attribute Tool Intelligence Knowledge Base for all 81 registered Phase 4.9 tools,

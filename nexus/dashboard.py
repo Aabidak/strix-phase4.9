@@ -92,7 +92,16 @@ def _tbl_html(headers: list[str], rows: list[list[str]]) -> str:
     return f"<table><thead><tr>{th}</tr></thead><tbody>{trs}</tbody></table>"
 
 
-def render_nexus_dashboard(store: AssessmentStateStore, kg: KnowledgeGraph, *, run_id: str = "") -> Path:
+def render_nexus_dashboard(
+    store: AssessmentStateStore,
+    kg: KnowledgeGraph,
+    *,
+    run_id: str = "",
+    memory_path: Path | str | None = None,
+    outcomes_path: Path | str | None = None,
+    ctf_shared_db_path: Path | str | None = None,
+    bounty_db_path: Path | str | None = None,
+) -> Path:
     proj = store.load_project() or {}
     manifest = proj.get("manifest") or {}
     domain = proj.get("primary_domain") or "target"
@@ -174,7 +183,32 @@ def render_nexus_dashboard(store: AssessmentStateStore, kg: KnowledgeGraph, *, r
     ev_rows = store.get_evidence(run_id=current_run_id) if current_run_id else store.get_evidence()
     execs = store.get_phase_executions(run_id=current_run_id) if current_run_id else store.get_phase_executions()
     all_projs = list_all_projects()
-    global_km = ThreeLayerMemory.load_global_knowledge()
+    from .observability import _resolve_ro_learning_paths, compute_closed_loop_learning_telemetry
+
+    _ro_lpaths = _resolve_ro_learning_paths(
+        memory_path=memory_path,
+        outcomes_path=outcomes_path,
+        ctf_shared_db_path=ctf_shared_db_path,
+        bounty_db_path=bounty_db_path,
+    )
+    global_km = ThreeLayerMemory.load_global_knowledge_from(_ro_lpaths["memory_path"])
+    cl_v54 = compute_closed_loop_learning_telemetry(
+        memory_path=_ro_lpaths["memory_path"],
+        outcomes_path=_ro_lpaths["outcomes_path"],
+        ctf_shared_db_path=_ro_lpaths["ctf_shared_db_path"],
+        bounty_db_path=_ro_lpaths["bounty_db_path"],
+        store_or_project_path=store,
+        run_id=current_run_id,
+    )
+    lc_v54 = cl_v54["layer_c"]
+    ns6_v54 = lc_v54["namespaces_6"]
+    te_v54 = lc_v54["technique_effectiveness"]
+    neg_v54 = lc_v54["negative_knowledge"]
+    hyg_v54 = lc_v54["hygiene"]
+    ko_v54 = cl_v54["dual_kb_outcomes"]
+    ctf_v54 = cl_v54["ctf_shared_knowledge"]
+    bm_v54 = cl_v54["bounty_memory"]
+    ckpt_v54 = cl_v54["learning_checkpoint"]
 
     confirmed = p08.get("confirmed") or []
     fps = p08.get("false_positives") or []
@@ -310,8 +344,10 @@ def render_nexus_dashboard(store: AssessmentStateStore, kg: KnowledgeGraph, *, r
         f"<div><span class='tag' style='background:#0369a1;color:#fff'>CURRENT RUN: {e(current_run_id or 'UNASSIGNED')}</span> &nbsp;"
         f"<span class='muted'>Status: <b>{e(overall_status_str)}</b> &nbsp;|&nbsp; Termination: <code>{e(term_reason_str)}</code> &nbsp;|&nbsp; "
         f"Mode: <b>{e(str((cur_run_rec or {}).get('mode') or meth_plan.get('assessment_mode') or 'full').upper())}</b> &nbsp;|&nbsp; "
-        f"Current Completed: <b>{cur_completed_cnt}/{cur_selected_cnt}</b></span></div>"
-        f"<div class='muted'>Prior Runs Archived: <b>{len(previous_runs)}</b> &nbsp;|&nbsp; Historical Findings (Isolated): <b>{len(historical_findings)}</b></div>"
+        f"Current Completed: <b>{cur_completed_cnt}/{cur_selected_cnt}</b> &nbsp;|&nbsp; "
+        f"Learning Checkpoint: <code>{e(str(ckpt_v54.get('checkpoint_state', 'not_started')))}</code></span></div>"
+        f"<div class='muted'>Prior Runs Archived: <b>{len(previous_runs)}</b> &nbsp;|&nbsp; Historical Findings (Isolated): <b>{len(historical_findings)}</b> &nbsp;|&nbsp; "
+        f"Layer C Hygiene: <b>{'OK' if hyg_v54.get('hygiene_ok') else 'ALERT'}</b> (leaks: <b>{int(hyg_v54.get('leak_count') or 0)}</b>)</div>"
         f"</div>"
     )
 
@@ -541,6 +577,7 @@ def render_nexus_dashboard(store: AssessmentStateStore, kg: KnowledgeGraph, *, r
 
     s12_rep = (
         "<p><b>Combined Complete Report:</b> <a href='reports/STRIX_ENTERPRISE_VAPT_COMPLETE_REPORT.pdf'>PDF</a> · <a href='reports/STRIX_ENTERPRISE_VAPT_COMPLETE_REPORT.html'>HTML</a></p>"
+        "<p><b>All Findings Combined (Same Format):</b> <a href='reports/ALL_FINDINGS_COMBINED.pdf'>PDF</a> · <a href='reports/ALL_FINDINGS_COMBINED.html'>HTML</a> · <a href='reports/ALL_FINDINGS_COMBINED.md'>MD</a></p>"
         + _tbl_html(
             ["Deliverable", "Markdown", "HTML", "PDF", "CSV", "JSON"],
             [
@@ -573,6 +610,18 @@ def render_nexus_dashboard(store: AssessmentStateStore, kg: KnowledgeGraph, *, r
                 ["Third-Party Infrastructure", "STRICTLY BLOCKED (allow_third_party=False)"],
                 ["Testing Window (UTC)", e(manifest.get("testing_window_utc", "00:00-23:59"))],
                 ["Global Knowledge Memory Isolation", e(global_km.get("policy", ""))],
+                [
+                    "Layer C Memory Hygiene (Phase 5.4)",
+                    f"<span class='tag'>{'HYGIENE_OK' if hyg_v54.get('hygiene_ok') else 'HYGIENE_ALERT'}</span> &nbsp;"
+                    f"Leaks: <b>{int(hyg_v54.get('leak_count') or 0)}</b> | Duplicates: <b>{int(hyg_v54.get('duplicate_lessons_count') or 0)}</b> | "
+                    f"Unverified: <b>{int(hyg_v54.get('unverified_lessons_count') or 0)}</b>",
+                ],
+                [
+                    "Current-Run Crash-Resilient Learning Checkpoint",
+                    f"State: <code>{e(str(ckpt_v54.get('checkpoint_state','not_started')))}</code> | "
+                    f"Checkpoint Saved: <b>{'YES' if ckpt_v54.get('checkpoint_present') else 'NO'}</b> | "
+                    f"Final Recorded: <b>{'YES' if ckpt_v54.get('learning_recorded') else 'NO'}</b>",
+                ],
             ],
         )
         + "<h3>Verified Tool Knowledge Registry</h3>"
@@ -643,6 +692,135 @@ def render_nexus_dashboard(store: AssessmentStateStore, kg: KnowledgeGraph, *, r
         )
     )
 
+    ns_counts = ns6_v54.get("counts_by_namespace") or {}
+    ns_active = ns6_v54.get("active_counts_by_namespace") or {}
+    ns_expired = ns6_v54.get("expired_counts_by_namespace") or {}
+    global_ns_set = set(ns6_v54.get("global_reusable_namespaces") or [])
+    s15_learning = (
+        f"<div class='kpis'>"
+        f"<div class='kpi'><div class='lbl'>Layer C Hygiene</div><div class='val {'green' if hyg_v54.get('hygiene_ok') else 'red'}'>{'OK' if hyg_v54.get('hygiene_ok') else 'ALERT'}</div>"
+        f"<div class='det'>Client Leaks: {int(hyg_v54.get('leak_count') or 0)} | Runs: {int(lc_v54.get('assessments_completed') or 0)}</div></div>"
+        f"<div class='kpi'><div class='lbl'>6-Namespace Lessons</div><div class='val cyan'>{int(ns6_v54.get('global_reusable_total') or 0)}</div>"
+        f"<div class='det'>Global Reusable | Isolated Recall: {int(ns6_v54.get('scoped_isolated_recall_total') or 0)}</div></div>"
+        f"<div class='kpi'><div class='lbl'>Technique Precision</div><div class='val purple'>{float(te_v54.get('overall_precision') or 0.0):.1%}</div>"
+        f"<div class='det'>Tracked: {int(te_v54.get('techniques_tracked') or 0)} | Neg Active/Exp: {int(neg_v54.get('active_count') or 0)}/{int(neg_v54.get('expired_count') or 0)}</div></div>"
+        f"<div class='kpi'><div class='lbl'>Dual-KB Outcomes</div><div class='val amber'>{e(str(ko_v54.get('utilization_status', 'initialized')).upper())}</div>"
+        f"<div class='det'>Active Events: {int(ko_v54.get('active_outcome_events') or 0)} | +{int(ko_v54.get('positive_adjustments_count') or 0)} / -{int(ko_v54.get('negative_adjustments_count') or 0)}</div></div>"
+        f"<div class='kpi'><div class='lbl'>CTF Shared KB</div><div class='val green'>{int(ctf_v54.get('total_lessons') or 0)}</div>"
+        f"<div class='det'>Seed: {int(ctf_v54.get('seed_lessons_count') or 0)} | Learned: {int(ctf_v54.get('learned_lessons_count') or 0)} | Runs: {int(ctf_v54.get('ctf_native_ingested_runs') or 0)}</div></div>"
+        f"</div>"
+        + "<h3>Current-Run Crash-Resilient Incremental Learning Checkpoint</h3>"
+        + _tbl_html(
+            ["Run ID", "Checkpoint State", "Checkpoint Saved", "Final Recorded", "Assessment Counted", "Flushed Methodologies / Tools / Skills", "Synthesized Findings"],
+            [
+                [
+                    f"<code>{e(str(ckpt_v54.get('run_id') or current_run_id or 'UNASSIGNED'))}</code>",
+                    f"<span class='tag'>{e(str(ckpt_v54.get('checkpoint_state', 'not_started')))}</span>",
+                    "YES" if ckpt_v54.get("checkpoint_present") else "NO",
+                    "YES" if ckpt_v54.get("learning_recorded") else "NO",
+                    "YES" if ckpt_v54.get("assessment_counted") else "NO",
+                    e(
+                        f"{int(ckpt_v54.get('flushed_methodologies_count') or 0)} meths / "
+                        f"{int(ckpt_v54.get('flushed_tools_count') or 0)} tools / "
+                        f"{int(ckpt_v54.get('flushed_skills_count') or 0)} skills"
+                    ),
+                    e(
+                        f"{int(ckpt_v54.get('synthesized_findings_count') or 0)} "
+                        f"(CONF: {int(ckpt_v54.get('synthesized_confirmed_count') or 0)}, REJ: {int(ckpt_v54.get('synthesized_rejected_count') or 0)})"
+                    ),
+                ]
+            ],
+        )
+        + "<h3>Layer C 6-Namespace Lesson Accounting (Engagement IDs Strictly Redacted)</h3>"
+        + _tbl_html(
+            ["Namespace", "Isolation Scope", "Total Entries", "Active (Verified)", "Expired", "Cross-Client Policy"],
+            [
+                [
+                    f"<code>{e(ns)}</code>",
+                    "<span class='tag'>GLOBAL_REUSABLE</span>" if ns in global_ns_set else "<span class='tag'>ENGAGEMENT_ISOLATED</span>",
+                    f"<b>{int(ns_counts.get(ns) or 0)}</b>",
+                    str(int(ns_active.get(ns) or 0)),
+                    str(int(ns_expired.get(ns) or 0)),
+                    "Anonymized canonical playbooks only" if ns in global_ns_set else "Strict same-engagement recall only (engagement_id redacted)",
+                ]
+                for ns in (
+                    "general_security",
+                    "technology_specific",
+                    "methodology_specific",
+                    "engagement_specific",
+                    "target_specific",
+                    "verified_evidence",
+                )
+            ],
+        )
+        + "<h3>Anonymized Global Reusable Playbooks (AG-12 Verified Synthesis)</h3>"
+        + _tbl_html(
+            ["Namespace", "Vuln Class", "Recommended Technique", "Technologies", "Confidence", "Reuses"],
+            [
+                [
+                    f"<code>{e(str(ls.get('namespace','')))}</code>",
+                    f"<b>{e(str(ls.get('vuln_class','')))}</b>",
+                    f"<code>{e(str(ls.get('recommended_technique','')))}</code>",
+                    e(", ".join(ls.get("technologies") or []) or "http_web"),
+                    f"{float(ls.get('confidence') or 0.0):.2f}",
+                    str(int(ls.get("reuse_count") or 0)),
+                ]
+                for ls in (ns6_v54.get("global_lessons_preview") or [])[:12]
+            ],
+        )
+        + "<h3>Technique Effectiveness Precision &amp; Active Negative-Knowledge Guards</h3>"
+        + _tbl_html(
+            ["Technique", "Runs", "Confirmed TP", "Rejected FP", "Precision", "FP Rate", "Technologies"],
+            [
+                [
+                    f"<code>{e(str(tr.get('technique','')))}</code>",
+                    str(int(tr.get("runs") or 0)),
+                    str(int(tr.get("confirmed") or 0)),
+                    str(int(tr.get("false_positives") or 0)),
+                    f"<b>{float(tr.get('precision') or 0.0):.1%}</b>",
+                    f"{float(tr.get('fp_rate') or 0.0):.1%}",
+                    e(", ".join(tr.get("technologies") or []) or "http_web"),
+                ]
+                for tr in (te_v54.get("top_techniques") or [])[:12]
+            ],
+        )
+        + "<h3>Cross-Store Closed-Loop Intelligence Ledger (Dual-KB Outcomes, CTF Shared KB &amp; Bug Bounty Memory)</h3>"
+        + _tbl_html(
+            ["Intelligence Store", "Lifecycle Status", "Key Telemetry Metrics"],
+            [
+                [
+                    "<b>Dual-KB Outcome Feedback</b> (<code>knowledge_outcomes.json</code>)",
+                    f"<span class='tag'>{e(str(ko_v54.get('utilization_status','initialized')))}</span>",
+                    e(
+                        f"Active Events: {int(ko_v54.get('active_outcome_events') or 0)} (Expired: {int(ko_v54.get('expired_outcome_events') or 0)}) | "
+                        f"Positive Adjustments: +{int(ko_v54.get('positive_adjustments_count') or 0)} | "
+                        f"Negative Adjustments: -{int(ko_v54.get('negative_adjustments_count') or 0)}"
+                    ),
+                ],
+                [
+                    "<b>CTF Shared Knowledge</b> (<code>_shared_ctf_knowledge.db</code>)",
+                    f"<span class='tag'>{e(str(ctf_v54.get('utilization_status','unavailable')))}</span>",
+                    e(
+                        f"Total CTF Lessons: {int(ctf_v54.get('total_lessons') or 0)} "
+                        f"(Seed: {int(ctf_v54.get('seed_lessons_count') or 0)}, Learned LESSON-*: {int(ctf_v54.get('learned_lessons_count') or 0)}) | "
+                        f"Total Success Count: {int(ctf_v54.get('total_success_count') or 0)} | "
+                        f"Native Ingested Runs: {int(ctf_v54.get('ctf_native_ingested_runs') or 0)}"
+                    ),
+                ],
+                [
+                    "<b>Bug Bounty Research Memory</b> (<code>strix_bounty_memory.db</code>)",
+                    f"<span class='tag'>{e(str(bm_v54.get('utilization_status','unavailable')))}</span>",
+                    e(
+                        f"Bugcrowd VRT Entries: {int(bm_v54.get('vrt_entries_count') or 0)} | "
+                        f"Public Patterns: {int(bm_v54.get('public_patterns_count') or 0)} | "
+                        f"Isolated Programs: {int(bm_v54.get('isolated_programs_count') or 0)} "
+                        f"(Findings Partitioned: {int(bm_v54.get('isolated_program_findings_total') or 0)})"
+                    ),
+                ],
+            ],
+        )
+    )
+
     sections = [
         ("sec1", "1. Command Center", s1_cmd),
         ("sec2", "2. Runs & History", s2_active),
@@ -658,6 +836,7 @@ def render_nexus_dashboard(store: AssessmentStateStore, kg: KnowledgeGraph, *, r
         ("sec12", "12. Reports (5 Formats)", s12_rep),
         ("sec13", "13. System Config", s13_cfg),
         ("sec14", "14. Tool Health", s14_health),
+        ("sec15", "15. Closed-Loop Learning", s15_learning),
     ]
 
     nav_html = "".join(

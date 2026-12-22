@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""
+strix-gap-audit — Purple-Team Zero-Gap Coverage & Artifact Reconciliation Inspector
+
+Usage:
+  strix-gap-audit [recon_dir]
+
+Audits /workspace/recon/ and /workspace/pocs/ to detect any untested coverage gaps
+before finish_scan:
+  - Subdomains discovered vs live hosts probed
+  - Live hosts vs Canary baseline coverage (04_canary_baselines.json)
+  - Live hosts vs HTTP/CORS/Cookie posture coverage (08_posture_audit.json)
+  - Exposed .js.map sourcemaps vs unpacked files in /workspace/sourcemap-src/
+  - High-value admin/auth/billing/graphql/staging surfaces requiring explicit testing
+  - Saved PoC files under /workspace/pocs/
+
+Writes /workspace/recon/09_ZERO_GAP_AUDIT.md and prints a crisp JSON gap summary.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+
+def read_lines(p: Path) -> list[str]:
+    if not p.is_file():
+        return []
+    return [ln.strip() for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip() and not ln.startswith("#")]
+
+
+def load_json(p: Path, default):
+    if not p.is_file():
+        return default
+    try:
+        return json.loads(p.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return default
+
+
+def main() -> int:
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print("usage: strix-gap-audit [recon_dir]\n\nAudit recon_dir and /workspace/pocs/ for untested coverage gaps.")
+        return 0
+    recon_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("/workspace/recon")
+    recon_dir.mkdir(parents=True, exist_ok=True)
+
+    subs = read_lines(recon_dir / "01_subdomains.txt")
+    live_urls = read_lines(recon_dir / "03_live_urls.txt")
+    all_urls = read_lines(recon_dir / "05_urls.txt")
+    api_endpoints = read_lines(recon_dir / "07_api_endpoints.txt")
+
+    canaries = load_json(recon_dir / "04_canary_baselines.json", {})
+    if not isinstance(canaries, dict):
+        canaries = {}
+    posture = load_json(recon_dir / "08_posture_audit.json", [])
+    if not isinstance(posture, list):
+        posture = []
+    posture_urls = {str(r.get("url") or "").rstrip("/") for r in posture if isinstance(r, dict)}
+    canary_urls = {str(k).rstrip("/") for k in canaries.keys()}
+
+    # Exposed sourcemaps check
+    exposed_maps: list[str] = []
+    sm_file = recon_dir / "06_js_and_sourcemaps.txt"
+    if sm_file.is_file():
+        for ln in sm_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if ln.startswith("EXPOSED_SOURCEMAP\t"):
+                parts = ln.split("\t")
+                if len(parts) >= 4:
+                    exposed_maps.append(parts[3].strip())
+
+    src_dir = Path("/workspace/sourcemap-src")
+    unpacked_files = sum(1 for p in src_dir.rglob("*") if p.is_file()) if src_dir.is_dir() else 0
+
+    poc_dir = Path("/workspace/pocs")
+    poc_files = sorted(p.name for p in poc_dir.glob("*") if p.is_file()) if poc_dir.is_dir() else []
+
+    # Gap calculations
+    missing_canary = [u for u in live_urls if u.rstrip("/") not in canary_urls]
+    missing_posture = [u for u in live_urls if u.rstrip("/") not in posture_urls]
+    js_intel_exists = (recon_dir / "07_js_intelligence.md").is_file()
+    dns_exists = (recon_dir / "02_dns_and_cdn.txt").is_file()
+    tls_exists = (recon_dir / "03_tls_posture.jsonl").is_file() and (recon_dir / "03_tls_posture.jsonl").stat().st_size > 0
+
+    high_value_routes = sorted({
+        r for r in (api_endpoints + all_urls)
+        if re.search(r"(admin|internal|auth|oauth|token|login|reset|billing|checkout|payment|coupon|graphql|webhook|upload|export|import|user|account|tenant|org|role)", r, re.I)
+    })
+
+    gaps: list[str] = []
+    if not subs and not live_urls:
+        gaps.append("CRITICAL GAP: strix-recon-pipeline has not populated 01_subdomains.txt / 03_live_urls.txt yet.")
+    if not dns_exists:
+        gaps.append("GAP: DNS / SPF / DMARC / CDN baseline (02_dns_and_cdn.txt) missing.")
+    if not tls_exists:
+        gaps.append("GAP: TLS posture inventory (03_tls_posture.jsonl) missing or empty.")
+    if missing_canary:
+        gaps.append(f"GAP: {len(missing_canary)} live host(s) missing SPA Soft-200 Canary baseline (04_canary_baselines.json).")
+    if missing_posture:
+        gaps.append(f"GAP: {len(missing_posture)} live host(s) missing HTTP/CORS/Cookie posture audit — run `strix-posture-audit /workspace/recon`.")
+    if not js_intel_exists:
+        gaps.append("GAP: Frontend JS & API route extraction (07_js_intelligence.md) missing — run `strix-js-intel /workspace/recon`.")
+    if exposed_maps and unpacked_files == 0:
+        gaps.append(f"CRITICAL GAP: {len(exposed_maps)} exposed .js.map sourcemap(s) found but /workspace/sourcemap-src/ has 0 unpacked files!")
+
+    status = "ZERO_GAPS_READY" if not gaps else f"ACTION_REQUIRED ({len(gaps)} gap(s))"
+
+    md = [
+        "# Purple-Team Zero-Gap Coverage Audit",
+        "",
+        f"- **Audit Status:** **`{status}`**",
+        f"- **Subdomains Discovered:** `{len(subs)}` | **Live HTTP/HTTPS Hosts:** `{len(live_urls)}`",
+        f"- **Canary Baselines Covered:** `{len(live_urls) - len(missing_canary)}/{len(live_urls)}` | **Posture Audited:** `{len(live_urls) - len(missing_posture)}/{len(live_urls)}`",
+        f"- **URLs Collected:** `{len(all_urls)}` | **Extracted API Endpoints:** `{len(api_endpoints)}` | **High-Value Routes Identified:** `{len(high_value_routes)}`",
+        f"- **Exposed `.js.map` Sourcemaps:** `{len(exposed_maps)}` | **Unpacked Source Files:** `{unpacked_files}`",
+        f"- **Saved Step-by-Step PoC Files (`/workspace/pocs/`):** `{len(poc_files)}`",
+        "",
+        "## Detected Coverage Gaps",
+    ]
+    if gaps:
+        for g in gaps:
+            md.append(f"- ⚠️ {g}")
+    else:
+        md.append("- ✅ **0 artifact/perimeter coverage gaps detected.** Verify `list_todos` = 0 open, `record_coverage` = 0 gaps, and every Tier 1 finding includes Red-Team PoC + Blue-Team MITRE ATT&CK/SIEM/WAF detection guidance before `finish_scan`.")
+
+    if high_value_routes:
+        md.append("\n## Priority High-Value Routes to Confirm Tested (Top 40)")
+        for r in high_value_routes[:40]:
+            md.append(f"- `{r}`")
+
+    (recon_dir / "09_ZERO_GAP_AUDIT.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    print(json.dumps({
+        "status": status,
+        "gap_count": len(gaps),
+        "gaps": gaps,
+        "metrics": {
+            "subdomains": len(subs),
+            "live_urls": len(live_urls),
+            "canary_covered": len(live_urls) - len(missing_canary),
+            "posture_covered": len(live_urls) - len(missing_posture),
+            "api_endpoints": len(api_endpoints),
+            "high_value_routes": len(high_value_routes),
+            "exposed_sourcemaps": len(exposed_maps),
+            "unpacked_sources": unpacked_files,
+            "saved_pocs": len(poc_files),
+        },
+        "report": str(recon_dir / "09_ZERO_GAP_AUDIT.md"),
+    }, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

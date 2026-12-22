@@ -88,10 +88,17 @@ def trunc(s: str, n: int) -> str:
     return s[: max(1, n - 1)] + "…"
 
 
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def http_json(url: str, method: str = "GET", timeout: float = 2.0) -> dict:
     req = urllib.request.Request(url, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+    try:
+        with _LOCAL_OPENER.open(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        e.close()
+        raise
 
 
 def render_sparkline(buckets: list[int], width: int = 30) -> str:

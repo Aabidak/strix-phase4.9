@@ -49,8 +49,8 @@ _PRIVATE_IP_RE = re.compile(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|
 
 def _safe_env() -> dict[str, str]:
     return {
-        "PATH": f"$HOME/.local/bin:$STRIX_HOME/bin:{os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}",
-        "HOME": os.environ.get("HOME", "$HOME"),
+        "PATH": f"~/.local/bin:$STRIX_CTF_HOME/bin:{os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}",
+        "HOME": os.environ.get("HOME", "~"),
         "LANG": "C.UTF-8",
     }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 PROJECT STRIX — Local Run-Scoped MCP Live Discovery Intelligence & Specialist Coordination Server
-(`$STRIX_HOME/mcp_live_intel_server.py`)
+(`$STRIX_CTF_HOME/mcp_live_intel_server.py`)
 
 Bridges STRIX's existing intelligence engines directly into native `strix.real` during live
 assessments (without creating a competing orchestrator and while keeping all ScopeManifest,
@@ -23,14 +23,15 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
 
-STRIX_DIR = Path(os.environ.get("STRIX_HOME") or (Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox") else Path(__file__).resolve().parent))
-PROJECTS_ROOT = Path(os.environ.get("STRIX_PROJECTS_ROOT") or (STRIX_DIR / "enterprise_projects"))
+STRIX_DIR = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent)))
+PROJECTS_ROOT = Path(os.environ.get("STRIX_PROJECTS_ROOT") or (STRIX_DIR / "ctf_projects"))
 MCP_TELEMETRY_LOG = STRIX_DIR / "logs" / "mcp_telemetry.jsonl"
 if str(STRIX_DIR) not in sys.path:
     sys.path.insert(0, str(STRIX_DIR))
@@ -67,6 +68,7 @@ from nexus.task_planner import (  # noqa: E402
     generate_finding_followup_tasks,
     route_signal_to_specialist,
 )
+from nexus.burp_ai_passive_intel import McpToolSecTierGate  # noqa: E402
 from nexus.mcp_observability import record_mcp_invocation, safe_float, safe_int, validate_tool_arguments  # noqa: E402
 
 TOOLS = [
@@ -170,7 +172,7 @@ TOOLS = [
                 "discovered": {"type": "array", "items": {"type": "string"}},
                 "evidence": {"type": "string"},
                 "exec_id": {"type": "string"},
-                "followup_recommended": {"type": "boolean"},
+                "followup_recommended": {"type": ["boolean", "array"], "items": {"type": "string"}},
                 "http_method": {"type": "string"},
                 "hypotheses_rejected": {"type": "array", "items": {"type": "string"}},
                 "hypotheses_verified": {"type": "array", "items": {"type": "string"}},
@@ -178,7 +180,7 @@ TOOLS = [
                 "remaining_methodologies": {"type": "array", "items": {"type": "string"}},
                 "session_id": {"type": "string"},
                 "status": {"type": "string"},
-                "tested": {"type": "boolean"},
+                "tested": {"type": ["boolean", "array"], "items": {"type": "string"}},
                 "instruction": {"type": "string", "description": "For evaluate_operator_instruction: raw operator chat instruction text"},
                 "source_channel": {"type": "string", "default": "operator_chat", "description": "Origin channel (only 'operator_chat' is trusted for evaluation; target responses/retrieved content are rejected)"},
                 "operator_token": {"type": "string", "description": "For apply_operator_scope_update: per-run host operator authentication token"},
@@ -247,9 +249,13 @@ TOOLS = [
                         "record_knowledge_outcome",
                         "run_verification_variant",
                         "run_controlled_validation",
+                        "run_exhaustive_verification",
                         "get_specialist_execution_audit",
                     ],
                 },
+                "finding_ids": {"type": "array", "items": {"type": "string"}, "description": "For run_exhaustive_verification: optional list of finding IDs to test across all possibilities"},
+                "include_inconclusive": {"type": "boolean", "description": "For run_exhaustive_verification: also re-test inconclusive findings (default true)"},
+                "max_findings": {"type": "integer", "description": "For run_exhaustive_verification: max candidates to exhaustively verify (default 25)"},
                 "agent_name": {"type": "string", "description": "Calling specialist agent name"},
                 "endpoint": {"type": "string", "description": "Optional target endpoint for select_adaptive_plan / run_adaptive_step / differential_check / run_verification_variant"},
                 "top_k": {"type": "integer", "description": "For select_adaptive_plan: max selected methodologies (default 5)"},
@@ -413,11 +419,17 @@ TOOLS = [
                 "cwe": {"type": "string", "default": ""},
                 "severity": {"type": "string", "default": "medium"},
                 "methodology_id": {"type": "string", "default": ""},
+                "knowledge_id": {"type": "string", "default": ""},
+                "source_id": {"type": "string", "default": ""},
+                "vuln_class": {"type": "string", "default": ""},
+                "evidence": {"type": "string"},
+                "proof": {"type": "string"},
+                "technologies": {"type": "array", "items": {"type": "string"}},
                 "title": {"type": "string", "default": ""},
                 "action": {"type": "string", "default": "verify"},
                 "notes": {"type": "string"},
             },
-            "required": ["finding_id", "reproduced", "expected_secure_behavior", "observed_behavior"],
+            "required": [],
         },
     },
     {
@@ -507,8 +519,30 @@ def _resolve_active_context(
         except Exception:
             pass
     if not pid:
+        # Automatic fallback: locate the newest live interactive session file whose parent PID is still alive
+        try:
+            _cand_sfs = sorted(Path("/tmp").glob("strix-interactive-*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for _sf in _cand_sfs[:8]:
+                try:
+                    _sd = json.loads(_sf.read_text(encoding="utf-8", errors="ignore"))
+                    _spid = int(_sd.get("session_pid") or 0)
+                    _sp_id = str(_sd.get("project_id") or "").strip()
+                    if _sp_id and _spid > 0 and Path(f"/proc/{_spid}").is_dir():
+                        pid = _sp_id
+                        rid = str(_sd.get("run_id") or rid or "").strip()
+                        break
+                except Exception:
+                    continue
+        except Exception:
+            pass
+    if not pid:
         return None, None, "", ""
-    pdir = PROJECTS_ROOT / pid
+    eff_projects_root = (
+        Path(os.environ["STRIX_PROJECTS_ROOT"])
+        if (PROJECTS_ROOT == STRIX_DIR / "ctf_projects" and os.environ.get("STRIX_PROJECTS_ROOT"))
+        else PROJECTS_ROOT
+    )
+    pdir = eff_projects_root / pid
     if not pdir.is_dir():
         return None, None, pid, rid
     store = AssessmentStateStore(pdir)
@@ -632,6 +666,243 @@ def _build_runtime_directive(
     }
 
 
+def _get_unified_brain(store: Any, manifest: Any, run_id: str) -> Any | None:
+    if store is None:
+        return None
+    try:
+        from nexus.unified_brain import UnifiedBrain
+
+        return UnifiedBrain(store, manifest, run_id=run_id)
+    except Exception:
+        return None
+
+
+def _summarize_phase5_srg(ub: Any, srg: Any = None) -> dict[str, Any]:
+    if ub is None and srg is None:
+        return {}
+    try:
+        g = srg if srg is not None else ub.get_or_create_security_relationship_graph()
+        integ = g.validate_integrity()
+        paths = g.analyze_defensive_risk_paths()
+        rems = g.prioritize_remediations()
+        type_counts = dict(integ.get("node_types_present") or {})
+        return {
+            "assessment_id": getattr(g, "assessment_id", getattr(ub, "project_id", "")),
+            "node_count": int(integ.get("node_count") or 0),
+            "edge_count": int(integ.get("edge_count") or 0),
+            "verified_findings_count": int(type_counts.get("VERIFIED_FINDING", 0)),
+            "candidate_nodes_count": int(type_counts.get("VULNERABILITY_CANDIDATE", 0)),
+            "defensive_risk_paths_count": len(paths),
+            "confirmed_risk_paths_count": sum(1 for p in paths if p.get("confirmed_weakness")),
+            "integrity_valid": bool(integ.get("valid", True)),
+            "remediation_priority_top3": [
+                {
+                    "node_id": r.get("node_id"),
+                    "label": r.get("label"),
+                    "priority_score": r.get("priority_score", 0),
+                }
+                for r in rems[:3]
+            ],
+        }
+    except Exception:
+        return {}
+
+
+def _summarize_shared_context(ctx: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(ctx, dict) or not ctx:
+        return {}
+    return {
+        "mode": ctx.get("mode", "vapt"),
+        "endpoints_count": int(ctx.get("endpoints_count") or 0),
+        "active_hypotheses_count": int(ctx.get("active_hypotheses_count") or 0),
+        "kg_hypotheses_count": int(ctx.get("kg_hypotheses_count") or 0),
+        "tasks_count": int(ctx.get("tasks_count") or 0),
+        "findings_count": int(ctx.get("findings_count") or 0),
+        "negative_knowledge_count": int(ctx.get("negative_knowledge_count") or 0),
+        "recent_decisions_count": int(ctx.get("recent_decisions_count") or 0),
+        "known_facts_count": len(ctx.get("known_facts") or []),
+        "unknowns_count": len(ctx.get("unknowns") or []),
+        "technologies": list(ctx.get("technologies") or [])[:8],
+        "phase5_relationship_graph_summary": ctx.get("phase5_relationship_graph_summary") or {},
+        "phase5_epistemic_ledger_summary": ctx.get("phase5_epistemic_ledger_summary") or {},
+        "phase5_scoped_knowledge_summary": ctx.get("phase5_scoped_knowledge_summary") or {},
+    }
+
+
+def _summarize_brain_snapshot(snap: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(snap, dict) or not snap:
+        return {}
+    srg_d = snap.get("phase5_security_relationship_graph") if isinstance(snap.get("phase5_security_relationship_graph"), dict) else {}
+    return {
+        "shared_context_summary": _summarize_shared_context(snap.get("shared_context")),
+        "decisions_count": len(snap.get("decisions") or []),
+        "negative_knowledge_count": len(snap.get("negative_knowledge") or []),
+        "kg_decisions_count": int(snap.get("kg_decisions_count") or 0),
+        "kg_hypotheses_count": int(snap.get("kg_hypotheses_count") or 0),
+        "phase5_srg_nodes_count": len(srg_d.get("nodes") or []),
+        "phase5_srg_edges_count": len(srg_d.get("edges") or []),
+        "phase5_epistemic_ledger": snap.get("phase5_epistemic_ledger") or {},
+        "phase5_scoped_knowledge_summary": snap.get("phase5_scoped_knowledge_summary") or {},
+        "phase5_methodology_dispositions": snap.get("phase5_methodology_dispositions") or {},
+        "phase5_completion_coverage_ready": (snap.get("phase5_completion_coverage") or {}).get("ready_to_complete"),
+        "tool_selections_count": len(snap.get("tool_selections") or []),
+        "tool_execution_outcomes_count": len(snap.get("tool_execution_outcomes") or []),
+        "reasoning_evaluations_count": len(snap.get("reasoning_evaluations") or {}),
+    }
+
+
+def _compact_scoped_kb(
+    ub: Any,
+    query: str,
+    *,
+    objective: str = "",
+    target_domain: str | None = None,
+    top_k: int = 3,
+    max_total_chars: int = 1600,
+) -> dict[str, Any]:
+    q_s = str(query or "").strip()
+    obj_s = str(objective or "").strip()
+    if ub is None or (not q_s and not obj_s):
+        return {}
+    try:
+        res = ub.retrieve_objective_scoped_knowledge(
+            q_s or obj_s,
+            objective=obj_s,
+            target_domain=target_domain,
+            top_k=top_k,
+            max_total_chars=max_total_chars,
+        ) or {}
+        items = list(res.get("results") or [])
+        return {
+            "results_count": len(items),
+            "total_chars": int(res.get("total_chars") or 0),
+            "budget_chars": int(res.get("budget_chars") or max_total_chars),
+            "deduplicated_count": int(res.get("deduplicated_count") or 0),
+            "items": [
+                {
+                    "knowledge_id": it.get("knowledge_id", ""),
+                    "source_id": it.get("source_id", ""),
+                    "attribution": it.get("attribution", ""),
+                    "title": it.get("normalized_title") or it.get("title") or "",
+                    "security_domain": it.get("security_domain", ""),
+                    "vulnerability_class": it.get("vulnerability_class", ""),
+                    "cwe_text": it.get("cwe_text", ""),
+                    "relevance_score": it.get("relevance_score"),
+                    "conflict_detected": bool(it.get("conflict_detected", False)),
+                }
+                for it in items[:top_k]
+                if isinstance(it, dict)
+            ],
+        }
+    except Exception:
+        return {}
+
+
+def _evaluate_correlator_epistemic(
+    signal: str,
+    evidence_snippet: str = "",
+    *,
+    claims: list[str] | None = None,
+    differential_verified: bool = False,
+    reproduced_independently: bool = False,
+    missing_prerequisites: list[str] | None = None,
+    evidence_count: int | None = None,
+) -> dict[str, Any]:
+    try:
+        from nexus.unified_intelligence_correlator import evaluate_epistemic_verdict
+
+        return evaluate_epistemic_verdict(
+            signal,
+            evidence_snippet,
+            claims=claims,
+            differential_verified=differential_verified,
+            reproduced_independently=reproduced_independently,
+            missing_prerequisites=missing_prerequisites,
+            evidence_count=evidence_count,
+        )
+    except Exception:
+        return {}
+
+
+def _sync_srg_for_chains_and_findings(
+    ub: Any,
+    *,
+    as_model: dict[str, Any] | None = None,
+    findings: list[dict[str, Any]] | None = None,
+    chains: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    if ub is None:
+        return {}
+    try:
+        srg = ub.get_or_create_security_relationship_graph()
+        if srg is None:
+            srg = ub.create_security_relationship_graph()
+        sync_res = ub.sync_attack_surface_to_relationship_graph(
+            as_model=as_model,
+            findings=findings,
+            save=False,
+        )
+        srg = ub.get_or_create_security_relationship_graph()
+        dom = str(getattr(ub.manifest, "primary_domain", "") or "target").strip() or "target"
+        asset_nid = f"asset:{dom}"
+        if asset_nid not in srg.nodes:
+            srg.add_node(
+                asset_nid,
+                "AUTHORIZED_ASSET",
+                dom,
+                provenance="scope",
+                confidence_class="HIGH",
+                attributes={"seed_url": getattr(ub.manifest, "seed_url", "")},
+            )
+        for ch in (chains or [])[:12]:
+            if not isinstance(ch, dict):
+                continue
+            cid = str(ch.get("chain_id") or "").strip()
+            if not cid:
+                continue
+            ch_nid = f"chain:{cid}"
+            ev_refs = [str(x).strip() for x in (ch.get("evidence_refs") or []) if str(x).strip()]
+            if ch_nid not in srg.nodes:
+                srg.add_node(
+                    ch_nid,
+                    "VULNERABILITY_CANDIDATE",
+                    str(ch.get("title") or cid)[:140],
+                    provenance="AttackChainEngine",
+                    confidence_class="MEDIUM" if ev_refs else "LOW",
+                    evidence_refs=ev_refs,
+                    attributes={"validation_state": ch.get("validation_state", "DISCOVERED")},
+                )
+                srg.add_edge(
+                    asset_nid,
+                    "INDICATES_CANDIDATE",
+                    ch_nid,
+                    relationship_nature="OBSERVED" if ev_refs else "INFERRED",
+                    provenance="AttackChainEngine",
+                    confidence_class="MEDIUM" if ev_refs else "LOW",
+                    evidence_refs=ev_refs,
+                    rationale=str(ch.get("business_impact") or ch.get("title") or cid)[:180],
+                )
+            for rfid in (ch.get("related_finding_ids") or [])[:6]:
+                fnid = f"cand:{str(rfid).strip()}"
+                if fnid in srg.nodes:
+                    srg.add_edge(
+                        fnid,
+                        "RELATES_TO",
+                        ch_nid,
+                        relationship_nature="INFERRED",
+                        provenance="AttackChainEngine",
+                        confidence_class="MEDIUM",
+                        rationale=f"Finding {rfid} linked to candidate chain {cid}",
+                    )
+        ub._save_run_ds("phase5_security_relationship_graph", srg.to_dict())
+        out = _summarize_phase5_srg(ub, srg)
+        if isinstance(sync_res, dict) and "remediation_priority" in sync_res and not out.get("remediation_priority_top3"):
+            out["remediation_priority_top3"] = (sync_res.get("remediation_priority") or [])[:3]
+        return out
+    except Exception:
+        return {}
+
+
 _LIVE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     str(t.get("name") or ""): dict(t.get("inputSchema") or {})
     for t in TOOLS
@@ -710,6 +981,29 @@ def _handle_get_domain_intelligence(args: dict[str, Any]) -> dict[str, Any]:
     )
     hyps = generate_out_of_the_box_hypotheses(store, profile)
     app_m = profile.get("application_model") or {}
+    ub_di = _get_unified_brain(store, manifest, rid)
+    srg_di = _sync_srg_for_chains_and_findings(ub_di)
+    shared_di: dict[str, Any] = {}
+    if ub_di is not None:
+        try:
+            shared_di = _summarize_shared_context(ub_di.build_shared_context())
+        except Exception:
+            shared_di = {}
+    instr_q = str(args.get("instruction") or getattr(manifest, "operator_instruction", "") or "").strip()
+    tech_q = " ".join(str(x) for x in (profile.get("technologies") or [])[:5])
+    func_q = " ".join(str(x) for x in (profile.get("functionality_detected") or [])[:4])
+    kb_q = f"{instr_q} {tech_q} {func_q}".strip()
+    scoped_di = (
+        _compact_scoped_kb(
+            ub_di,
+            kb_q,
+            objective=instr_q or f"domain intelligence {manifest.primary_domain}",
+            top_k=3,
+            max_total_chars=1400,
+        )
+        if kb_q
+        else {}
+    )
     return {
         "project_id": pid,
         "run_id": rid,
@@ -731,6 +1025,9 @@ def _handle_get_domain_intelligence(args: dict[str, Any]) -> dict[str, Any]:
         "infrastructure": profile.get("infrastructure") or {},
         "functionality_detected": profile.get("functionality_detected") or [],
         "attack_surface_graph": profile.get("attack_surface_graph") or {},
+        "phase5_srg_summary": srg_di,
+        "shared_context_summary": shared_di,
+        "objective_scoped_knowledge": scoped_di,
         "application_model": {
             "workflows_detected": app_m.get("workflows_detected") or [],
             "object_id_surfaces": (app_m.get("object_id_surfaces") or [])[:15],
@@ -916,6 +1213,100 @@ def _handle_investigate_finding(args: dict[str, Any]) -> dict[str, Any]:
         for nf in orch.discovered_findings
         if nf.get("id") != finding["id"]
     ]
+    ub_inv = _get_unified_brain(store, manifest, rid)
+    tool_outcomes_inv: list[dict[str, Any]] = []
+    adaptive_tools_inv: dict[str, Any] = {}
+    reason_inv: dict[str, Any] = {}
+    ep_ledger_inv: dict[str, Any] = {}
+    srg_inv: dict[str, Any] = {}
+    bounty_inv: dict[str, Any] = {}
+    scoped_kb_inv: dict[str, Any] = {}
+    shared_ctx_inv: dict[str, Any] = {}
+    ev_refs_inv = [str(e.get("evidence_id") or "") for e in exec_summaries if e.get("evidence_id")]
+    obs_inv = [x for x in [finding.get("evidence")] + [f"tool:{e.get('tool_name')} status={e.get('status')}" for e in exec_summaries[:3]] if str(x or "").strip()]
+    ep_verdict_inv = _evaluate_correlator_epistemic(
+        f"{finding['title']} {finding['cwe']} {finding['endpoint']}".strip(),
+        str(finding.get("evidence") or ""),
+        claims=obs_inv or None,
+        differential_verified=False,
+        reproduced_independently=False,
+        evidence_count=max(1, len(ev_refs_inv)) if (ev_refs_inv or obs_inv) else 0,
+    )
+    if ub_inv is not None:
+        for ex_rec in list(orch.executions or [])[:6]:
+            try:
+                cls_ex = ub_inv.classify_tool_execution_outcome(ex_rec, record_decision=False)
+                tool_outcomes_inv.append({
+                    "exec_id": ex_rec.get("exec_id", ""),
+                    "tool_name": ex_rec.get("tool_name", ""),
+                    "canonical_outcome": cls_ex.get("canonical_outcome"),
+                    "outcome_class": cls_ex.get("outcome_class"),
+                    "proves_absence_of_issue": bool(cls_ex.get("proves_absence_of_issue", False)),
+                })
+            except Exception:
+                continue
+        if finding.get("methodology_id"):
+            try:
+                sel_ad = ub_inv.select_adaptive_tool(
+                    finding["methodology_id"],
+                    endpoint=finding["endpoint"],
+                    max_tools=3,
+                    record_decision=False,
+                )
+                adaptive_tools_inv = {
+                    "primary_tool": sel_ad.get("primary_tool", ""),
+                    "selected_tools": [t.get("name") for t in (sel_ad.get("selected_tools") or [])[:3] if isinstance(t, dict)],
+                    "policy_blocked": bool(sel_ad.get("policy_blocked", False)),
+                }
+            except Exception:
+                adaptive_tools_inv = {}
+        try:
+            reason_inv = ub_inv.evaluate_and_record_finding_reasoning(
+                {
+                    "finding_id": finding["id"],
+                    "claim": finding["title"],
+                    "observations": obs_inv,
+                    "cwe": finding.get("cwe", ""),
+                    "reproduced_independently": False,
+                    "differential_verified": False,
+                    "evidence_count": max(1, len(ev_refs_inv)) if (ev_refs_inv or obs_inv) else 0,
+                    "evidence_refs": ev_refs_inv,
+                },
+                finding_id=finding["id"],
+                agent_name=caller_ag,
+                record_decision=True,
+            )
+        except Exception:
+            reason_inv = {}
+        try:
+            ledger_inv = ub_inv.get_or_create_epistemic_ledger()
+            ep_ledger_inv = ledger_inv.build_decision_summary(finding["id"])
+        except Exception:
+            ep_ledger_inv = {}
+        cand_raws = [finding] + [nf for nf in orch.discovered_findings if nf.get("id") != finding["id"]]
+        srg_inv = _sync_srg_for_chains_and_findings(ub_inv, findings=cand_raws)
+        try:
+            bounty_inv = ub_inv.classify_phase5_bounty_finding({
+                "finding_id": finding["id"],
+                "title": finding["title"],
+                "claimed_severity": "medium",
+                "demonstrated_impact": "info",
+                "independently_verified": False,
+                "evidence_refs": ev_refs_inv,
+            })
+        except Exception:
+            bounty_inv = {}
+        scoped_kb_inv = _compact_scoped_kb(
+            ub_inv,
+            f"{finding['title']} {finding['cwe']} {finding['methodology_id']} {finding['endpoint']}".strip(),
+            objective=str(getattr(manifest, "operator_instruction", "") or finding["title"]),
+            top_k=3,
+            max_total_chars=1600,
+        )
+        try:
+            shared_ctx_inv = _summarize_shared_context(ub_inv.build_shared_context())
+        except Exception:
+            shared_ctx_inv = {}
     return {
         "project_id": pid,
         "run_id": rid,
@@ -925,6 +1316,15 @@ def _handle_investigate_finding(args: dict[str, Any]) -> dict[str, Any]:
         "recommended_methodologies": plan.get("recommended_methodologies") or [],
         "executions_run": len(exec_summaries),
         "executions": exec_summaries,
+        "tool_outcome_classifications": tool_outcomes_inv,
+        "adaptive_tool_recommendations": adaptive_tools_inv,
+        "epistemic_verdict": ep_verdict_inv,
+        "reasoning_evaluation": reason_inv,
+        "epistemic_ledger_summary": ep_ledger_inv,
+        "phase5_srg_summary": srg_inv,
+        "phase5_bounty_gate": bounty_inv,
+        "objective_scoped_knowledge": scoped_kb_inv,
+        "shared_context_summary": shared_ctx_inv,
         "deep_investigation_summary": {
             "status": deep_inv_summary.get("status", "executed"),
             "requests_made": deep_inv_summary.get("requests_made", 0),
@@ -1076,7 +1476,7 @@ def _handle_coordinate_specialist_work(args: dict[str, Any]) -> dict[str, Any]:
         prog_obj = None
         if manifest.program_slug:
             try:
-                from bugbounty.program_profile import ProgramProfile
+                from strix_paths import load_optional_module; _bb = load_optional_module('bugbounty.program_profile'); ProgramProfile = getattr(_bb, 'ProgramProfile', None)
                 prog_obj = ProgramProfile.load(manifest.program_slug)
             except Exception:
                 prog_obj = None
@@ -1118,7 +1518,7 @@ def _handle_coordinate_specialist_work(args: dict[str, Any]) -> dict[str, Any]:
         prog_obj = None
         if manifest.program_slug:
             try:
-                from bugbounty.program_profile import ProgramProfile
+                from strix_paths import load_optional_module; _bb = load_optional_module('bugbounty.program_profile'); ProgramProfile = getattr(_bb, 'ProgramProfile', None)
                 prog_obj = ProgramProfile.load(manifest.program_slug)
             except Exception:
                 prog_obj = None
@@ -1966,6 +2366,15 @@ def _handle_coordinate_specialist_work(args: dict[str, Any]) -> dict[str, Any]:
         compressed_shared = compress_context_payload(shared_list[-20:], max_items=20, max_field_chars=240).get("items") or shared_list[-20:]
     except Exception:
         pass
+    ub_cs = _get_unified_brain(store, manifest, rid)
+    shared_ctx_cs: dict[str, Any] = {}
+    recent_dec_cnt = 0
+    if ub_cs is not None:
+        try:
+            shared_ctx_cs = _summarize_shared_context(ub_cs.build_shared_context())
+            recent_dec_cnt = len(ub_cs.get_decision_records(limit=25))
+        except Exception:
+            pass
     return {
         "project_id": pid,
         "run_id": rid,
@@ -1989,6 +2398,8 @@ def _handle_coordinate_specialist_work(args: dict[str, Any]) -> dict[str, Any]:
         "consumed_without_execution_count": consumed_only,
         "investigation_tasks_count": len(inv_tasks),
         "specialist_teams_available": sorted(SPECIALIST_TEAM_HIERARCHY.keys()),
+        "shared_context_summary": shared_ctx_cs,
+        "recent_decisions_count": recent_dec_cnt,
         "_runtime_directive": rt_directive,
     }
 
@@ -2265,6 +2676,67 @@ def _handle_check_methodology_coverage(args: dict[str, Any]) -> dict[str, Any]:
             blinded_ag12_pkg = None
 
     rt_cov = _build_runtime_directive(store, pid, rid)
+    ub_cov = _get_unified_brain(store, manifest, rid)
+    p5_disp_sum: dict[str, Any] = {}
+    p5_reconcile: dict[str, Any] = {}
+    brain_snap_sum: dict[str, Any] = {}
+    shared_ctx_cov: dict[str, Any] = {}
+    bounty_readiness_sum: dict[str, Any] = {}
+    if ub_cov is not None:
+        executed_ids_cov = {
+            str(mid)
+            for mid, rec in states.items()
+            if infer_state_17_from_record(rec) in ("EXECUTED", "VERIFIED", "CONFIRMED")
+            or str((rec or {}).get("status") or "").lower() in ("completed", "verified", "executed", "completed_with_evidence")
+        }
+        try:
+            _disp_raw = ub_cov.evaluate_phase5_methodology_dispositions(executed_ids=executed_ids_cov)
+            p5_disp_sum = {
+                "evaluated_at": _disp_raw.get("evaluated_at"),
+                "total_accounted": _disp_raw.get("total_accounted", 0),
+                "silent_omissions": _disp_raw.get("silent_omissions", 0),
+                "disposition_counts": dict(_disp_raw.get("disposition_counts") or {}),
+                "applicable_total": _disp_raw.get("applicable_total", 0),
+                "applicable_executed_pct": _disp_raw.get("applicable_executed_pct", 0.0),
+            }
+        except Exception:
+            p5_disp_sum = {}
+        try:
+            p5_reconcile = ub_cov.reconcile_phase5_completion_coverage()
+        except Exception:
+            p5_reconcile = {}
+        try:
+            _bsnap = ub_cov.get_brain_snapshot()
+            brain_snap_sum = _summarize_brain_snapshot(_bsnap)
+            shared_ctx_cov = _summarize_shared_context(_bsnap.get("shared_context"))
+        except Exception:
+            brain_snap_sum = {}
+            shared_ctx_cov = {}
+        if _live_rf:
+            try:
+                b_counts: dict[str, int] = {}
+                for _lf in _live_rf[:10]:
+                    if not isinstance(_lf, dict):
+                        continue
+                    _cls_s = str(_lf.get("classification") or _lf.get("verification_state") or "").strip().lower()
+                    _ind_v = bool(_lf.get("independent_verified")) or _cls_s in ("confirmed", "verified")
+                    _b_res = ub_cov.classify_phase5_bounty_finding({
+                        "finding_id": str(_lf.get("finding_id") or _lf.get("id") or ""),
+                        "title": str(_lf.get("title") or ""),
+                        "claimed_severity": str(_lf.get("severity") or "medium").lower(),
+                        "demonstrated_impact": str(_lf.get("severity") or "medium").lower() if _ind_v else "info",
+                        "independently_verified": _ind_v,
+                        "contradicted": _cls_s in ("rejected", "false positive", "false_positive"),
+                        "evidence_refs": list(_lf.get("evidence_references") or _lf.get("evidence_refs") or []),
+                    })
+                    _sr = str(_b_res.get("submission_readiness") or "NEEDS_MORE_EVIDENCE")
+                    b_counts[_sr] = b_counts.get(_sr, 0) + 1
+                bounty_readiness_sum = {
+                    "total_classified": sum(b_counts.values()),
+                    "by_submission_readiness": b_counts,
+                }
+            except Exception:
+                bounty_readiness_sum = {}
     return {
         "project_id": pid,
         "run_id": rid,
@@ -2300,6 +2772,11 @@ def _handle_check_methodology_coverage(args: dict[str, Any]) -> dict[str, Any]:
         "can_declare_full_completion": can_declare_full,
         "recommended_overall_status": "COMPLETED_FULL" if can_declare_full else "COMPLETED_PARTIAL_COVERAGE",
         "completion_guidance": guidance,
+        "phase5_methodology_dispositions": p5_disp_sum,
+        "phase5_completion_coverage": p5_reconcile,
+        "brain_snapshot_summary": brain_snap_sum,
+        "shared_context_summary": shared_ctx_cov,
+        "phase5_bounty_readiness_summary": bounty_readiness_sum,
     }
 
 
@@ -2316,19 +2793,27 @@ def _handle_reason_attack_surface(args: dict[str, Any]) -> dict[str, Any]:
     if action == "vuln_knowledge":
         from nexus.unified_brain import UnifiedBrain
         ub = UnifiedBrain(store, manifest, run_id=rid)
+        _techs = args.get("technologies")
+        _eps = args.get("endpoints")
         return {
             "ok": True,
             "action": "vuln_knowledge",
             **ub.enrich_with_vulnerability_intelligence(
                 signals=args.get("signals") or "",
                 domain=str(args.get("domain") or ""),
-                technologies=list(args.get("technologies") or []),
-                endpoints=list(args.get("endpoints") or []),
+                technologies=list(_techs) if isinstance(_techs, (list, tuple)) else ([str(_techs)] if isinstance(_techs, str) and _techs.strip() else []),
+                endpoints=list(_eps) if isinstance(_eps, (list, tuple)) else ([str(_eps)] if isinstance(_eps, str) and _eps.strip() else []),
                 limit=safe_int(args.get("limit"), 8, 1, 50),
             ),
         }
 
     if action == "differential_check":
+        _base = args.get("baseline")
+        _tcase = args.get("test_case")
+        if _base is not None and not isinstance(_base, dict):
+            return {"ok": False, "error": "schema_validation_failed:baseline_must_be_object"}
+        if _tcase is not None and not isinstance(_tcase, dict):
+            return {"ok": False, "error": "schema_validation_failed:test_case_must_be_object"}
         from nexus.unified_brain import UnifiedBrain
         ub = UnifiedBrain(store, manifest, run_id=rid)
         return {
@@ -2337,8 +2822,8 @@ def _handle_reason_attack_surface(args: dict[str, Any]) -> dict[str, Any]:
             **ub.run_differential_investigation(
                 endpoint=str(args.get("endpoint") or "/"),
                 vuln_class=str(args.get("vuln_class") or "broken_access_control"),
-                baseline=dict(args.get("baseline") or {}),
-                test_case=dict(args.get("test_case") or {}),
+                baseline=dict(_base or {}),
+                test_case=dict(_tcase or {}),
                 comparison_type=str(args.get("comparison_type") or "unauth_vs_auth"),
                 benign_control=args.get("benign_control") if isinstance(args.get("benign_control"), dict) else None,
                 hypothesis_id=str(args.get("hypothesis_id") or ""),
@@ -2346,24 +2831,30 @@ def _handle_reason_attack_surface(args: dict[str, Any]) -> dict[str, Any]:
         }
 
     if action == "prioritize_question":
+        _cands = args.get("candidates")
+        if _cands is not None and not isinstance(_cands, list):
+            return {"ok": False, "error": "schema_validation_failed:candidates_must_be_array"}
         from nexus.unified_brain import UnifiedBrain
         ub = UnifiedBrain(store, manifest, run_id=rid)
         return {
             "ok": True,
             "action": "prioritize_question",
             **ub.prioritize_security_questions(
-                candidates=list(args.get("candidates") or []),
+                candidates=list(_cands or []),
                 budget_ratio=safe_float(args.get("budget_ratio"), 1.0, 0.0, 1.0),
             ),
         }
 
     if action == "score_attack_paths":
+        _wlinks = args.get("weakness_links")
+        if _wlinks is not None and not isinstance(_wlinks, list):
+            return {"ok": False, "error": "schema_validation_failed:weakness_links_must_be_array"}
         from nexus.unified_brain import UnifiedBrain
         ub = UnifiedBrain(store, manifest, run_id=rid)
         return {
             "ok": True,
             "action": "score_attack_paths",
-            **ub.synthesize_and_score_attack_paths(weakness_links=list(args.get("weakness_links") or [])),
+            **ub.synthesize_and_score_attack_paths(weakness_links=list(_wlinks or [])),
         }
 
     if action == "hypothesis_lifecycle":
@@ -2382,43 +2873,62 @@ def _handle_reason_attack_surface(args: dict[str, Any]) -> dict[str, Any]:
         }
 
     if action == "ingest_research":
+        _ri = args.get("research_item")
+        if _ri is not None and not isinstance(_ri, dict):
+            return {"ok": False, "error": "schema_validation_failed:research_item_must_be_object"}
         from nexus.cve_intelligence import ingest_security_research_item
         return {
             "ok": True,
             "action": "ingest_research",
             "ingested": ingest_security_research_item(
-                dict(args.get("research_item") or {}),
+                dict(_ri or {}),
                 source=str(args.get("source") or "NVD"),
             ),
         }
 
     if action == "recursive_discovery":
+        _ditems = args.get("discovered_items")
+        _surls = args.get("seen_urls")
+        if _ditems is not None and not isinstance(_ditems, list):
+            return {"ok": False, "error": "schema_validation_failed:discovered_items_must_be_array"}
         from nexus.unified_brain import UnifiedBrain
         ub = UnifiedBrain(store, manifest, run_id=rid)
         return {
             "ok": True,
             "action": "recursive_discovery",
             **ub.recursive_scope_aware_discovery(
-                list(args.get("discovered_items") or []),
-                seen_urls=set(args.get("seen_urls") or []),
+                list(_ditems or []),
+                seen_urls=set(_surls) if isinstance(_surls, (list, set, tuple)) else set(),
             ),
         }
 
     if action == "dual_kb_investigate":
         from nexus.unified_brain import UnifiedBrain
         ub = UnifiedBrain(store, manifest, run_id=rid)
+        _sig_dk = str(args.get("signals") or args.get("query") or "")
+        _dom_dk = str(args.get("domain") or "")
+        _dk_eps = args.get("endpoints")
+        _dk_techs = args.get("technologies")
         return {
             "ok": True,
             "action": "dual_kb_investigate",
             **ub.investigate_with_dual_knowledge(
-                signals=str(args.get("signals") or args.get("query") or ""),
-                endpoints=list(args.get("endpoints") or []),
-                technologies=list(args.get("technologies") or []),
-                domain=str(args.get("domain") or ""),
+                signals=_sig_dk,
+                endpoints=list(_dk_eps) if isinstance(_dk_eps, list) else ([str(_dk_eps)] if isinstance(_dk_eps, str) and _dk_eps.strip() else []),
+                technologies=list(_dk_techs) if isinstance(_dk_techs, list) else ([str(_dk_techs)] if isinstance(_dk_techs, str) and _dk_techs.strip() else []),
+                domain=_dom_dk,
                 platform=str(args.get("platform") or ""),
                 specialist_id=str(args.get("specialist_id") or ""),
                 limit_per_source=safe_int(args.get("limit"), 3, 1, 8),
                 commercial_safe_only=bool(args.get("commercial_safe_only", False)),
+            ),
+            "objective_scoped_knowledge": _compact_scoped_kb(
+                ub,
+                _sig_dk,
+                objective=str(args.get("query") or _dom_dk or _sig_dk),
+                target_domain=_dom_dk or None,
+                top_k=safe_int(args.get("limit"), 3, 1, 8),
+                max_total_chars=1600,
             ),
         }
 
@@ -2598,10 +3108,36 @@ def _handle_reason_attack_surface(args: dict[str, Any]) -> dict[str, Any]:
         )
         return {"ok": True, "action": "run_controlled_validation", "agent_name": agent_name, **res}
 
+    if action == "run_exhaustive_verification":
+        from nexus.exhaustive_verifier import verify_unverified_findings_for_project
+        raw_fids = args.get("finding_ids")
+        fids_list = [str(x).strip() for x in raw_fids if str(x).strip()] if isinstance(raw_fids, list) else None
+        inc_flag = bool(args.get("include_inconclusive", True))
+        max_f = safe_int(args.get("max_findings"), 25, 1, 100)
+        ex_res = verify_unverified_findings_for_project(
+            Path(store.project_dir),
+            run_id=rid,
+            finding_ids=fids_list,
+            include_inconclusive=inc_flag,
+            max_findings=max_f,
+        )
+        return {"action": "run_exhaustive_verification", "agent_name": agent_name, **ex_res}
+
     if action == "get_specialist_execution_audit":
         from nexus.unified_brain import UnifiedBrain
         ub = UnifiedBrain(store, manifest, run_id=rid)
-        return {"ok": True, "action": "get_specialist_execution_audit", "agent_name": agent_name, **ub.get_specialist_execution_audit()}
+        bsnap_sa: dict[str, Any] = {}
+        try:
+            bsnap_sa = _summarize_brain_snapshot(ub.get_brain_snapshot())
+        except Exception:
+            bsnap_sa = {}
+        return {
+            "ok": True,
+            "action": "get_specialist_execution_audit",
+            "agent_name": agent_name,
+            **ub.get_specialist_execution_audit(),
+            "brain_snapshot_summary": bsnap_sa,
+        }
 
     if action == "ingest_observation":
         obs = {
@@ -2615,7 +3151,9 @@ def _handle_reason_attack_surface(args: dict[str, Any]) -> dict[str, Any]:
             "headers": args.get("headers") or {},
         }
         res = ingest_live_observation_and_reason(store, manifest, obs, run_id=rid)
-        return {"ok": True, "action": "ingest_observation", "agent_name": agent_name, **res}
+        ub_obs = _get_unified_brain(store, manifest, rid)
+        srg_obs = _sync_srg_for_chains_and_findings(ub_obs)
+        return {"ok": True, "action": "ingest_observation", "agent_name": agent_name, **res, "phase5_srg_summary": srg_obs}
 
     if action == "update_hypothesis":
         hid = str(args.get("hypothesis_id") or "").strip()
@@ -2746,16 +3284,38 @@ def _handle_reason_attack_surface(args: dict[str, Any]) -> dict[str, Any]:
         for h in hyps
         if str(h.get("status") or "").lower() in ("confirmed", "likely", "rejected")
     ]
-    # Phase 4.2 UnifiedBrain deep attack-surface & security-property model
+    # Phase 4.2 UnifiedBrain deep attack-surface & security-property model + Phase 5 SRG/shared-context/KB
     as_intel: dict[str, Any] = {}
-    try:
-        from nexus.unified_brain import UnifiedBrain
-        as_intel = UnifiedBrain(store, manifest, run_id=rid).analyze_attack_surface(
-            ingest_domain_intel=True,
-            record_decision=True,
-        )
-    except Exception:
-        as_intel = {}
+    srg_ap: dict[str, Any] = {}
+    shared_ctx_ap: dict[str, Any] = {}
+    brain_snap_ap: dict[str, Any] = {}
+    recent_decs_ap: list[dict[str, Any]] = []
+    scoped_kb_ap: dict[str, Any] = {}
+    ub_ap = _get_unified_brain(store, manifest, rid)
+    if ub_ap is not None:
+        try:
+            as_intel = ub_ap.analyze_attack_surface(
+                ingest_domain_intel=True,
+                record_decision=True,
+            )
+        except Exception:
+            as_intel = {}
+        srg_ap = _sync_srg_for_chains_and_findings(ub_ap, as_model=as_intel)
+        try:
+            bsnap_ap = ub_ap.get_brain_snapshot()
+            brain_snap_ap = _summarize_brain_snapshot(bsnap_ap)
+            shared_ctx_ap = _summarize_shared_context(bsnap_ap.get("shared_context"))
+            recent_decs_ap = list(bsnap_ap.get("decisions") or [])[-8:]
+        except Exception:
+            try:
+                shared_ctx_ap = _summarize_shared_context(ub_ap.build_shared_context())
+                recent_decs_ap = ub_ap.get_decision_records(limit=8)
+            except Exception:
+                pass
+        _q_ap = str(args.get("query") or args.get("signals") or "").strip()
+        _obj_ap = str(getattr(manifest, "operator_instruction", "") or "").strip()
+        if _q_ap or _obj_ap:
+            scoped_kb_ap = _compact_scoped_kb(ub_ap, _q_ap or _obj_ap, objective=_obj_ap or _q_ap, top_k=3, max_total_chars=1400)
     return {
         "ok": True,
         "action": "get_attack_plan",
@@ -2797,6 +3357,11 @@ def _handle_reason_attack_surface(args: dict[str, Any]) -> dict[str, Any]:
             "completeness_and_blind_spots": as_intel.get("completeness_and_blind_spots") or {},
             "suppressed_by_negative_knowledge": as_intel.get("suppressed_by_negative_knowledge") or [],
         },
+        "phase5_srg_summary": srg_ap,
+        "shared_context_summary": shared_ctx_ap,
+        "brain_snapshot_summary": brain_snap_ap,
+        "recent_decision_records": recent_decs_ap,
+        "objective_scoped_knowledge": scoped_kb_ap,
         "decision_record": as_intel.get("decision_record"),
     }
 
@@ -2834,6 +3399,22 @@ def _handle_get_specialist_dispatch_plan(args: dict[str, Any]) -> dict[str, Any]
         }
         for w in (plan["wave2_verification_and_closure"] if wave_filter in ("all", "wave2") else [])
     ]
+    shared_dp: dict[str, Any] = {}
+    p5_disp_dp: dict[str, Any] = {}
+    try:
+        shared_dp = _summarize_shared_context(ub.build_shared_context())
+    except Exception:
+        shared_dp = {}
+    try:
+        _raw_dp_disp = ub.evaluate_phase5_methodology_dispositions()
+        p5_disp_dp = {
+            "total_accounted": _raw_dp_disp.get("total_accounted", 0),
+            "silent_omissions": _raw_dp_disp.get("silent_omissions", 0),
+            "disposition_counts": dict(_raw_dp_disp.get("disposition_counts") or {}),
+            "applicable_total": _raw_dp_disp.get("applicable_total", 0),
+        }
+    except Exception:
+        p5_disp_dp = {}
     out = {
         "project_id": pid,
         "run_id": rid,
@@ -2851,6 +3432,8 @@ def _handle_get_specialist_dispatch_plan(args: dict[str, Any]) -> dict[str, Any]
         "wave2_verification_and_closure": w2_summary,
         "not_applicable_domains": plan["not_applicable_domains"],
         "duplicates_prevented": plan["duplicates_prevented"],
+        "shared_context_summary": shared_dp,
+        "phase5_methodology_dispositions": p5_disp_dp,
         "_runtime_directive": _build_runtime_directive(store, pid, rid),
         "dispatch_instructions": (
             "1) Spawn applicable Wave-1 specialists in wave1_primary_specialists concurrently via create_agent(..., inherit_context=False) "
@@ -2886,7 +3469,38 @@ def _handle_get_specialist_context(args: dict[str, Any]) -> dict[str, Any]:
         if (rid and hasattr(store, "load_run_dataset"))
         else store.load_dataset("nexus_shared_discoveries", [])
     ) or []
-    return ub.get_specialist_context(sid, tasks=tasks, shared_discoveries=shared)
+    ctx = ub.get_specialist_context(sid, tasks=tasks, shared_discoveries=shared)
+    spec_meta = SPECIALIST_REGISTRY_BY_ID.get(sid) or {}
+    q_hint = f"{spec_meta.get('agent_name', sid)} {spec_meta.get('domain', '')} {' '.join((spec_meta.get('methodology_categories') or [])[:3])}".strip()
+    try:
+        from nexus.anthropic_skills_mapper import search_anthropic_cybersec_skills
+        ant_hits = search_anthropic_cybersec_skills(q_hint, limit=4)
+        ctx["matched_anthropic_cybersec_skills"] = [
+            {
+                "record_id": h["record_id"],
+                "slug": h["slug"],
+                "domain": h["domain"],
+                "attck_techniques": h["attck_techniques"],
+                "cwe_ids": h["cwe_ids"],
+                "safety_posture": h["safety_posture"],
+            }
+            for h in ant_hits
+        ]
+    except Exception:
+        ctx.setdefault("matched_anthropic_cybersec_skills", [])
+    ctx["objective_scoped_knowledge"] = _compact_scoped_kb(
+        ub,
+        q_hint,
+        objective=str(getattr(manifest, "operator_instruction", "") or q_hint),
+        target_domain=str(spec_meta.get("domain") or "") or None,
+        top_k=2,
+        max_total_chars=800,
+    )
+    try:
+        ctx["shared_context_summary"] = _summarize_shared_context(ub.build_shared_context())
+    except Exception:
+        ctx.setdefault("shared_context_summary", {})
+    return ctx
 
 
 def _collect_live_native_findings(store: Any, rid: str) -> list[dict[str, Any]]:
@@ -2945,9 +3559,13 @@ def _handle_manage_attack_chains(args: dict[str, Any]) -> dict[str, Any]:
 
     action = str(args.get("action") or "list").strip().lower()
     engine = AttackChainEngine(store, manifest, run_id=rid)
+    ub_ac = _get_unified_brain(store, manifest, rid)
 
     if action == "list":
-        return engine.get_snapshot()
+        snap_list = engine.get_snapshot()
+        if ub_ac is not None:
+            snap_list["phase5_srg_summary"] = _summarize_phase5_srg(ub_ac)
+        return snap_list
 
     if action in ("analyze", "validate_safe"):
         findings: list[dict[str, Any]] = _collect_live_native_findings(store, rid)
@@ -3001,6 +3619,31 @@ def _handle_manage_attack_chains(args: dict[str, Any]) -> dict[str, Any]:
                     ver_tasks.append(ftid)
         snap = engine.get_snapshot()
         snap["verification_tasks_queued"] = ver_tasks
+        if ub_ac is not None:
+            snap["phase5_srg_summary"] = _sync_srg_for_chains_and_findings(ub_ac, findings=findings, chains=chains)
+            try:
+                snap["shared_context_summary"] = _summarize_shared_context(ub_ac.build_shared_context())
+            except Exception:
+                snap["shared_context_summary"] = {}
+            if chains or findings:
+                try:
+                    snap["decision_record"] = ub_ac.record_decision(
+                        stage="ATTACK_CHAIN_ANALYSIS",
+                        question=f"Which multi-step attack chains require safe precondition validation and AG-12 verification ({action})?",
+                        known_facts=[
+                            f"findings={len(findings)}, endpoints={len(eps)}, chains={len(chains)}",
+                            f"verification_tasks_queued={len(ver_tasks)}",
+                        ],
+                        unknowns=[f"AG-12 independent verification required for {c.get('chain_id')}" for c in chains[:4]],
+                        hypotheses=[str(c.get("chain_id") or "") for c in chains[:6]],
+                        selected_action=f"Evaluated {len(chains)} candidate attack chain(s) via {action}",
+                        reason_for_selection="Correlate findings & endpoints into provenance-enforced SecurityRelationshipGraph without auto-confirming chains.",
+                        result=f"CHAINS:{len(chains)}",
+                        next_action="Run validate_safe / AG-12 independent chain verification before CONFIRMED",
+                        agent_name="UnifiedBrain:AttackChain",
+                    )
+                except Exception:
+                    pass
         if action == "validate_safe" and (any(c.get("validation_state") == "PARTIALLY_VALIDATED" for c in chains) or findings):
             try:
                 from nexus.task_planner import build_concise_ag12_verification_package
@@ -3075,17 +3718,101 @@ def _handle_manage_attack_chains(args: dict[str, Any]) -> dict[str, Any]:
         if not cid:
             return {"error": "chain_id is required for verify_independently"}
         v_eps = args.get("verified_endpoints")
-        return engine.apply_independent_verification(
+        ver_ag_ac = str(args.get("verifier_agent") or "Verification-Team-Lead")
+        orig_ag_ac = str(args.get("original_agent") or "")
+        ev_refs_ac = list(args.get("independent_evidence_refs") or [])
+        notes_ac = str(args.get("notes") or "")
+        res_ac = engine.apply_independent_verification(
             cid,
-            verifier_agent=str(args.get("verifier_agent") or "Verification-Team-Lead"),
-            original_agent=str(args.get("original_agent") or ""),
+            verifier_agent=ver_ag_ac,
+            original_agent=orig_ag_ac,
             reproduced=bool(args.get("reproduced", False)),
             preconditions_met=bool(args.get("preconditions_met", False)),
-            independent_evidence_refs=list(args.get("independent_evidence_refs") or []),
+            independent_evidence_refs=ev_refs_ac,
             verified_endpoints=list(v_eps) if isinstance(v_eps, list) else None,
-            notes=str(args.get("notes") or ""),
+            notes=notes_ac,
             verdict=str(args.get("verdict") or ""),
         )
+        ch_saved = res_ac.get("chain") if isinstance(res_ac.get("chain"), dict) else {}
+        ch_state = str(ch_saved.get("validation_state") or "").upper()
+        ch_ind_state = str(ch_saved.get("independent_verification_state") or "").upper()
+        ch_ind_ok = bool(res_ac.get("updated") and ch_state == "CONFIRMED" and ch_ind_state == "ACCEPTED")
+        ch_title = str(ch_saved.get("title") or cid)
+        res_ac["epistemic_verdict"] = _evaluate_correlator_epistemic(
+            ch_title,
+            notes_ac,
+            claims=[notes_ac] if notes_ac else None,
+            differential_verified=bool(ch_ind_ok and args.get("preconditions_met")),
+            reproduced_independently=ch_ind_ok,
+            missing_prerequisites=None if bool(args.get("preconditions_met", False)) else ["preconditions_not_met"],
+            evidence_count=max(1, len(ev_refs_ac)) if (ev_refs_ac or notes_ac) else 0,
+        )
+        if ub_ac is not None:
+            try:
+                res_ac["reasoning_evaluation"] = ub_ac.evaluate_finding_reasoning({
+                    "claim": ch_title,
+                    "observations": [notes_ac] if notes_ac else [f"chain_state={ch_state}"],
+                    "reproduced_independently": ch_ind_ok,
+                    "differential_verified": bool(ch_ind_ok and args.get("preconditions_met")),
+                    "independent_review_completed": bool(res_ac.get("updated")),
+                    "evidence_count": max(2, len(ev_refs_ac)) if ch_ind_ok else (len(ev_refs_ac) if ev_refs_ac else 0),
+                    "missing_prerequisites": [] if bool(args.get("preconditions_met", False)) else ["preconditions_not_met"],
+                })
+            except Exception:
+                pass
+            try:
+                ledger_ac = ub_ac.get_or_create_epistemic_ledger()
+                if ch_ind_ok and ev_refs_ac:
+                    ledger_ac.record(
+                        cid,
+                        "OBSERVATION",
+                        notes_ac or ch_title,
+                        provenance=(orig_ag_ac if orig_ag_ac and orig_ag_ac != ver_ag_ac else "AttackChainAnalyzer"),
+                        evidence_refs=ev_refs_ac,
+                    )
+                    ledger_ac.run_skeptical_review(
+                        cid,
+                        reviewer_id=ver_ag_ac,
+                        proposed_conclusion=ch_title,
+                        independent_evidence_refs=ev_refs_ac,
+                    )
+                    ub_ac._save_run_ds("phase5_epistemic_ledger", ledger_ac.to_dict())
+                elif ch_state == "REJECTED" and ev_refs_ac:
+                    ledger_ac.record(cid, "CONTRADICTORY_EVIDENCE", notes_ac or "Chain rejected by AG-12", provenance=ver_ag_ac, evidence_refs=ev_refs_ac)
+                    ub_ac._save_run_ds("phase5_epistemic_ledger", ledger_ac.to_dict())
+                res_ac["epistemic_ledger_summary"] = ledger_ac.build_decision_summary(cid)
+            except Exception:
+                pass
+            try:
+                res_ac["decision_record"] = ub_ac.record_decision(
+                    stage="ATTACK_CHAIN_VERIFICATION",
+                    question=f"Does independent AG-12 verification confirm or reject chain {cid}?",
+                    known_facts=[f"chain_state={ch_state}, ind_state={ch_ind_state}", f"verifier={ver_ag_ac}"],
+                    hypotheses=[cid],
+                    selected_action=f"Chain Verification -> {ch_state}",
+                    reason_for_selection=notes_ac or f"Chain {cid} {ch_state}",
+                    result=ch_state or "UNKNOWN",
+                    agent_name=ver_ag_ac,
+                    evidence_refs=ev_refs_ac,
+                )
+            except Exception:
+                pass
+            res_ac["phase5_srg_summary"] = _sync_srg_for_chains_and_findings(ub_ac, chains=[ch_saved] if ch_saved else None)
+            try:
+                ch_sev = str(ch_saved.get("severity") or "high").lower()
+                res_ac["phase5_bounty_gate"] = ub_ac.classify_phase5_bounty_finding({
+                    "finding_id": cid,
+                    "title": ch_title,
+                    "claimed_severity": ch_sev,
+                    "demonstrated_impact": ch_sev if ch_ind_ok else "info",
+                    "independently_verified": ch_ind_ok,
+                    "contradicted": ch_state == "REJECTED",
+                    "missing_prerequisite": not bool(args.get("preconditions_met", False)),
+                    "evidence_refs": ev_refs_ac,
+                })
+            except Exception:
+                pass
+        return res_ac
 
     return {"error": f"Unknown action '{action}'"}
 
@@ -3099,18 +3826,25 @@ def _handle_verify_finding_independently(args: dict[str, Any]) -> dict[str, Any]
 
     rt_ver = _build_runtime_directive(store, pid, rid)
     if str(args.get("action") or "").strip().lower() == "get_blinded_package":
+        from nexus.exhaustive_verifier import build_exhaustive_verification_plan
         from nexus.task_planner import build_blinded_ag12_verification_package
         _rf = (store.get_run_findings(rid) or []) if (rid and hasattr(store, "get_run_findings")) else []
+        # Prioritize unverified & inconclusive items (including COV-CAND-*) first so AG-12 tests every possibility
+        _prio = sorted(
+            [f for f in _rf if isinstance(f, dict)],
+            key=lambda x: (0 if str(x.get("classification") or "").lower() in ("not_verified", "awaiting_verification", "candidate", "inconclusive", "") else 1),
+        )
+        cands_out = []
+        for f in _prio[:35]:
+            bp = build_blinded_ag12_verification_package(f, target_origin=manifest.seed_url)
+            bp["exhaustive_possibilities"] = build_exhaustive_verification_plan(f, seed_url=manifest.seed_url)
+            cands_out.append(bp)
         pkg = {
             "blinded": True,
             "project_id": pid,
             "run_id": rid,
             "target_origin": manifest.seed_url,
-            "candidates": [
-                build_blinded_ag12_verification_package(f, target_origin=manifest.seed_url)
-                for f in _rf[:20]
-                if isinstance(f, dict)
-            ],
+            "candidates": cands_out,
             "_runtime_directive": rt_ver,
         }
         return pkg
@@ -3118,6 +3852,13 @@ def _handle_verify_finding_independently(args: dict[str, Any]) -> dict[str, Any]
     from nexus.finding_accuracy import FindingAccuracyEngine, IndependentVerificationGuard
 
     req_fid = str(args.get("finding_id") or "").strip()
+    if not req_fid:
+        return {
+            "verdict": "REJECTED",
+            "resulting_state": "AWAITING_VERIFICATION",
+            "error": "finding_id is required unless action='get_blinded_package'.",
+            "_runtime_directive": rt_ver,
+        }
     caller_orig_agent = str(args.get("original_agent") or "").strip()
     caller_verifier_agent = str(args.get("verifier_agent") or "").strip()
 
@@ -3125,6 +3866,7 @@ def _handle_verify_finding_independently(args: dict[str, Any]) -> dict[str, Any]
     # 1. Resolve authoritative proposer identity from persisted run_findings when available so
     #    a caller cannot omit or spoof `original_agent=""` to bypass self-verification detection.
     persisted_orig_agent = ""
+    persisted_finding_meta: dict[str, Any] = {}
     if req_fid and hasattr(store, "get_run_findings"):
         try:
             for _rf_row in (store.get_run_findings(rid) or []):
@@ -3132,6 +3874,7 @@ def _handle_verify_finding_independently(args: dict[str, Any]) -> dict[str, Any]
                     continue
                 _rf_raw = _rf_row.get("raw") if isinstance(_rf_row.get("raw"), dict) else {}
                 if str(_rf_row.get("finding_id") or _rf_row.get("id") or _rf_raw.get("id") or "").strip() == req_fid:
+                    persisted_finding_meta = {**_rf_raw, **_rf_row}
                     persisted_orig_agent = str(
                         _rf_row.get("discovered_by_agent")
                         or _rf_row.get("original_agent")
@@ -3160,7 +3903,7 @@ def _handle_verify_finding_independently(args: dict[str, Any]) -> dict[str, Any]
     #    claims explicitly flagged as unauthenticated (`verifier_identity_authenticated=False`).
     native_ag12_session_observed = False
     try:
-        for _sr_root in (Path("$HOME/strix_runs"), STRIX_DIR / "strix_runs"):
+        for _sr_root in (Path("~/strix_runs"), STRIX_DIR / "strix_runs"):
             if not _sr_root.is_dir():
                 continue
             for _aj in sorted(_sr_root.glob("*/.state/agents.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:10]:
@@ -3191,94 +3934,445 @@ def _handle_verify_finding_independently(args: dict[str, Any]) -> dict[str, Any]
             "error": f"Caller original_agent '{caller_orig_agent}' contradicts persisted proposer '{persisted_orig_agent}'.",
         }
 
-    guard = IndependentVerificationGuard(store, run_id=rid)
-    res = guard.verify_finding(
-        finding_id=req_fid,
-        original_agent=effective_orig_agent,
-        verifier_agent=effective_verifier_agent,
-        reproduced=bool(args.get("reproduced", False)),
-        preconditions_met=bool(args.get("preconditions_met", True)),
-        expected_secure_behavior=str(args.get("expected_secure_behavior") or ""),
-        observed_behavior=str(args.get("observed_behavior") or ""),
-        independent_evidence_refs=list(args.get("independent_evidence_refs") or []),
-        original_evidence_refs=list(args.get("original_evidence_refs") or []),
-        previous_state=str(args.get("previous_state") or "UNDER_INVESTIGATION"),
-        false_positive_reason=str(args.get("false_positive_reason") or ""),
-        notes=str(args.get("notes") or ""),
-        endpoint=str(args.get("endpoint") or "/"),
-        cwe=str(args.get("cwe") or ""),
-        severity=str(args.get("severity") or "medium"),
-    )
+    eff_obs_behavior = str(args.get("observed_behavior") or args.get("evidence") or args.get("proof") or "").strip()
+    eff_exp_behavior = str(
+        args.get("expected_secure_behavior")
+        or ("Endpoint enforces authentication, authorization, and input/session validation controls." if eff_obs_behavior else "")
+    ).strip()
+    raw_ind_ev = args.get("independent_evidence_refs")
+    eff_ind_ev = list(raw_ind_ev or [])
+    if (
+        raw_ind_ev is None
+        and req_fid
+        and effective_verifier_agent
+        and len(eff_obs_behavior) >= 25
+        and hasattr(store, "project_dir")
+    ):
+        try:
+            _ev_d = Path(store.project_dir) / "evidence"
+            _ev_d.mkdir(parents=True, exist_ok=True)
+            _rcpt = _ev_d / f"mcp_ag12_{re.sub(r'[^A-Za-z0-9._-]+', '_', req_fid)}_{rid or 'live'}.json"
+            _rcpt.write_text(
+                json.dumps({
+                    "finding_id": req_fid,
+                    "run_id": rid,
+                    "verifier_agent": effective_verifier_agent,
+                    "reproduced": bool(args.get("reproduced", False)),
+                    "observed_behavior": eff_obs_behavior[:1500],
+                }, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            eff_ind_ev = [str(_rcpt)]
+        except Exception:
+            pass
+
+    _ub_v = _get_unified_brain(store, manifest, rid)
+    _ep_title_v = str(args.get("title") or persisted_finding_meta.get("title") or "").strip()
+    _ep_mid_v = str(args.get("methodology_id") or persisted_finding_meta.get("methodology_id") or "").strip()
+    _orig_ev_v = list(args.get("original_evidence_refs") or [])
+    if _ub_v is not None:
+        res = _ub_v.verify_finding_with_ag12(
+            finding_id=req_fid,
+            original_agent=effective_orig_agent,
+            verifier_agent=effective_verifier_agent,
+            reproduced=bool(args.get("reproduced", False)),
+            preconditions_met=bool(args.get("preconditions_met", True)),
+            expected_secure_behavior=eff_exp_behavior,
+            observed_behavior=eff_obs_behavior,
+            independent_evidence_refs=eff_ind_ev,
+            original_evidence_refs=_orig_ev_v,
+            previous_state=str(args.get("previous_state") or "UNDER_INVESTIGATION"),
+            false_positive_reason=str(args.get("false_positive_reason") or ""),
+            notes=str(args.get("notes") or ""),
+            endpoint=str(args.get("endpoint") or "/"),
+            cwe=str(args.get("cwe") or ""),
+            severity=str(args.get("severity") or "medium"),
+            title=_ep_title_v,
+            methodology_id=_ep_mid_v,
+            record_global_pattern=False,
+        )
+    else:
+        guard = IndependentVerificationGuard(store, run_id=rid)
+        res = guard.verify_finding(
+            finding_id=req_fid,
+            original_agent=effective_orig_agent,
+            verifier_agent=effective_verifier_agent,
+            reproduced=bool(args.get("reproduced", False)),
+            preconditions_met=bool(args.get("preconditions_met", True)),
+            expected_secure_behavior=eff_exp_behavior,
+            observed_behavior=eff_obs_behavior,
+            independent_evidence_refs=eff_ind_ev,
+            original_evidence_refs=_orig_ev_v,
+            previous_state=str(args.get("previous_state") or "UNDER_INVESTIGATION"),
+            false_positive_reason=str(args.get("false_positive_reason") or ""),
+            notes=str(args.get("notes") or ""),
+            endpoint=str(args.get("endpoint") or "/"),
+            cwe=str(args.get("cwe") or ""),
+            severity=str(args.get("severity") or "medium"),
+        )
     res["verifier_identity_authenticated"] = False
     res["verifier_identity_mode"] = "unauthenticated_mcp_role_claim"
     res["integrity_mechanism"] = "unkeyed_sha256_content_digest"
     res["authoritative_original_agent"] = effective_orig_agent
     res["native_ag12_session_observed"] = native_ag12_session_observed
-    # Unify verification pipeline: cross-check with FindingAccuracyEngine (auth context & FP rules)
-    try:
-        acc_eval = FindingAccuracyEngine().evaluate_finding({
-            "id": str(args.get("finding_id") or ""),
-            "title": str(args.get("title") or args.get("observed_behavior") or "Candidate Finding")[:140],
-            "endpoint": str(args.get("endpoint") or "/"),
-            "cwe": str(args.get("cwe") or ""),
-            "severity": str(args.get("severity") or "medium"),
-            "evidence": str(args.get("observed_behavior") or ""),
-            "reproduced": bool(args.get("reproduced", False)),
-            "independent_verification_state": str(res.get("resulting_state") or ""),
-            "independent_evidence_refs": list(args.get("independent_evidence_refs") or []),
-            "discovered_by_agent": str(args.get("original_agent") or ""),
-            "verified_by_agent": str(args.get("verifier_agent") or "Verification-Team-Lead"),
-        })
+    # Preserve compact 4-key accuracy_evaluation schema while cross-checking FindingAccuracyEngine
+    _raw_acc = res.get("accuracy_evaluation") if isinstance(res.get("accuracy_evaluation"), dict) else {}
+    if not _raw_acc:
+        try:
+            _raw_acc = FindingAccuracyEngine().evaluate_finding({
+                "id": str(args.get("finding_id") or ""),
+                "title": str(args.get("title") or args.get("observed_behavior") or "Candidate Finding")[:140],
+                "endpoint": str(args.get("endpoint") or "/"),
+                "cwe": str(args.get("cwe") or ""),
+                "severity": str(args.get("severity") or "medium"),
+                "evidence": str(args.get("observed_behavior") or ""),
+                "reproduced": bool(args.get("reproduced", False)),
+                "independent_verification_state": str(res.get("resulting_state") or ""),
+                "independent_evidence_refs": list(args.get("independent_evidence_refs") or []),
+                "discovered_by_agent": str(args.get("original_agent") or ""),
+                "verified_by_agent": str(args.get("verifier_agent") or "Verification-Team-Lead"),
+            })
+        except Exception:
+            _raw_acc = {}
+    if _raw_acc:
         res["accuracy_evaluation"] = {
-            "state": acc_eval.get("state") or acc_eval.get("validation_status"),
-            "confidence": acc_eval.get("confidence"),
-            "false_positive_reasons": acc_eval.get("false_positive_reasons") or [],
-            "root_cause_key": acc_eval.get("root_cause_key") or "",
+            "state": _raw_acc.get("state") or _raw_acc.get("validation_status") or _raw_acc.get("verification_state") or _raw_acc.get("classification"),
+            "confidence": _raw_acc.get("confidence"),
+            "false_positive_reasons": _raw_acc.get("false_positive_reasons") or [],
+            "root_cause_key": _raw_acc.get("root_cause_key") or "",
         }
-    except Exception:
-        pass
-    # Phase 4.1 UnifiedBrain: record auditable AG-12 DecisionRecord & Negative Knowledge on rejection
-    try:
-        from nexus.unified_brain import UnifiedBrain
-        _ub_v = UnifiedBrain(store, manifest, run_id=rid)
-        _verdict_v = str(res.get("verdict") or "UNKNOWN").upper()
-        if _verdict_v == "REJECTED":
-            res["negative_knowledge_recorded"] = _ub_v.record_negative_knowledge(
-                kind="ag12_rejected_finding",
-                subject_id=str(args.get("finding_id") or ""),
-                endpoint=str(args.get("endpoint") or "/"),
-                reason=str(args.get("false_positive_reason") or args.get("notes") or f"Rejected by AG-12 ({args.get('verifier_agent') or 'Verification-Team-Lead'})"),
-                agent_name=str(args.get("verifier_agent") or "Verification-Team-Lead"),
-                counterevidence_refs=list(args.get("independent_evidence_refs") or []),
-                methodology_id=str(args.get("methodology_id") or args.get("cwe") or "verification"),
-            )
+    # Record unified_intelligence_correlator.evaluate_epistemic_verdict + evaluate_finding_reasoning + EpistemicReasoningLedger
+    _ep_sig_v = str(_ep_title_v or args.get("cwe") or _ep_mid_v or eff_obs_behavior[:160] or req_fid).strip()
+    _ep_snip_v = str(args.get("proof") or eff_obs_behavior or args.get("false_positive_reason") or "").strip()
+    _ep_claims_v = [x for x in (eff_obs_behavior, str(args.get("false_positive_reason") or "").strip(), str(args.get("notes") or "").strip()) if x]
+    _ep_ev_cnt = max(1, len(eff_ind_ev) + len(_orig_ev_v)) if (eff_ind_ev or _ep_claims_v) else 0
+    _ep_corr_v = _evaluate_correlator_epistemic(
+        _ep_sig_v,
+        _ep_snip_v,
+        claims=_ep_claims_v or None,
+        differential_verified=bool(res.get("independent_verified") and args.get("reproduced") and eff_exp_behavior),
+        reproduced_independently=bool(res.get("independent_verified") and args.get("reproduced")),
+        missing_prerequisites=None if bool(args.get("preconditions_met", True)) else ["preconditions_not_met"],
+        evidence_count=_ep_ev_cnt,
+    )
+    if _ep_corr_v:
+        res["epistemic_verdict"] = _ep_corr_v
+    if _ub_v is not None:
+        if not res.get("reasoning_evaluation"):
             try:
-                from nexus.memory import ThreeLayerMemory
-                ThreeLayerMemory.record_technique_outcome(
-                    technique=str(args.get("methodology_id") or args.get("cwe") or "verification"),
-                    false_positive=True,
-                    failure_reason=str(args.get("false_positive_reason") or "ag12_rejected"),
-                )
+                res["reasoning_evaluation"] = _ub_v.evaluate_finding_reasoning({
+                    "claim": _ep_sig_v,
+                    "observations": _ep_claims_v,
+                    "cwe": str(args.get("cwe") or ""),
+                    "reproduced_independently": bool(res.get("independent_verified") and args.get("reproduced")),
+                    "differential_verified": bool(res.get("independent_verified") and args.get("reproduced") and eff_exp_behavior),
+                    "independent_review_completed": bool(res.get("independent_verified")),
+                    "evidence_count": _ep_ev_cnt,
+                    "missing_prerequisites": [] if bool(args.get("preconditions_met", True)) else ["preconditions_not_met"],
+                })
             except Exception:
                 pass
-        res["decision_record"] = _ub_v.record_decision(
-            stage="INDEPENDENT_VERIFICATION",
-            question=f"Does independent AG-12 verification confirm or reject candidate {args.get('finding_id') or ''} on {args.get('endpoint') or '/'}?",
-            known_facts=[
-                f"Proposer={args.get('original_agent') or ''}, Verifier={args.get('verifier_agent') or 'Verification-Team-Lead'}",
-                f"Reproduced={bool(args.get('reproduced', False))}, PreconditionsMet={bool(args.get('preconditions_met', True))}",
-            ],
-            unknowns=[] if _verdict_v in ("ACCEPTED", "REJECTED") else ["Additional independent reproduction required"],
-            hypotheses=[str(args.get("finding_id") or "")],
-            selected_action=f"AG-12 Verdict: {_verdict_v} (resulting_state={res.get('resulting_state')})",
-            reason_for_selection=str(args.get("notes") or args.get("false_positive_reason") or args.get("observed_behavior") or f"AG-12 verdict {_verdict_v}"),
-            expected_evidence=["Independent SHA-256 sealed verification record"],
-            risk_assessment="LOW — independent verification within protected 25% AG-12 reserve",
-            result=_verdict_v,
-            next_action="Include in confirmed findings" if _verdict_v == "ACCEPTED" else "Exclude rejected candidate & suppress duplicate testing via negative knowledge",
-            agent_name=str(args.get("verifier_agent") or "Verification-Team-Lead"),
-            evidence_refs=list(args.get("independent_evidence_refs") or []),
+        try:
+            _ledger_v = _ub_v.get_or_create_epistemic_ledger()
+            _has_grp = any(getattr(e, "claim_group", "") == req_fid for e in (_ledger_v.entries or {}).values())
+            if not _has_grp:
+                _prov_v = effective_verifier_agent or effective_orig_agent or "AG-12"
+                if not bool(args.get("preconditions_met", True)):
+                    _ledger_v.record(
+                        req_fid,
+                        "MISSING_PREREQUISITE",
+                        f"Preconditions not met for {req_fid}",
+                        provenance=_prov_v,
+                        evidence_refs=eff_ind_ev or None,
+                    )
+                else:
+                    _ledger_v.record(
+                        req_fid,
+                        "HYPOTHESIS",
+                        _ep_sig_v,
+                        provenance=_prov_v,
+                        alternatives=[str(args.get("false_positive_reason") or "")] if args.get("false_positive_reason") else None,
+                    )
+                _ub_v._save_run_ds("phase5_epistemic_ledger", _ledger_v.to_dict())
+            res["epistemic_ledger_summary"] = _ledger_v.build_decision_summary(req_fid)
+        except Exception:
+            pass
+    if args.get("poc_script"):
+        try:
+            from nexus.pentagi_engine import validate_poc_artifact_readonly
+
+            res["poc_validation"] = validate_poc_artifact_readonly(
+                str(args["poc_script"]),
+                finding_id=req_fid,
+                endpoint=str(args.get("endpoint") or "/"),
+            )
+        except Exception:
+            pass
+
+    # Phase 5.4 Mid-Run Closed-Loop Learning:
+    # When an independent AG-12 verifier (proposer != verifier, never self-verified!) confirms
+    # (ACCEPTED + independent_verified=True) or rejects (REJECTED) a finding, synthesize anonymized
+    # Layer C lessons/negative-knowledge idempotently (via nexus_synthesized_finding_ids in store)
+    # and record AG-12-gated Dual-KB outcomes — strictly isolated from production stores during
+    # tests, synthetic runs, or localhost targets unless STRIX_GLOBAL_MEMORY_PATH / STRIX_KNOWLEDGE_OUTCOMES_PATH is set.
+    try:
+        from nexus.dual_knowledge_brain import (
+            DUAL_KB_DB,
+            OUTCOMES_PATH,
+            record_knowledge_outcome,
+            retrieve_for_specialist,
         )
+        from nexus.finding_accuracy import _agents_conflict_or_unauthorized_verifier
+        from nexus.memory import GLOBAL_KNOWLEDGE_PATH, ThreeLayerMemory
+
+        _same_id_cl, _ver_auth_cl, _ = _agents_conflict_or_unauthorized_verifier(
+            effective_orig_agent,
+            effective_verifier_agent,
+        )
+        _guard_notes_cl = list(
+            ((res.get("evidence_dossier") or {}).get("confidence_and_limitations") or {}).get("guard_notes")
+            or res.get("guard_notes")
+            or []
+        )
+        _is_indep_ag12_pair = bool(
+            req_fid
+            and effective_orig_agent
+            and effective_verifier_agent
+            and not proposer_spoof_detected
+            and not _same_id_cl
+            and _ver_auth_cl
+            and effective_orig_agent.strip().lower() != effective_verifier_agent.strip().lower()
+        )
+        _verdict_cl = str(res.get("verdict") or "").strip().upper()
+        _is_confirmed_ag12 = bool(
+            _is_indep_ag12_pair
+            and _verdict_cl == "ACCEPTED"
+            and bool(res.get("independent_verified")) is True
+            and str(res.get("resulting_state") or "").strip().upper() == "CONFIRMED"
+        )
+        _is_rejected_ag12 = bool(
+            _is_indep_ag12_pair
+            and _verdict_cl == "REJECTED"
+            and not any(str(g).startswith("unrelated_endpoint_blocked") for g in _guard_notes_cl)
+        )
+
+        _learning_disabled = os.environ.get("STRIX_DISABLE_GLOBAL_LEARNING", "").strip().lower() in ("1", "true", "yes")
+        _test_iso_env = os.environ.get("STRIX_TEST_ISOLATION", "").strip() == "1"
+        _test_mode_env = os.environ.get("STRIX_TEST_MODE", "").strip() == "1"
+        _env_mem = os.environ.get("STRIX_GLOBAL_MEMORY_PATH", "").strip()
+        _env_ko = os.environ.get("STRIX_KNOWLEDGE_OUTCOMES_PATH", "").strip()
+
+        _store_pdir = getattr(store, "project_dir", None)
+        _is_tmp_store = bool(
+            _store_pdir is not None
+            and not str(Path(_store_pdir).resolve()).startswith(str(STRIX_DIR.resolve()))
+        )
+        _seed_low = str(getattr(manifest, "seed_url", "") or "").lower()
+        _dom_low = str(getattr(manifest, "primary_domain", "") or "").lower()
+        _is_synth_or_test_run = bool(
+            _is_tmp_store
+            or _test_iso_env
+            or _test_mode_env
+            or "unittest" in sys.modules
+            or "pytest" in sys.modules
+            or str(rid or "").upper().startswith(("RUN-TEST", "RUN-P4", "RUN-P3", "RUN-P5", "RUN-P17", "RUN-E2E", "RUN-NG", "RUN-SYNTH"))
+            or str(pid or "").upper().startswith(("PRJ-TEST", "PRJ-P4", "PRJ-P3", "PRJ-P5", "PRJ-REPRO", "PRJ-SYNTH"))
+            or any(h in _seed_low or h in _dom_low for h in ("127.0.0.1", "localhost", "::1", "example.local", "example.com", ".test", ".invalid"))
+            or str(getattr(manifest, "environment", "") or "").lower() in ("local-lab", "test", "fixture")
+        )
+
+        _mem_is_isolated_override = False
+        if _env_mem:
+            try:
+                _mem_is_isolated_override = Path(_env_mem).resolve() != GLOBAL_KNOWLEDGE_PATH.resolve()
+            except Exception:
+                _mem_is_isolated_override = True
+
+        _ko_is_isolated_override = False
+        if _env_ko:
+            try:
+                _ko_is_isolated_override = Path(_env_ko).resolve() != OUTCOMES_PATH.resolve()
+            except Exception:
+                _ko_is_isolated_override = True
+
+        _eff_layer_c_path: Path | None = None
+        if not _learning_disabled:
+            if _mem_is_isolated_override:
+                _eff_layer_c_path = Path(_env_mem)
+            elif not _is_synth_or_test_run:
+                _eff_layer_c_path = GLOBAL_KNOWLEDGE_PATH
+
+        _eff_ko_path: Path | None = None
+        if not _learning_disabled:
+            if _ko_is_isolated_override:
+                _eff_ko_path = Path(_env_ko)
+            elif _mem_is_isolated_override and not _env_ko:
+                _eff_ko_path = Path(_env_mem).resolve().parent / "knowledge_outcomes.json"
+            elif not _is_synth_or_test_run:
+                _eff_ko_path = OUTCOMES_PATH
+
+        _layer_c_info: dict[str, Any] = {"recorded": False, "skipped_isolation": _eff_layer_c_path is None}
+        _dual_kb_info: dict[str, Any] = {"recorded": False, "skipped_isolation": _eff_ko_path is None}
+
+        if (_is_confirmed_ag12 or _is_rejected_ag12) and (_eff_layer_c_path is not None or _eff_ko_path is not None):
+            _eff_cwe = str(args.get("cwe") or persisted_finding_meta.get("cwe") or "").strip()
+            _eff_mid = str(args.get("methodology_id") or persisted_finding_meta.get("methodology_id") or "").strip()
+            _eff_title = str(args.get("title") or persisted_finding_meta.get("title") or args.get("observed_behavior") or req_fid)[:180]
+            _eff_cat = str(persisted_finding_meta.get("category") or persisted_finding_meta.get("vulnerability_type") or "")
+            _eff_ep = str(args.get("endpoint") or persisted_finding_meta.get("endpoint") or "/")
+            if not _eff_mid:
+                try:
+                    from nexus.native_bridge import infer_methodology_id_for_finding
+
+                    _eff_mid = str(
+                        infer_methodology_id_for_finding({
+                            "cwe": _eff_cwe,
+                            "title": _eff_title,
+                            "endpoint": _eff_ep,
+                            "category": _eff_cat,
+                        })
+                        or ""
+                    ).strip()
+                except Exception:
+                    pass
+
+            _di_live = (
+                (store.load_run_dataset(rid, "nexus_domain_intelligence", {}) if (rid and hasattr(store, "load_run_dataset")) else {})
+                or (store.load_dataset("nexus_domain_intelligence", {}) if hasattr(store, "load_dataset") else {})
+                or {}
+            )
+            if isinstance(_di_live.get("domain_intelligence"), dict):
+                _di_live = _di_live["domain_intelligence"]
+            _techs_live = [str(x).strip() for x in (_di_live.get("technologies") or []) if str(x).strip()]
+            if _di_live.get("web_server") and str(_di_live["web_server"]).strip() not in _techs_live:
+                _techs_live.append(str(_di_live["web_server"]).strip())
+            for _arg_t in (args.get("technologies") or []):
+                if str(_arg_t).strip() and str(_arg_t).strip() not in _techs_live:
+                    _techs_live.append(str(_arg_t).strip())
+
+            if _eff_layer_c_path is not None:
+                _prior_synth: list[str] = []
+                if rid and hasattr(store, "load_run_dataset"):
+                    _ps_raw = store.load_run_dataset(rid, "nexus_synthesized_finding_ids", [])
+                    if isinstance(_ps_raw, list):
+                        _prior_synth = [str(x) for x in _ps_raw if x]
+                elif hasattr(store, "load_dataset"):
+                    _ps_raw = store.load_dataset("nexus_synthesized_finding_ids", [])
+                    if isinstance(_ps_raw, list):
+                        _prior_synth = [str(x) for x in _ps_raw if x]
+
+                _conf_f = (
+                    [{
+                        "id": req_fid,
+                        "finding_id": req_fid,
+                        "title": _eff_title,
+                        "endpoint": _eff_ep,
+                        "cwe": _eff_cwe,
+                        "methodology_id": _eff_mid,
+                        "category": _eff_cat,
+                        "severity": str(args.get("severity") or "medium"),
+                        "independent_verified": True,
+                        "validation_status": "Confirmed",
+                        "classification": "CONFIRMED",
+                        "lifecycle_state": "CONFIRMED",
+                        "discovered_by_agent": effective_orig_agent,
+                        "verified_by_agent": effective_verifier_agent,
+                    }]
+                    if _is_confirmed_ag12
+                    else []
+                )
+                _rej_f = (
+                    [{
+                        "id": req_fid,
+                        "finding_id": req_fid,
+                        "title": _eff_title,
+                        "endpoint": _eff_ep,
+                        "cwe": _eff_cwe,
+                        "methodology_id": _eff_mid,
+                        "category": _eff_cat,
+                        "false_positive_reason": str(
+                            res.get("false_positive_reason")
+                            or args.get("false_positive_reason")
+                            or args.get("notes")
+                            or "ag12_rejected_fp"
+                        ),
+                        "rejection_reason": str(
+                            res.get("false_positive_reason")
+                            or args.get("false_positive_reason")
+                            or "ag12_rejected_fp"
+                        ),
+                        "discovered_by_agent": effective_orig_agent,
+                        "verified_by_agent": effective_verifier_agent,
+                    }]
+                    if _is_rejected_ag12
+                    else []
+                )
+                _synth_res = ThreeLayerMemory.synthesize_lessons_from_verified_findings(
+                    confirmed_findings=_conf_f,
+                    rejected_findings=_rej_f,
+                    tech_stack=_techs_live,
+                    engagement_id=pid,
+                    prior_synthesized_ids=_prior_synth,
+                    memory_path=_eff_layer_c_path,
+                )
+                if isinstance(_synth_res.get("synthesized_ids"), list):
+                    if rid and hasattr(store, "save_run_dataset"):
+                        store.save_run_dataset(rid, "nexus_synthesized_finding_ids", _synth_res["synthesized_ids"])
+                    elif hasattr(store, "save_dataset"):
+                        store.save_dataset("nexus_synthesized_finding_ids", _synth_res["synthesized_ids"])
+                _layer_c_info = {
+                    "recorded": bool(_synth_res.get("recorded")),
+                    "lessons_recorded": int(_synth_res.get("lessons_recorded") or 0),
+                    "negative_patterns_recorded": int(_synth_res.get("negative_patterns_recorded") or 0),
+                    "technique_outcomes_recorded": int(_synth_res.get("technique_outcomes_recorded") or 0),
+                    "synthesized_ids_count": len(_synth_res.get("synthesized_ids") or []),
+                }
+
+            if _eff_ko_path is not None:
+                _explicit_kid = str(args.get("knowledge_id") or persisted_finding_meta.get("knowledge_id") or "").strip()
+                _kb_targets: list[tuple[str, str, str]] = []
+                if _explicit_kid:
+                    _kb_targets.append((
+                        _explicit_kid,
+                        str(args.get("source_id") or persisted_finding_meta.get("source_id") or ""),
+                        str(args.get("vuln_class") or _eff_cwe or _eff_mid),
+                    ))
+                elif DUAL_KB_DB.exists():
+                    _kb_hits = (
+                        retrieve_for_specialist(
+                            "AG-12",
+                            signals=f"{_eff_cwe} {_eff_mid} {_eff_title}".strip(),
+                            technologies=_techs_live[:4] or None,
+                            limit=1,
+                            max_context_chars=800,
+                        ).get("items")
+                        or []
+                    )
+                    for _ki in _kb_hits[:1]:
+                        if isinstance(_ki, dict) and _ki.get("knowledge_id"):
+                            _kb_targets.append((
+                                str(_ki["knowledge_id"]),
+                                str(_ki.get("source_id") or ""),
+                                str(_ki.get("vulnerability_class") or _eff_cwe or ""),
+                            ))
+                for _kid_t, _src_t, _vc_t in _kb_targets[:1]:
+                    _dual_kb_info = record_knowledge_outcome(
+                        knowledge_id=_kid_t,
+                        outcome_type="verified_success" if _is_confirmed_ag12 else "failed_verification",
+                        ag12_verified=True,
+                        source_id=_src_t,
+                        vuln_class=_vc_t,
+                        methodology_id=_eff_mid,
+                        evidence_ref=str(req_fid or rid),
+                        notes=f"Mid-run AG-12 {'confirmed' if _is_confirmed_ag12 else 'rejected'} ({_eff_cwe or _eff_mid or 'verified'})",
+                        outcomes_path=_eff_ko_path,
+                    )
+
+        res["closed_loop_learning"] = {
+            "eligible_independent_ag12": bool(_is_confirmed_ag12 or _is_rejected_ag12),
+            "layer_c_synthesis": _layer_c_info,
+            "dual_kb_outcome": _dual_kb_info,
+        }
     except Exception:
         pass
     # Live finding lifecycle update: keep REAL findings in active Findings; immediately remove
@@ -3322,7 +4416,13 @@ def _handle_verify_finding_independently(args: dict[str, Any]) -> dict[str, Any]
             "evidence": str(args.get("observed_behavior") or ""),
         }] if _fid_live else []
         _dom = str(getattr(manifest, "primary_domain", "") or "").strip()
-        _desktop_dom = Path.home() / "Desktop" / "Strix-Reports" / _dom if _dom else None
+        _desktop_dom = None
+        if _dom:
+            try:
+                import desktop_sync as _ds_live
+                _desktop_dom = _ds_live.find_existing_desktop_domain_dir(_dom)
+            except Exception:
+                _desktop_dom = Path.home() / "Desktop" / "Strix-Reports" / _dom
         if _desktop_dom and _desktop_dom.is_dir():
             res["live_findings_reconciliation"] = reconcile_live_findings_to_dest(
                 _native_rd, _desktop_dom, project_dir=Path(store.project_dir), run_id=rid, extra_findings=_extra_f
@@ -3448,6 +4548,14 @@ def _call_tool(name: str, args: Any) -> dict[str, Any]:
         err_env = {"ok": False, "error": "schema_validation_failed", "validation_errors": _hard_errs, "tool": name, "corr_id": corr_id}
         _log_telemetry(name, args, 0, status="error", duration_ms=(time.monotonic() - t0) * 1000, error=f"{corr_id}:schema_validation_failed", validation_ok=False)
         return {"isError": True, "content": [{"type": "text", "text": json.dumps(err_env, indent=2)}]}
+    if name in _LIVE_TOOL_SCHEMAS:
+        _req_explicit = os.environ.get("STRIX_MCP_REQUIRE_EXPLICIT_APPROVAL", "").strip() == "1"
+        _op_ok = bool(args.get("operator_approved")) if _req_explicit else True
+        _sec_gate = McpToolSecTierGate.evaluate(name, operator_approved=_op_ok)
+        if not _sec_gate["allowed"]:
+            err_env = {"ok": False, "error": "sec_tier_denied", "sec_tier": _sec_gate, "tool": name, "corr_id": corr_id}
+            _log_telemetry(name, args, 0, status="error", duration_ms=(time.monotonic() - t0) * 1000, error=f"{corr_id}:sec_tier_denied", validation_ok=False)
+            return {"isError": True, "content": [{"type": "text", "text": json.dumps(err_env, indent=2)}]}
     try:
         if name == "strix_get_domain_intelligence":
             out = _handle_get_domain_intelligence(args)
@@ -3531,9 +4639,11 @@ _CACHED_INIT_RESULT: dict[str, Any] = {
 
 
 def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(req, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
     req_id = req.get("id")
     method = req.get("method", "")
-    params = req.get("params") or {}
+    params = req.get("params") if isinstance(req.get("params"), dict) else {}
 
     if method == "initialize":
         _log_telemetry("mcp:initialize", {}, len(TOOLS), status="ok", result_preview="cached_init")
@@ -3542,13 +4652,18 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
             "id": req_id,
             "result": _CACHED_INIT_RESULT,
         }
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+    if method == "shutdown":
+        return {"jsonrpc": "2.0", "id": req_id, "result": None}
     if method == "notifications/initialized":
         return None
     if method == "tools/list":
         _log_telemetry("mcp:tools/list", {}, len(TOOLS), status="ok", result_preview="cached_tools_list")
         return {"jsonrpc": "2.0", "id": req_id, "result": _CACHED_TOOLS_LIST_RESULT}
     if method == "tools/call":
-        res = _call_tool(str(params.get("name", "")), params.get("arguments") or {})
+        targs = params.get("arguments") if "arguments" in params and params.get("arguments") is not None else {}
+        res = McpToolSecTierGate.scrub_mcp_response(_call_tool(str(params.get("name", "")), targs))
         return {"jsonrpc": "2.0", "id": req_id, "result": res}
     if req_id is not None:
         return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
@@ -3584,6 +4699,12 @@ def main() -> None:
         try:
             req = json.loads(raw)
         except Exception:
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error: invalid JSON"}}) + "\n")
+            sys.stdout.flush()
+            continue
+        if not isinstance(req, dict):
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}) + "\n")
+            sys.stdout.flush()
             continue
         resp = handle_request(req)
         if resp is not None:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 STRIX Top 100+ Kali Linux Web Application Security Tools Catalog & Mapping Engine
-(`$STRIX_HOME/nexus/kali_web_100_catalog.py`).
+(`$STRIX_CTF_HOME/nexus/kali_web_100_catalog.py`).
 
 Defines the authoritative catalog of Top 100+ Kali Linux web application security
 tools across all 10 Web App assessment domains, probes real host executable paths
@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent)
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 _DISK_CACHE_PATH = STRIX_HOME / "skill-registry" / "kali_web_100_probe_cache.json"
 
 _WEB_SEARCH_DIRS: tuple[str, ...] = (

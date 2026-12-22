@@ -23,6 +23,17 @@ import time
 import urllib.request
 from pathlib import Path
 
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+from nexus.session_timer import (
+    SessionStatus,
+    SessionTimer,
+    format_elapsed,
+    is_interactive_tty,
+)
+
 URL = os.environ.get("STRIX_ROUTER_URL", "http://127.0.0.1:9092").rstrip("/") + "/tokens"
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -237,13 +248,25 @@ def is_scan_paused(
     if not pause_file or not os.path.isfile(pause_file):
         return False
     try:
-        raw = open(pause_file, "r", encoding="utf-8", errors="ignore").read().strip()
+        raw = Path(pause_file).read_text(encoding="utf-8", errors="ignore").strip()
     except OSError:
         return False
     if "PAUSED" not in raw:
         return False
 
-    # 1. Terminal assessment / run.json -> stale pause file must be cleared immediately
+    # 1. If PIDs were recorded ("PAUSED <ts> <pid1,pid2>"), check OS kernel stopped state FIRST:
+    # never delete pause_file while an interactive worker PID is actually SIGSTOPped (even after run completion).
+    parts = raw.split()
+    pause_ts = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
+    has_live_pid_entry = False
+    if len(parts) >= 3 and parts[2]:
+        pids = [int(x) for x in parts[2].split(",") if x.isdigit()]
+        if pids:
+            has_live_pid_entry = True
+            if any(_pid_is_os_stopped(p) for p in pids):
+                return True
+
+    # 2. Terminal assessment / run.json -> stale pause file (no live T-stopped PIDs) must be cleared immediately
     overall = str((meth_info or {}).get("overall_assessment_status") or "").upper()
     if overall in ("COMPLETED_FULL", "COMPLETED_PARTIAL_COVERAGE", "FAILED", "INTERRUPTED", "EMERGENCY_STOPPED"):
         try:
@@ -277,21 +300,15 @@ def is_scan_paused(
             except Exception:
                 pass
 
-    # 2. If PIDs were recorded ("PAUSED <ts> <pid1,pid2>"), verify at least one is genuinely stopped ('T')
-    parts = raw.split()
-    pause_ts = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
-    if len(parts) >= 3 and parts[2]:
-        pids = [int(x) for x in parts[2].split(",") if x.isdigit()]
-        if pids:
-            if any(_pid_is_os_stopped(p) for p in pids):
-                return True
-            if operator_paused_flag is True:
-                return True
-            try:
-                os.remove(pause_file)
-            except OSError:
-                pass
-            return False
+    # 3. Recorded PIDs were all alive/running (not T-stopped) or exited -> clear stale file unless operator_paused=True
+    if has_live_pid_entry:
+        if operator_paused_flag is True:
+            return True
+        try:
+            os.remove(pause_file)
+        except OSError:
+            pass
+        return False
 
     # 3. Legacy pause file without PIDs: if native run kept advancing after pause_ts and operator_paused is False, clear stale file!
     if operator_paused_flag is False and pause_ts > 0 and run_mtime > (pause_ts + 5):
@@ -338,7 +355,7 @@ def maybe_sync_live_telemetry(project_dir: str, run_json_path: str | None) -> No
                 newest_mt = max(newest_mt, cand.stat().st_mtime)
         if newest_mt <= live_mt and live_mt > 0.0:
             return
-        strix_home = os.environ.get("STRIX_HOME", str(Path.home() / ".strix-phase49"))
+        strix_home = __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix")
         if strix_home not in sys.path:
             sys.path.insert(0, strix_home)
         from enterprise.state import AssessmentStateStore
@@ -365,7 +382,7 @@ def maybe_sync_live_telemetry(project_dir: str, run_json_path: str | None) -> No
                     _sp.Popen(
                         [
                             sys.executable,
-                            str(Path(os.environ.get("STRIX_HOME") or Path.home() / ".strix-phase49") / "nexus/universal_hook.py"),
+                            __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "nexus/universal_hook.py"),
                             "post",
                             "--project-id", pid_name,
                             "--run-id", active_rid,
@@ -387,21 +404,35 @@ def maybe_sync_live_telemetry(project_dir: str, run_json_path: str | None) -> No
         return
 
 
-def render_hud(data: dict | None, run_usage: dict | None, cols: int, paused: bool = False, meth_info: dict | None = None) -> list[str]:
+def render_hud(
+    data: dict | None,
+    run_usage: dict | None,
+    cols: int,
+    paused: bool = False,
+    meth_info: dict | None = None,
+    session_timer: SessionTimer | None = None,
+    final: bool = False,
+) -> list[str]:
     cols = max(60, cols)
     inner_w = cols - 2
     sep = f" {DARK}│{RESET} "
     bcol = YELLOW if paused else GREEN
+    timer = session_timer if session_timer is not None else SessionTimer()
+    if not timer.finished:
+        timer.set_paused(paused)
 
     settings_btn = f"\x1b[48;5;197m\x1b[38;5;231m{BOLD} ⚙ F2 SETTINGS {RESET}"
     if not data:
-        top = f"{bcol}╭─{RESET} {BOLD}{WHITE}STRIX AI METER{RESET} {RED}● ROUTER OFFLINE{RESET} "
+        top_inner = f"─{RESET} {BOLD}{WHITE}STRIX AI METER{RESET} {RED}● ROUTER OFFLINE{RESET} "
         hint_off = f" {settings_btn} "
-        rem = max(0, inner_w - vis_len(top) - vis_len(hint_off))
-        row0 = f"{top}{bcol}{'─' * rem}{RESET}{hint_off}{bcol}╮{RESET}"
+        max_top = max(1, inner_w - vis_len(hint_off))
+        if vis_len(top_inner) > max_top:
+            top_inner = fit_row(top_inner, max_top)
+        rem = max(0, inner_w - vis_len(top_inner) - vis_len(hint_off))
+        row0 = f"{bcol}╭{top_inner}{bcol}{'─' * rem}{RESET}{hint_off}{bcol}╮{RESET}"
         row1 = f"{bcol}│{RESET}" + fit_row(f" {RED}Waiting for strix-router on 127.0.0.1:9092 ...{RESET}", inner_w) + f"{bcol}│{RESET}"
         row2 = f"{bcol}│{RESET}" + fit_row(f" {GRAY}Check: systemctl --user status strix-router.service  ·  Press F2 or click SETTINGS{RESET}", inner_w) + f"{bcol}│{RESET}"
-        row3 = f"{bcol}╰{'─' * inner_w}╯{RESET}"
+        row3 = timer.format_hud_footer_row(inner_w, bcol, final=final)
         return [row0, row1, row2, row3]
 
     sess = data.get("session") or {}
@@ -491,8 +522,10 @@ def render_hud(data: dict | None, run_usage: dict | None, cols: int, paused: boo
         row0 = f"{bcol}╭─{RESET}{title_block}{bcol}{'─' * avail_fill}{RESET}{hint}{bcol}─╮{RESET}"
     else:
         compact_hint = f" {settings_btn} "
-        fill_n = max(0, inner_w - 1 - vis_len(title_block) - vis_len(compact_hint))
-        row0 = f"{bcol}╭─{RESET}{title_block}{bcol}{'─' * fill_n}{RESET}{compact_hint}{bcol}╮{RESET}"
+        max_title = max(1, inner_w - 1 - vis_len(compact_hint))
+        tb_fit = title_block if vis_len(title_block) <= max_title else fit_row(title_block, max_title)
+        fill_n = max(0, inner_w - 1 - vis_len(tb_fit) - vis_len(compact_hint))
+        row0 = f"{bcol}╭─{RESET}{tb_fit}{bcol}{'─' * fill_n}{RESET}{compact_hint}{bcol}╮{RESET}"
 
     # Responsive 3-column exact alignment
     bar_w = 10 if cols >= 120 else 7
@@ -530,22 +563,41 @@ def render_hud(data: dict | None, run_usage: dict | None, cols: int, paused: boo
 
     row1 = f"{bcol}│{RESET}{fit_row(line1, inner_w)}{bcol}│{RESET}"
     row2 = f"{bcol}│{RESET}{fit_row(line2, inner_w)}{bcol}│{RESET}"
-    row3 = f"{bcol}╰{'─' * inner_w}╯{RESET}"
+    row3 = timer.format_hud_footer_row(inner_w, bcol, final=final)
     return [row0, row1, row2, row3]
+
+
+def _resolve_terminal_status(name: str | None) -> str:
+    mapping = {
+        "completed": SessionStatus.COMPLETED,
+        "cancelled": SessionStatus.CANCELLED,
+        "interrupted": SessionStatus.INTERRUPTED,
+        "error": SessionStatus.ERROR,
+    }
+    return mapping.get((name or "").strip().lower(), SessionStatus.COMPLETED)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="Render once and exit")
     ap.add_argument("--cols", type=int, default=0, help="Override column width")
-    ap.add_argument("--interval", type=float, default=0.8, help="Refresh interval seconds")
+    ap.add_argument("--interval", type=float, default=1.0, help="Refresh interval seconds (default 1.0s)")
     ap.add_argument("--runs-dir", default=os.environ.get("STRIX_HUD_RUNS_DIR", ""), help="Path to strix_runs dir")
     ap.add_argument("--resume-run", default=os.environ.get("STRIX_HUD_RESUME_RUN", ""), help="Exact run folder name")
     ap.add_argument("--domain", default=os.environ.get("STRIX_HUD_DOMAIN", ""), help="Target domain hint")
     ap.add_argument("--pause-file", default=os.environ.get("STRIX_HUD_PAUSE_FILE", ""), help="Pause state file path")
     ap.add_argument("--project-dir", default=os.environ.get("STRIX_HUD_PROJECT_DIR", ""), help="Active Nexus project dir for methodology progress")
     ap.add_argument("--session-file", default=os.environ.get("STRIX_INTERACTIVE_SESSION_FILE", ""), help="Interactive TUI session JSON pointer")
+    ap.add_argument("--plain", action="store_true", help="Force ANSI-free plain-text output (auto-enabled on non-TTY)")
+    ap.add_argument("--elapsed-seconds", type=float, default=0.0, help="Optional initial elapsed seconds offset (for testing/resume)")
+    ap.add_argument("--final-status", default="", help="Optional terminal status for --once summary (completed|cancelled|interrupted|error)")
+    ap.add_argument("--max-ticks", type=int, default=0, help="Optional bounded tick count (0 = run until signal)")
+    ap.add_argument("--summary-on-exit", action="store_true", help="Emit clean final plain-text runtime line on termination")
     args = ap.parse_args()
+
+    interval = max(0.1, float(args.interval))
+    timer = SessionTimer(initial_offset_sec=max(0.0, float(args.elapsed_seconds)))
+    interactive = is_interactive_tty(sys.stdout, os.environ, force_plain=args.plain)
 
     def _resolve_live_session() -> tuple[str, str, str]:
         pdir = args.project_dir
@@ -567,57 +619,168 @@ def main() -> None:
     started_at = time.time()
     runs_dir = args.runs_dir or os.path.join(os.getcwd(), "strix_runs")
     if not os.path.isdir(runs_dir):
-        home_runs = os.path.expanduser("~/strix_runs")
+        home_runs = str(__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent))) / "strix_runs")
         if os.path.isdir(home_runs):
             runs_dir = home_runs
 
     if args.once:
-        cols = args.cols or shutil.get_terminal_size((130, 4)).columns
         eff_pdir, eff_dom, eff_nrd = _resolve_live_session()
         rp = os.path.join(eff_nrd, "run.json") if (eff_nrd and os.path.isfile(os.path.join(eff_nrd, "run.json"))) else find_run_json(runs_dir, args.resume_run, eff_dom, started_at - 86400)
         maybe_sync_live_telemetry(eff_pdir, rp)
         mi = read_methodology_live(eff_pdir)
-        for line in render_hud(fetch_router(), read_run_usage(rp), cols, paused=is_scan_paused(args.pause_file, run_json_path=rp, meth_info=mi), meth_info=mi):
+        paused_now = is_scan_paused(args.pause_file, run_json_path=rp, meth_info=mi)
+        is_final = bool(args.final_status)
+        if is_final:
+            timer.finish(_resolve_terminal_status(args.final_status))
+        else:
+            timer.set_paused(paused_now)
+        if args.plain or (not interactive and args.cols <= 0):
+            print(timer.format_plain_line(final=is_final))
+            return
+        cols = args.cols or shutil.get_terminal_size((130, 4)).columns
+        for line in render_hud(
+            fetch_router(),
+            read_run_usage(rp),
+            cols,
+            paused=paused_now,
+            meth_info=mi,
+            session_timer=timer,
+            final=is_final,
+        ):
             print(line)
         return
 
     running = True
+    exit_status = SessionStatus.COMPLETED
+    resized = False
 
-    def _stop(*_a):
-        nonlocal running
+    def _stop(signum, _frame):
+        nonlocal running, exit_status
         running = False
+        if signum in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGHUP", -1)):
+            exit_status = SessionStatus.INTERRUPTED
 
-    signal.signal(signal.SIGINT, _stop)
-    signal.signal(signal.SIGTERM, _stop)
+    def _on_resize(_signum, _frame):
+        nonlocal resized
+        resized = True
 
-    sys.stdout.write("\x1b[?25l\x1b[?7l")
-    sys.stdout.flush()
+    orig_int = signal.signal(signal.SIGINT, _stop)
+    orig_term = signal.signal(signal.SIGTERM, _stop)
+    orig_hup = signal.signal(signal.SIGHUP, _stop) if hasattr(signal, "SIGHUP") else None
+    orig_winch = signal.signal(signal.SIGWINCH, _on_resize) if hasattr(signal, "SIGWINCH") else None
+
+    if interactive:
+        sys.stdout.write("\x1b[?25l\x1b[?7l")
+        sys.stdout.flush()
+
     cached_run_path: str | None = None
     eff_pdir = args.project_dir
-    last_scan = 0.0
-    last_sync = 0.0
+    last_scan_mono = -10.0
+    last_sync_mono = -10.0
+    last_router_mono = -10.0
+    cached_router: dict | None = None
+    cached_usage: dict | None = None
+    cached_mi: dict | None = None
+    last_frame = ""
+    ticks = 0
+    next_tick = time.monotonic()
+
     try:
         while running:
-            now = time.time()
-            if not cached_run_path or (now - last_scan) >= 2.5:
+            now_mono = time.monotonic()
+            if not cached_run_path or (now_mono - last_scan_mono) >= 2.5:
                 eff_pdir, eff_dom, eff_nrd = _resolve_live_session()
                 if eff_nrd and os.path.isfile(os.path.join(eff_nrd, "run.json")):
                     cached_run_path = os.path.join(eff_nrd, "run.json")
                 else:
                     cached_run_path = find_run_json(runs_dir, args.resume_run, eff_dom, started_at)
-                last_scan = now
-            if cached_run_path and (now - last_sync) >= 4.0:
+                last_scan_mono = now_mono
+            if cached_run_path and (now_mono - last_sync_mono) >= 4.0:
                 maybe_sync_live_telemetry(eff_pdir, cached_run_path)
-                last_sync = now
-            cols = args.cols or shutil.get_terminal_size((130, 4)).columns
-            mi = read_methodology_live(eff_pdir)
-            rows = render_hud(fetch_router(), read_run_usage(cached_run_path), cols, paused=is_scan_paused(args.pause_file, run_json_path=cached_run_path, meth_info=mi), meth_info=mi)
-            sys.stdout.write("\x1b[H" + "\r\n".join(rows))
-            sys.stdout.flush()
-            time.sleep(args.interval)
+                last_sync_mono = now_mono
+            if (now_mono - last_router_mono) >= 0.95 or cached_router is None:
+                cached_router = fetch_router()
+                cached_usage = read_run_usage(cached_run_path)
+                cached_mi = read_methodology_live(eff_pdir)
+                last_router_mono = now_mono
+
+            paused_now = is_scan_paused(args.pause_file, run_json_path=cached_run_path, meth_info=cached_mi)
+            timer.set_paused(paused_now)
+
+            if interactive:
+                cols = args.cols or shutil.get_terminal_size((130, 4)).columns
+                rows = render_hud(
+                    cached_router,
+                    cached_usage,
+                    cols,
+                    paused=paused_now,
+                    meth_info=cached_mi,
+                    session_timer=timer,
+                )
+                frame = "\x1b[H" + "\r\n".join(rows)
+                if frame != last_frame or resized:
+                    sys.stdout.write(frame)
+                    sys.stdout.flush()
+                    last_frame = frame
+                    resized = False
+            else:
+                plain_line = timer.format_plain_line(final=False)
+                if plain_line != last_frame:
+                    sys.stdout.write(plain_line + "\n")
+                    sys.stdout.flush()
+                    last_frame = plain_line
+
+            ticks += 1
+            if args.max_ticks > 0 and ticks >= args.max_ticks:
+                break
+
+            next_tick += interval
+            sleep_sec = next_tick - time.monotonic()
+            if sleep_sec > 0.0:
+                # Sleep in short wakeable slices (<=0.2s) so SIGINT/SIGTERM/SIGWINCH respond immediately
+                deadline = time.monotonic() + sleep_sec
+                while running and not resized:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.0:
+                        break
+                    time.sleep(min(0.2, rem))
+            else:
+                # Catch up cleanly without burst-looping if host suspended
+                next_tick = time.monotonic()
+    except KeyboardInterrupt:
+        exit_status = SessionStatus.INTERRUPTED
+    except Exception:
+        exit_status = SessionStatus.ERROR
+        raise
     finally:
-        sys.stdout.write("\x1b[?7h\x1b[?25h" + RESET)
-        sys.stdout.flush()
+        timer.finish(exit_status)
+        try:
+            if interactive:
+                cols = args.cols or shutil.get_terminal_size((130, 4)).columns
+                final_rows = render_hud(
+                    cached_router,
+                    cached_usage,
+                    cols,
+                    paused=False,
+                    meth_info=cached_mi,
+                    session_timer=timer,
+                    final=True,
+                )
+                sys.stdout.write("\x1b[H" + "\r\n".join(final_rows) + "\x1b[?7h\x1b[?25h" + RESET)
+                if args.summary_on_exit:
+                    sys.stdout.write("\r\n" + timer.format_plain_line(final=True) + "\r\n")
+                sys.stdout.flush()
+            else:
+                sys.stdout.write(timer.format_plain_line(final=True) + "\n")
+                sys.stdout.flush()
+        except Exception:
+            pass
+        signal.signal(signal.SIGINT, orig_int)
+        signal.signal(signal.SIGTERM, orig_term)
+        if orig_hup is not None and hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, orig_hup)
+        if orig_winch is not None and hasattr(signal, "SIGWINCH"):
+            signal.signal(signal.SIGWINCH, orig_winch)
 
 
 if __name__ == "__main__":

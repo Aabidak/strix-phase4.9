@@ -20,18 +20,20 @@ import time
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 MCP_TELEMETRY_LOG = STRIX_HOME / "logs" / "mcp_telemetry.jsonl"
 MCP_TEST_TELEMETRY_LOG = STRIX_HOME / "logs" / "mcp_test_telemetry.jsonl"
 
 _SYNTHETIC_TEST_PROJECT_PREFIXES: tuple[str, ...] = (
     "PRJ-TEST", "PRJ-P4", "PRJ-P3", "PRJ-P1", "PRJ-REPRO", "PRJ-SYNTH",
     "PRJ-E2E", "PRJ-NG", "PRJ-MCP", "PRJ-RO", "PRJ-BENCH", "PRJ-REC",
-    "PRJ-SUB", "PRJ-OP", "PRJ-DUAL", "PRJ-KALI", "PRJ-CTF", "CTF-QA", "TEST-",
+    "PRJ-SUB", "PRJ-OP", "PRJ-DUAL", "PRJ-KALI", "PRJ-CTF", "PRJ-DI-",
+    "PRJ-DEEP", "CTF-QA", "TEST-",
 )
 _SYNTHETIC_TEST_RUN_PREFIXES: tuple[str, ...] = (
     "RUN-TEST", "RUN-P4", "RUN-P3", "RUN-P1", "RUN-E2E", "RUN-NG",
-    "RUN-SYNTH", "RUN-BENCH", "RUN-REC", "RUN-QA", "TEST-",
+    "RUN-SYNTH", "RUN-BENCH", "RUN-REC", "RUN-QA", "RUN-DI-", "RUN-DEEP",
+    "TEST-",
 )
 
 
@@ -109,13 +111,44 @@ def validate_tool_arguments(tool_schema: dict[str, Any] | None, args: dict[str, 
     for k, val in args.items():
         if val is None or k not in props:
             continue
-        exp_t = str((props[k] or {}).get("type") or "")
-        py_t = type_map.get(exp_t)
-        if py_t is not None and not isinstance(val, py_t):
-            # In Python bool is a subclass of int; reject bool for integer
-            errors.append(f"invalid_type:{k}:expected_{exp_t}")
-        elif exp_t == "integer" and isinstance(val, bool):
-            errors.append(f"invalid_type:{k}:expected_integer")
+        raw_t = (props[k] or {}).get("type") or ""
+        if isinstance(raw_t, list):
+            allowed_types = tuple(t for t in raw_t if t in type_map)
+            py_tuple = tuple(type_map[t] for t in allowed_types if not isinstance(type_map[t], tuple))
+            # Flatten any tuple entries like ("number": (int, float))
+            flat_types: list[type[Any]] = []
+            for t in allowed_types:
+                mapped = type_map[t]
+                if isinstance(mapped, tuple):
+                    flat_types.extend(mapped)
+                else:
+                    flat_types.append(mapped)
+            if flat_types:
+                ok_t = isinstance(val, tuple(flat_types))
+                if ok_t and isinstance(val, bool) and "boolean" not in allowed_types:
+                    ok_t = False
+                if not ok_t:
+                    errors.append(f"invalid_type:{k}:expected_{'|'.join(allowed_types)}")
+        else:
+            exp_t = str(raw_t)
+            py_t = type_map.get(exp_t)
+            if py_t is not None and not isinstance(val, py_t):
+                # In Python bool is a subclass of int; reject bool for integer/number
+                errors.append(f"invalid_type:{k}:expected_{exp_t}")
+            elif exp_t in ("integer", "number") and isinstance(val, bool):
+                errors.append(f"invalid_type:{k}:expected_{exp_t}")
+        prop_spec = props[k] or {}
+        enum_vals = prop_spec.get("enum")
+        if isinstance(enum_vals, list) and enum_vals and val not in enum_vals:
+            errors.append(f"invalid_enum:{k}:expected_one_of_{'|'.join(str(x) for x in enum_vals[:10])}")
+        if isinstance(val, list) and isinstance(prop_spec.get("items"), dict):
+            item_t = str(prop_spec["items"].get("type") or "")
+            item_py = type_map.get(item_t)
+            if item_py is not None:
+                for idx_i, iv in enumerate(val):
+                    if not isinstance(iv, item_py) or (item_t in ("integer", "number") and isinstance(iv, bool)):
+                        errors.append(f"invalid_item_type:{k}[{idx_i}]:expected_{item_t}")
+                        break
     return len(errors) == 0, errors
 
 
@@ -124,8 +157,14 @@ def classify_telemetry_scope(project_id: str, run_id: str, tool_name: str = "") 
     pid = str(project_id or "").strip()
     rid = str(run_id or "").strip()
     tn = str(tool_name or "").strip().lower()
-    if os.environ.get("STRIX_TEST_MODE", "").strip() == "1":
+    if (
+        os.environ.get("STRIX_TEST_MODE", "").strip() == "1"
+        or os.environ.get("STRIX_TEST_ISOLATION", "").strip() == "1"
+    ):
         return "test_scoped"
+    for _env_dir in ("STRIX_PROJECTS_DIR", "STRIX_PROJECTS_ROOT", "STRIX_HOME_OVERRIDE"):
+        if os.environ.get(_env_dir, "").strip().startswith(("/tmp/", "/var/tmp/")):
+            return "test_scoped"
     if (
         tn.startswith("unknown_mcp_tool")
         or rid.upper().startswith(_SYNTHETIC_TEST_RUN_PREFIXES)
@@ -176,13 +215,36 @@ def record_mcp_invocation(
         or safe_args.get("category")
         or ""
     )[:120]
+    clean_error = str(error or "")[:240]
+    try:
+        from enterprise.safety import redact_sensitive as _mcp_redact
+        resolved_query = _mcp_redact(resolved_query)[:120]
+        if result_preview:
+            result_preview = _mcp_redact(str(result_preview))[:200]
+        if clean_error:
+            clean_error = _mcp_redact(clean_error)[:240]
+    except Exception:
+        pass
+    eff_error_class = str(error_class or "").strip()
+    if not eff_error_class and (status != "ok" or clean_error):
+        low_e = clean_error.lower()
+        if "sec_tier" in low_e or "denied" in low_e or "blocked" in low_e or "unauthorized" in low_e or "approval" in low_e:
+            eff_error_class = "policy_denied"
+        elif "timeout" in low_e or "timed out" in low_e:
+            eff_error_class = "timeout"
+        elif "invalid_json" in low_e or "schema_validation" in low_e or "missing_required" in low_e or "arguments_must_be_object" in low_e or "non_dict" in low_e:
+            eff_error_class = "validation_error"
+        elif "not_found" in low_e or "unknown_tool" in low_e or "no such file" in low_e:
+            eff_error_class = "not_found"
+        else:
+            eff_error_class = "runtime_error"
     scope_tag = classify_telemetry_scope(resolved_pid, resolved_rid, tool_name)
     effective_log = Path(log_path)
     if effective_log == MCP_TELEMETRY_LOG:
         env_log = os.environ.get("STRIX_MCP_TELEMETRY_LOG", "").strip()
         if env_log:
             effective_log = Path(env_log)
-        elif scope_tag in ("test_scoped", "unscoped"):
+        elif scope_tag == "test_scoped":
             effective_log = MCP_TEST_TELEMETRY_LOG
     rec: dict[str, Any] = {
         "timestamp": _utc_now(),
@@ -197,8 +259,8 @@ def record_mcp_invocation(
         "validation_ok": bool(validation_ok),
         "result_count": safe_int(result_count, 0),
         "status": status,
-        "error_class": error_class,
-        "error": str(error or "")[:240],
+        "error_class": eff_error_class,
+        "error": clean_error,
         "duration_ms": round(safe_float(duration_ms, 0.0), 2),
     }
     if result_preview:

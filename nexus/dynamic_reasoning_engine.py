@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 STRIX Phase 4.9.1 — Dynamic Reasoning, Tool Intelligence and Adaptive Assessment Engine
-(`$STRIX_HOME/nexus/dynamic_reasoning_engine.py`).
+(`$STRIX_CTF_HOME/nexus/dynamic_reasoning_engine.py`).
 
 Extends STRIX Phase 4.9 Unified CLI Security Tool Integration Engine with:
   - Section 2: 12-Question Dynamic Assessment Reasoning (concise auditable summaries, zero hidden CoT)
@@ -22,7 +22,6 @@ Extends STRIX Phase 4.9 Unified CLI Security Tool Integration Engine with:
 """
 
 from __future__ import annotations
-import os
 
 import hashlib
 import json
@@ -837,7 +836,7 @@ class IndependentEvidenceReviewer:
             try:
                 rp = p.resolve()
                 rs = str(rp)
-                strix_home = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent)
+                strix_home = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
                 _blocked_local = ("/etc", "/root", "/proc", "/sys", "/dev", str(strix_home / "config.json"), str(strix_home / "enterprise_p65_state" / "keys"), str(Path.home() / ".ssh"))
                 if p.exists() and not p.is_symlink() and not any(rs == bp or rs.startswith(bp + "/") for bp in _blocked_local):
                     in_scope_ok = True

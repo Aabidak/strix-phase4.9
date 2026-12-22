@@ -1,21 +1,20 @@
 #!/usr/bin/env python3
 """
 STRIX Phase 4.9 — Normalized Reference-Only Defensive Methodology Catalog
-(`$STRIX_HOME/nexus/phase49_reference_methodologies.py`).
+(`$STRIX_CTF_HOME/nexus/phase49_reference_methodologies.py`).
 
 Strictly separated from STRIX's 180 executable methodologies (`METHODOLOGY_BY_ID`):
   - Every entry is marked `reference_only=True`, `executable=False`, `autonomous_attack_permitted=False`.
-  - Binds exact immutable upstream commit SHAs from `$STRIX_HOME/research/phase49/manifests/phase49_repository_inventory.json`.
+  - Binds exact immutable upstream commit SHAs from `$STRIX_CTF_HOME/research/phase49/manifests/phase49_repository_inventory.json`.
   - Validates `related_defensive_methodologies` against STRIX's existing 180-methodology catalog.
 """
 from __future__ import annotations
-import os
 
 import json
 from pathlib import Path
 from typing import Any
 
-STRIX_ROOT = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent)
+STRIX_ROOT = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 INVENTORY_PATH = STRIX_ROOT / "research" / "phase49" / "manifests" / "phase49_repository_inventory.json"
 
 REQUIRED_13_REFERENCE_FIELDS = (
@@ -90,7 +89,7 @@ _RAW_SPECS: tuple[dict[str, Any], ...] = (
         "applicability_conditions": "AI responses, diagnostic dashboards, evidence archives, and observability logs handling PII or credentials.",
         "security_control_description": "Combine pattern recognizers, context keywords, checksum verification (Luhn/IBAN), and secret entropy checks to redact sensitive tokens prior to storage or presentation.",
         "evidence_requirements": "Verified presence of unredacted live credentials or validated PII (passing checksum/format rules) in persisted outputs or responses.",
-        "false_positive_considerations": "RFC 2606 example domains (example.com), documented vendor sample tokens (AKIA_EXAMPLE_PLACEHOLDER), or random non-Luhn numeric IDs.",
+        "false_positive_considerations": "RFC 2606 example domains (example.com), documented vendor sample tokens (AKIAIOSFODNN7EXAMPLE), or random non-Luhn numeric IDs.",
         "known_limitations": "Regex and checksum recognizers may miss unstructured free-form contextual PII without domain-specific entity dictionaries.",
         "cwe_mappings": ["CWE-200", "CWE-359", "CWE-532"],
         "relevant_security_standards": ["OWASP-LLM02:2025", "NIST-SP-800-122", "GDPR-Art-32"],
@@ -245,7 +244,7 @@ _RAW_SPECS: tuple[dict[str, Any], ...] = (
         "cwe_mappings": ["CWE-78", "CWE-89", "CWE-95", "CWE-295", "CWE-327", "CWE-502"],
         "relevant_security_standards": ["PyCQA-Bandit", "OWASP-ASVS-V5"],
         "remediation_guidance": "Use subprocess argument lists with shell=False, parameterized SQL queries, yaml.safe_load(), JSON instead of pickle, and SHA-256/Argon2id.",
-        "related_defensive_methodologies": ["command_injection", "sql_injection"],
+        "related_defensive_methodologies": ["command_injection_detection", "sql_injection"],
     },
     {
         "canonical_methodology_id": "REF-P49-CODE-014",
@@ -255,7 +254,7 @@ _RAW_SPECS: tuple[dict[str, Any], ...] = (
         "applicability_conditions": "Source trees, configuration files, environment templates, CI logs, and evidence artifacts.",
         "security_control_description": "Combine vendor token prefix regexes (AWS, GitHub, OpenAI, Google, Slack, PEM, JWT) with Shannon entropy thresholds and deterministic example/placeholder filters.",
         "evidence_requirements": "Exact file/line location, secret rule class, entropy score, and redacted SHA-256 fingerprint (never displaying raw credential cleartext).",
-        "false_positive_considerations": "Documented example placeholders (AKIA_EXAMPLE_PLACEHOLDER), public test fixtures, Git commit SHAs, or public key certificates.",
+        "false_positive_considerations": "Documented example placeholders (AKIAIOSFODNN7EXAMPLE), public test fixtures, Git commit SHAs, or public key certificates.",
         "known_limitations": "Offline regex/entropy scanning confirms credential format exposure, not whether a key remains active upstream (never probe third-party APIs without authorization).",
         "cwe_mappings": ["CWE-798", "CWE-312"],
         "relevant_security_standards": ["Gitleaks", "Yelp-detect-secrets", "OWASP-ASVS-V2.10"],

@@ -30,6 +30,7 @@ import csv
 import datetime
 import html
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -39,24 +40,91 @@ from .safety import redact_sensitive
 from .state import AssessmentStateStore
 
 PRINT_CSS = """
-@page { size: A4; margin: 18mm 16mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 9px; color: #64748b; } }
-body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: #0f172a; line-height: 1.5; font-size: 11px; margin: 0; padding: 18px; }
-h1 { color: #0f172a; border-bottom: 2px solid #0284c7; padding-bottom: 6px; font-size: 20px; margin-top: 0; }
-h2 { color: #1e293b; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; font-size: 14px; margin-top: 18px; }
-h3 { color: #334155; font-size: 12px; margin-top: 14px; }
-table { width: 100%; border-collapse: collapse; margin: 10px 0 14px; font-size: 10px; }
-th, td { border: 1px solid #cbd5e1; padding: 5px 7px; text-align: left; vertical-align: top; word-break: break-word; }
-th { background: #1e293b; color: #ffffff; font-weight: 700; }
+@page { size: A4; margin: 14mm 12mm 15mm 12mm; @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8.5px; color: #64748b; } }
+* { box-sizing: border-box; }
+body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; color: #0f172a; line-height: 1.46; font-size: 10.2px; margin: 0; padding: 0; }
+h1 { color: #0f172a; border-bottom: 2px solid #0284c7; padding-bottom: 5px; font-size: 17px; margin: 4px 0 8px; page-break-after: avoid; break-after: avoid; }
+h2 { color: #1e293b; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; font-size: 12.5px; margin: 13px 0 6px; page-break-after: avoid; break-after: avoid; }
+h3 { color: #334155; font-size: 11px; margin: 10px 0 5px; page-break-after: avoid; break-after: avoid; }
+p, li, td, th, blockquote, code, pre { overflow-wrap: anywhere; word-break: break-word; }
+table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 8px 0 12px; font-size: 9px; }
+thead { display: table-header-group; }
+tr { page-break-inside: avoid; break-inside: avoid; }
+th, td { border: 1px solid #cbd5e1; padding: 4.5px 5.5px; text-align: left; vertical-align: top; }
+th { background: #1e293b; color: #ffffff; font-weight: 700; font-size: 8.4px; }
 tr:nth-child(even) td { background: #f8fafc; }
-code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 9.5px; background: #f1f5f9; border-radius: 4px; }
-code { padding: 1px 4px; }
-pre { padding: 8px 10px; border: 1px solid #cbd5e1; white-space: pre-wrap; word-break: break-word; }
-blockquote { border-left: 3px solid #0284c7; background: #f0f9ff; margin: 10px 0; padding: 8px 12px; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8.4px; background: #f1f5f9; border-radius: 3px; }
+code { padding: 1px 3.5px; }
+pre { padding: 7px 9px; border: 1px solid #cbd5e1; border-left: 3px solid #0284c7; background: #f8fafc; white-space: pre-wrap; line-height: 1.36; }
+blockquote { border: 1px solid #bae6fd; border-left: 4px solid #0284c7; background: #f0f9ff; border-radius: 4px; margin: 8px 0; padding: 7px 11px; page-break-inside: avoid; break-inside: avoid; }
 """
 
 
+_UNSAFE_MD_URI_RE = re.compile(
+    r"(\]\(\s*)(?:javascript|vbscript|data\s*:\s*text/html)\s*:",
+    re.IGNORECASE,
+)
+_DANGEROUS_HTML_TAG_RE = re.compile(
+    r"<\s*/?\s*(?:script|iframe|object|embed|applet|base|form|meta|svg|math|link|style)\b",
+    re.IGNORECASE,
+)
+_DANGEROUS_EVENT_ATTR_RE = re.compile(
+    r"(\s+on[a-z]{1,24}\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+))",
+    re.IGNORECASE,
+)
+_DANGEROUS_HREF_ATTR_RE = re.compile(
+    r"(href|src|action|formaction)(\s*=\s*[\"']?\s*)(?:javascript|vbscript|data\s*:\s*text/html)\s*:",
+    re.IGNORECASE,
+)
+
+
+def sanitize_markdown_for_html(md_text: str) -> str:
+    """
+    Escape untrusted raw HTML outside fenced/inline code spans and block unsafe link schemes
+    so report content cannot inject executable scripts or raw HTML5 elements into HTML/PDF deliverables.
+    """
+    out: list[str] = []
+    in_fence = False
+    for line in (md_text or "").splitlines():
+        s = line.strip()
+        if s.startswith("```") or s.startswith("~~~"):
+            in_fence = not in_fence
+            out.append(line)
+            continue
+        if in_fence:
+            out.append(line)
+            continue
+        parts = re.split(r"(`[^`]+`)", line)
+        rebuilt: list[str] = []
+        for idx_p, part in enumerate(parts):
+            if idx_p % 2 == 1:
+                rebuilt.append(part)
+            else:
+                escaped = re.sub(r"<(?=[A-Za-z/!?])", "&lt;", part)
+                escaped = _UNSAFE_MD_URI_RE.sub(r"\1#blocked-unsafe-uri:", escaped)
+                rebuilt.append(escaped)
+        out.append("".join(rebuilt))
+    return "\n".join(out)
+
+
+def sanitize_rendered_html_fragment(html_body: str) -> str:
+    """Defense-in-depth filter outside <pre>/<code> blocks neutralizing active attributes or schemes."""
+    segments = re.split(r"(<pre\b[^>]*>.*?</pre>|<code\b[^>]*>.*?</code>)", html_body or "", flags=re.I | re.S)
+    out: list[str] = []
+    for idx_s, seg in enumerate(segments):
+        if idx_s % 2 == 1:
+            out.append(seg)
+        else:
+            cleaned = _DANGEROUS_HTML_TAG_RE.sub(lambda m: m.group(0).replace("<", "&lt;", 1), seg)
+            cleaned = _DANGEROUS_EVENT_ATTR_RE.sub("", cleaned)
+            cleaned = _DANGEROUS_HREF_ATTR_RE.sub(r"\1\2#blocked-unsafe-uri:", cleaned)
+            out.append(cleaned)
+    return "".join(out)
+
+
 def _md_to_html(title: str, md_text: str) -> str:
-    body = md_lib.markdown(md_text, extensions=["tables", "fenced_code"])
+    safe_md = sanitize_markdown_for_html(md_text)
+    body = sanitize_rendered_html_fragment(md_lib.markdown(safe_md, extensions=["tables", "fenced_code"]))
     return (
         f"<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         f"<title>{html.escape(title)}</title><style>{PRINT_CSS}</style></head>"
@@ -64,12 +132,20 @@ def _md_to_html(title: str, md_text: str) -> str:
     )
 
 
+def _offline_weasy_url_fetcher(url: str, *args: Any, **kwargs: Any) -> Any:
+    """Block all external/file URL fetching inside WeasyPrint (data: URIs only — SSRF/offline guard)."""
+    if str(url or "").lower().startswith("data:"):
+        from weasyprint import default_url_fetcher  # type: ignore
+
+        return default_url_fetcher(url, *args, **kwargs)
+    raise ValueError(f"Offline PDF renderer blocked non-data URL fetch: {str(url)[:96]}")
+
+
 def _html_to_pdf(html_str: str, pdf_path: Path) -> bool:
     try:
-        from weasyprint import HTML  # type: ignore
+        from enterprise.pdf_worker import render_pdf_isolated
 
-        HTML(string=html_str).write_pdf(str(pdf_path))
-        return True
+        return render_pdf_isolated(html_str, pdf_path)
     except Exception:
         return False
 
@@ -81,8 +157,9 @@ def _write_csv(path: Path, headers: list[str], rows: list[list[Any]]) -> None:
         for r in rows:
             safe_r = []
             for v in r:
-                s = str(v if v is not None else "")
-                if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+                s = redact_sensitive(str(v if v is not None else ""))
+                s_lstrip = s.lstrip(" ")
+                if s and (s[0] in ("=", "+", "-", "@", "\t", "\r") or (s_lstrip and s_lstrip[0] in ("=", "+", "-", "@", "\t", "\r"))):
                     s = "'" + s
                 safe_r.append(s)
             w.writerow(safe_r)
@@ -174,7 +251,28 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
     unverified = list(p08.get("unverified") or [])
     not_confirmed = list(p08.get("not_confirmed") or [])
     inconclusive = list(p08.get("inconclusive") or [])
-    fps = list(p08.get("false_positives") or [])
+    from .combined_findings_pdf import _humanize_fp_reason as _rep_humanize_fp
+
+    fps = []
+    for _fp_raw in (p08.get("false_positives") or []):
+        if not isinstance(_fp_raw, dict):
+            continue
+        _fp_norm = dict(_fp_raw)
+        _fp_norm.setdefault("finding_id", str(_fp_norm.get("id") or _fp_norm.get("finding_id") or "FND"))
+        _fp_norm.setdefault("original_severity", str(_fp_norm.get("severity") or "INFO").upper())
+        _ep_fp_r = str(_fp_norm.get("affected_endpoint") or _fp_norm.get("endpoint") or "").strip()
+        _fp_norm["endpoint"] = _ep_fp_r if _ep_fp_r not in ("", "/", "—") else str(_fp_norm.get("target") or "/")
+        _fp_norm.setdefault("title", str(_fp_norm.get("finding_id") or _fp_norm.get("id") or "Rejected Candidate"))
+        _raw_fp_rsn = str(
+            _fp_norm.get("fp_reason")
+            or _fp_norm.get("false_positive_reason")
+            or _fp_norm.get("rejection_reason")
+            or _fp_norm.get("false_positive_comment")
+            or _fp_norm.get("reason")
+            or ""
+        )
+        _fp_norm["reason"] = _rep_humanize_fp(_raw_fp_rsn, str(_fp_norm.get("observed_behavior") or ""))
+        fps.append(_fp_norm)
     awaiting_verification: list[dict[str, Any]] = list(p08.get("awaiting_verification") or [])
     _seen_av_ids = {str(x.get("id") or x.get("finding_id") or "") for x in awaiting_verification if isinstance(x, dict)}
     for _cand_av in (list(p08.get("all_findings") or []) + likely):
@@ -471,11 +569,11 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
                         f"- **Endpoint & Parameter:** `{f.get('method', 'GET')} {f.get('endpoint', '/')}` | **Parameter:** `{f.get('parameter') or 'N/A'}`\n"
                         f"- **Vulnerability Category / CWE / CVE:** `{f.get('vulnerability_category') or f.get('finding_class') or 'Security Control Weakness'}` | `{f.get('cwe') or 'N/A'}`" + (f" | `{f['cve']}`" if f.get("cve") else "") + "\n"
                         f"- **Methodology ID:** `{f.get('methodology_id') or 'unmapped'}` | **Discovery -> Verification Methodology:** `{f.get('discovery_methodology') or f.get('methodology_id') or 'unmapped'}` -> `{f.get('verification_methodology') or f.get('methodology_id') or 'unmapped'}` | **Validation Status:** `{f.get('validation_status') or f.get('classification', 'Confirmed')}` | **Lifecycle State:** `DISCOVERED -> INVESTIGATING -> VALIDATING -> {f.get('lifecycle_state', 'CONFIRMED')}`\n"
-                        f"- **Agent & Tool Execution Record:** Run `{((f.get('execution_info') or {}).get('run_id') or f.get('run_id') or eff_run_id or 'N/A')}` | Agent `{(f.get('agent_execution_record').get('agent') if isinstance(f.get('agent_execution_record'), dict) else (f.get('agent_execution_record') or 'native_strix'))}` | Tool `{(f.get('tool_execution_record').get('tool_used') if isinstance(f.get('tool_execution_record'), dict) else (f.get('tool_execution_record') or f.get('tool_used') or 'native_strix'))}` | Executed `{f.get('executed_at') or ((f.get('execution_info') or {}).get('executed_at') or 'N/A')}`\n"
+                        f"- **Agent & Tool Execution Record:** Run `{((f.get('execution_info') or {}).get('run_id') or f.get('run_id') or eff_run_id or 'Not recorded')}` | Agent `{(f.get('agent_execution_record').get('agent') if isinstance(f.get('agent_execution_record'), dict) else (f.get('agent_execution_record') or 'Not recorded'))}` | Tool `{(f.get('tool_execution_record').get('tool_used') if isinstance(f.get('tool_execution_record'), dict) else (f.get('tool_execution_record') or f.get('tool_used') or 'Not recorded'))}` | Executed `{f.get('executed_at') or ((f.get('execution_info') or {}).get('executed_at') or 'Not recorded')}`\n"
                         f"- **Evidence References:** " + (", ".join(f"`{er}`" for er in (f.get("evidence_refs") or ([f["evidence_id"]] if f.get("evidence_id") else []))) or "_None archived_") + (f" (SHA-256: `{f['evidence_sha256'][:16]}...`)" if f.get("evidence_sha256") else "") + "\n"
-                        f"- **AG-12 Independent Verification Provenance:** Status=`Confirmed (AG-12 Sealed)` | Verifier=`{((f.get('verification_provenance') or {}).get('verified_by') or f.get('verified_by') or 'AG-12')}` (`{((f.get('verification_provenance') or {}).get('verifier_role') or 'AG-12')}`) | Seal SHA-256=`{str((f.get('verification_provenance') or {}).get('seal_sha256') or f.get('verification_seal_sha256') or '')[:24]}...` | Verified At=`{((f.get('verification_provenance') or {}).get('verified_at') or f.get('verified_at') or 'N/A')}` | Limitations: `{((f.get('verification_provenance') or {}).get('limitations') or 'Verified within authorized scope.')}`\n"
+                        f"- **AG-12 Independent Verification Provenance:** Status=`Confirmed (AG-12 Sealed)` | Verifier=`{((f.get('verification_provenance') or {}).get('verified_by') or f.get('verified_by') or 'Unattributed')}` (`{((f.get('verification_provenance') or {}).get('verifier_role') or 'AG-12')}`) | Seal SHA-256=`{str((f.get('verification_provenance') or {}).get('seal_sha256') or f.get('verification_seal_sha256') or '—')[:24]}...` | Verified At=`{((f.get('verification_provenance') or {}).get('verified_at') or f.get('verified_at') or 'Not recorded')}` | Limitations: `{((f.get('verification_provenance') or {}).get('limitations') or 'None recorded')}`\n"
                         f"- **Confidence:** `{f.get('confidence', '')}` _(Explainable heuristic only; not standalone proof without reproducible evidence)_\n"
-                        f"- **Reproducibility:** `{((f.get('reproducibility') or {}).get('status') or 'reproducible')}` — {f.get('reproduction_steps') or f.get('reproduction_conditions') or f.get('poc_description', '')}\n"
+                        f"- **Reproducibility:** `{((f.get('reproducibility') or {}).get('status') or 'recorded')}` — {f.get('reproduction_steps') or f.get('reproduction_conditions') or f.get('poc_description') or '_No step-by-step reproduction text recorded._'}\n"
                         f"- **Technical Explanation:** {f.get('technical_explanation') or f.get('description', '')}\n"
                         f"- **Security Impact:** {f.get('security_impact', '')}\n"
                         f"- **Knowledge Base Citations:** " + (", ".join(f"`{c.get('doc_id')}` ({c.get('source')}): {c.get('title')}" for c in (f.get("kb_citations") or [])) or "_None matched_") + "\n"
@@ -518,6 +616,21 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
                             f.get("fp_reason") or "Requires secondary verification before confirming.",
                         ]
                         for f in (list(awaiting_verification) + list(likely) + list(unverified) + list(not_confirmed) + list(inconclusive))
+                    ],
+                ),
+                "## Eliminated / Rejected False Positives (Documented Below Verified Findings)",
+                _tbl(
+                    ["ID", "Original Severity", "Endpoint", "Title", "Verified By", "Rejection Rationale"],
+                    [
+                        [
+                            fp.get("finding_id") or fp.get("id", ""),
+                            str(fp.get("original_severity") or fp.get("severity") or "INFO").upper(),
+                            fp.get("endpoint") or "/",
+                            fp.get("title") or "",
+                            fp.get("verified_by") or ((fp.get("verification_provenance") or {}).get("verified_by")) or "Independent Verifier",
+                            fp.get("reason") or fp.get("fp_reason") or "Rejected during independent verification",
+                        ]
+                        for fp in fps
                     ],
                 ),
                 "## Knowledge Base Citations & Standards Traceability",
@@ -734,11 +847,38 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
                     ],
                 ),
                 "## Eliminated / Rejected False Positives",
-                _tbl(["ID", "Lifecycle", "Original Severity", "Endpoint", "Title", "Rejection Rationale"], [[fp["finding_id"], "FALSE POSITIVE", fp["original_severity"], fp["endpoint"], fp["title"], fp["reason"]] for fp in fps]),
+                _tbl(
+                    ["ID", "Lifecycle", "Original Severity", "Endpoint", "Title", "Rejection Rationale"],
+                    [
+                        [
+                            fp.get("finding_id") or fp.get("id") or "FND",
+                            "FALSE POSITIVE",
+                            str(fp.get("original_severity") or fp.get("severity") or "INFO").upper(),
+                            fp.get("endpoint") or fp.get("affected_endpoint") or "/",
+                            fp.get("title") or fp.get("finding_id") or fp.get("id") or "Rejected Candidate",
+                            fp.get("reason") or fp.get("fp_reason") or fp.get("false_positive_reason") or "Rejected during verification",
+                        ]
+                        for fp in fps
+                        if isinstance(fp, dict)
+                    ],
+                ),
             ]),
-            ["ID", "Lifecycle State", "Severity", "CVSS", "Affected Asset", "Method", "Endpoint", "Testing Methodology", "Title", "Confidence", "Remediation"],
-            [[f["id"], f.get("lifecycle_state", "CONFIRMED"), str(f.get("severity", "")).upper(), f.get("cvss", ""), f.get("affected_asset") or f.get("target", domain), f.get("method", "GET"), f.get("endpoint", "/"), f.get("testing_methodology", ""), f["title"], f.get("confidence", ""), f.get("remediation") or f.get("remediation_steps", "")] for f in confirmed],
-            {"confirmed": confirmed, "awaiting_verification": awaiting_verification, "false_positives": fps},
+            ["ID", "Lifecycle State", "Verification Status", "Severity", "CVSS", "Affected Asset", "Method", "Endpoint", "Testing Methodology", "Title", "Confidence", "Rationale / Remediation"],
+            (
+                [[f.get("id") or f.get("finding_id") or "FND", f.get("lifecycle_state", "CONFIRMED"), "Verified (Confirmed)", str(f.get("severity", "")).upper(), f.get("cvss", ""), f.get("affected_asset") or f.get("target", domain), f.get("method", "GET"), f.get("endpoint", "/"), f.get("testing_methodology", ""), f.get("title") or f.get("id") or "", f.get("confidence", ""), f.get("remediation") or f.get("remediation_steps", "")] for f in confirmed]
+                + [[f.get("id") or f.get("finding_id") or "FND", f.get("lifecycle_state", "UNVERIFIED"), f.get("validation_status") or f.get("classification", "Not Verified"), str(f.get("severity", "")).upper(), f.get("cvss", ""), f.get("affected_asset") or f.get("target", domain), f.get("method", "GET"), f.get("endpoint", "/"), f.get("testing_methodology") or f.get("methodology_id", ""), f.get("title") or f.get("id") or "", f.get("confidence", ""), f.get("fp_reason") or f.get("remediation") or "Pending independent verification"] for f in (list(awaiting_verification) + list(likely) + list(unverified) + list(not_confirmed))]
+                + [[f.get("id") or f.get("finding_id") or "FND", f.get("lifecycle_state", "INCONCLUSIVE"), "Inconclusive", str(f.get("severity", "")).upper(), f.get("cvss", ""), f.get("affected_asset") or f.get("target", domain), f.get("method", "GET"), f.get("endpoint", "/"), f.get("testing_methodology") or f.get("methodology_id", ""), f.get("title") or f.get("id") or "", f.get("confidence", ""), f.get("fp_reason") or f.get("validation_notes") or "Conflicting or insufficient proof"] for f in inconclusive]
+                + [[fp.get("finding_id") or fp.get("id") or "FND", "FALSE_POSITIVE", "False Positive (Rejected)", str(fp.get("original_severity") or fp.get("severity") or "INFO").upper(), fp.get("cvss", ""), fp.get("affected_asset") or fp.get("target", domain), fp.get("method", "GET"), fp.get("endpoint") or fp.get("affected_endpoint") or "/", fp.get("testing_methodology") or fp.get("methodology_id", ""), fp.get("title") or fp.get("finding_id") or fp.get("id") or "Rejected Candidate", fp.get("confidence", ""), fp.get("reason") or fp.get("fp_reason") or fp.get("false_positive_reason") or "Eliminated during independent verification"] for fp in fps if isinstance(fp, dict)]
+            ),
+            {
+                "confirmed": confirmed,
+                "awaiting_verification": awaiting_verification,
+                "likely": likely,
+                "unverified": unverified,
+                "not_confirmed": not_confirmed,
+                "inconclusive": inconclusive,
+                "false_positives": fps,
+            },
         ),
         (
             "09_Attack_Path_Analysis",
@@ -931,7 +1071,7 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
                     ["Initial Discoveries", di_metrics.get("initial_discoveries", 0)],
                     ["Findings Under Investigation", di_metrics.get("findings_under_investigation", 0)],
                     ["Follow-Up Tests Completed / Total", f"{di_metrics.get('followups_completed', 0)} / {di_metrics.get('followups_total', 0)}"],
-                    ["Follow-Up Tests Queued (incl. Native STRIX)", di_metrics.get("followups_queued", 0)],
+                    ["Follow-Up Verification Tests Queued", di_metrics.get("followups_queued", 0)],
                     ["Newly Discovered Findings (Depth >= 1)", di_metrics.get("newly_discovered_findings", 0)],
                     ["Confirmed / Likely / Unverified / Not Confirmed / Inconclusive", f"{di_metrics.get('confirmed_findings', 0)} / {di_metrics.get('likely_findings', 0)} / {di_metrics.get('unverified_findings', 0)} / {di_metrics.get('not_confirmed_findings', 0)} / {di_metrics.get('inconclusive_findings', 0)}"],
                     ["Investigation Depth Reached / Configured Max", f"{di_metrics.get('investigation_depth_reached', 0)} / {di_metrics.get('max_depth_configured', 3)}"],
@@ -1086,7 +1226,7 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
 
     generated: dict[str, list[str]] = {"markdown": [], "html": [], "pdf": [], "csv": [], "json": []}
     combined_md_parts: list[str] = [
-        f"# STRIX ENTERPRISE AUTONOMOUS VAPT — COMPLETE REPORT ({domain})\n\n"
+        f"# VULNERABILITY ASSESSMENT & FINDINGS — COMPLETE REPORT ({domain})\n\n"
         f"- **Project ID:** `{pid}` | **Generated:** `{now_str}`\n"
         f"- **Security Posture Grade:** `{p09.get('posture_grade', 'N/A')}` (`{score_disp}`) | **Coverage State:** `{cov_state}` (`{cov_pct}%`)\n\n---\n"
     ]
@@ -1117,15 +1257,45 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
         generated["json"].append(str(p_json))
 
     # Combined Executive + Technical Master PDF & HTML
-    combined_html = _md_to_html(f"Strix Enterprise VAPT Complete Report — {domain}", "\n".join(combined_md_parts))
+    combined_html = _md_to_html(f"Vulnerability Assessment & Findings Report — {domain}", "\n".join(combined_md_parts))
     comb_html_p = rep_root / "STRIX_ENTERPRISE_VAPT_COMPLETE_REPORT.html"
     comb_pdf_p = rep_root / "STRIX_ENTERPRISE_VAPT_COMPLETE_REPORT.pdf"
     comb_html_p.write_text(combined_html, encoding="utf-8")
     _html_to_pdf(combined_html, comb_pdf_p)
 
+    # Combined All-Findings PDF, HTML & Markdown (combines every individual finding file in the exact same format)
+    from .combined_findings_pdf import generate_combined_findings_pdf
+
+    all_findings_mirrors = [store.project_dir / "ALL_FINDINGS_COMBINED.pdf"]
+    if (store.project_dir / "vulnerabilities").is_dir():
+        all_findings_mirrors.append(store.project_dir / "vulnerabilities" / "ALL_FINDINGS_COMBINED.pdf")
+    comb_findings_res = generate_combined_findings_pdf(
+        store.project_dir,
+        output_pdf_path=rep_root / "ALL_FINDINGS_COMBINED.pdf",
+        output_html_path=rep_root / "ALL_FINDINGS_COMBINED.html",
+        output_md_path=rep_root / "ALL_FINDINGS_COMBINED.md",
+        mirror_pdf_paths=all_findings_mirrors,
+        false_positives_dir=store.project_dir / "false_positives",
+        fallback_false_positives=fps,
+        domain=domain,
+        project_id=pid,
+        run_id=eff_run_id,
+        fallback_findings=list(confirmed) + list(awaiting_verification) + list(likely) + list(unverified) + list(inconclusive) + list(not_confirmed),
+        skip_if_unchanged=False,
+    )
+    import shutil as _sh_ent
+    for _ent_fn in ("Enterprise_Vulnerability_Findings_Report.pdf", "Enterprise_Vulnerability_Findings_Report.md"):
+        _ent_src = rep_root / _ent_fn
+        if _ent_src.is_file():
+            try:
+                _sh_ent.copy2(_ent_src, store.project_dir / _ent_fn)
+            except OSError:
+                pass
+
     # Stamp explicit run-scoped report manifest & mirror into runs/<eff_run_id>/reports/
     # so previous-run reports can NEVER be misattributed as current-run results.
     is_partial_cov = str(rep_overall_status).upper() != "COMPLETED_FULL" or int(rep_counters_14.get("skipped") or 0) > 0
+    _all_non_fp_findings = list(confirmed) + list(awaiting_verification) + list(likely) + list(unverified) + list(inconclusive) + list(not_confirmed)
     report_manifest = {
         "schema_version": "strix-report-manifest-v1",
         "project_id": pid,
@@ -1141,8 +1311,12 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
         "coverage_state": cov_state,
         "coverage_pct": cov_pct,
         "is_partial_coverage": is_partial_cov,
-        "findings_count": len(confirmed) + len(likely) + len(unverified),
+        "findings_count": len(_all_non_fp_findings),
         "confirmed_count": len(confirmed),
+        "unverified_count": len(awaiting_verification) + len(likely) + len(unverified) + len(not_confirmed),
+        "inconclusive_count": len(inconclusive),
+        "false_positives_count": len(fps),
+        "total_documented_including_fp": len(_all_non_fp_findings) + len(fps),
         "executed_methodologies": int(rep_counters_14.get("executed") or 0),
         "skipped_methodologies": int(rep_counters_14.get("skipped") or 0),
         "blocked_methodologies": int(rep_counters_14.get("blocked") or 0),
@@ -1165,7 +1339,9 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
         else (store.load_dataset("nexus_independent_verifications", []) or [])
     )
     ver_by_fid = {str(v.get("target_id") or v.get("finding_id") or ""): v for v in ver_records if isinstance(v, dict)}
-    all_rep_findings = list(confirmed) + list(likely) + list(unverified)
+    all_rep_findings = list(_all_non_fp_findings) + [
+        {**fp, "classification": "false_positive"} for fp in fps if isinstance(fp, dict)
+    ]
     finding_provenance: list[dict[str, Any]] = []
     for fnd in all_rep_findings:
         fid = str(fnd.get("id") or fnd.get("finding_id") or "")
@@ -1195,6 +1371,21 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
             fp_obj = Path(fp_str)
             if fp_obj.is_file():
                 deliverable_hashes[f"{fmt_k}/{fp_obj.name}"] = _hl_prov.sha256(fp_obj.read_bytes()).hexdigest()
+    cli_tool_rep = generate_cli_tool_integration_deliverables(store)
+
+    for extra_p in (
+        comb_pdf_p,
+        Path(comb_findings_res["pdf_path"]) if comb_findings_res.get("pdf_path") else None,
+        Path(comb_findings_res["html_path"]) if comb_findings_res.get("html_path") else None,
+        Path(comb_findings_res["md_path"]) if comb_findings_res.get("md_path") else None,
+        Path(cli_tool_rep["md_path"]) if cli_tool_rep.get("md_path") else None,
+        Path(cli_tool_rep["html_path"]) if cli_tool_rep.get("html_path") else None,
+        Path(cli_tool_rep["pdf_path"]) if cli_tool_rep.get("pdf_path") else None,
+        Path(cli_tool_rep["json_path"]) if cli_tool_rep.get("json_path") else None,
+        Path(cli_tool_rep["workbook_path"]) if cli_tool_rep.get("workbook_path") else None,
+    ):
+        if extra_p is not None and extra_p.is_file():
+            deliverable_hashes[extra_p.name] = _hl_prov.sha256(extra_p.read_bytes()).hexdigest()
     _def_rc_schema_check = {"ok": False, "valid": False}
     try:
         from nexus.phase49_defensive_integrations import validate_structured_report_and_provenance
@@ -1254,7 +1445,119 @@ def generate_all_reports(store: AssessmentStateStore, *, run_id: str = "") -> di
         "counts": {k: len(v) for k, v in generated.items()},
         "combined_html": str(comb_html_p),
         "combined_pdf": str(comb_pdf_p) if comb_pdf_p.is_file() else "",
+        "all_findings_combined_pdf": str(comb_findings_res.get("pdf_path") or ""),
+        "all_findings_combined_html": str(comb_findings_res.get("html_path") or ""),
+        "all_findings_combined_md": str(comb_findings_res.get("md_path") or ""),
+        "cli_tool_integration_report": cli_tool_rep,
         "files": generated,
+    }
+
+
+def generate_cli_tool_integration_deliverables(
+    store: AssessmentStateStore,
+    *,
+    regression_results: list[dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    """
+    Section 14 Reporting & Excel Integration:
+    Generate standalone sanitized CLI Tool Integration reports (MD, HTML, PDF, JSON)
+    plus `STRIX_CLI_TOOL_INTEGRATION_WORKBOOK.xlsx` covering all 10 required tables
+    without altering the frozen 15-report / 35-sheet enterprise contract.
+    """
+    from nexus.cli_tool_engine import build_phase49_reporting_tables, get_phase49_cli_tool_dashboard_snapshot
+    from .workbook_builder import build_cli_tool_engine_workbook
+
+    rep_root = store.project_dir / "reports"
+    rep_root.mkdir(parents=True, exist_ok=True)
+    snap = get_phase49_cli_tool_dashboard_snapshot(store)
+    tables = build_phase49_reporting_tables(store, regression_results=regression_results)
+    cnt = snap.get("counters") or {}
+
+    sections_md: list[str] = [
+        f"# STRIX Phase 4.9 — Unified CLI Security Tool Integration Report ({redact_sensitive(str(snap.get('project_id') or ''))})\n",
+        "## Executive Counter Summary (DB-Backed)\n",
+        _tbl(
+            ["Metric", "Count / Value"],
+            [[k, v] for k, v in cnt.items()],
+        ),
+    ]
+
+    table_specs = [
+        ("1. Tool Inventory", "tool_inventory", ["tool_id", "display_name", "category", "installed_version", "executable_path", "execution_risk", "output_parser"]),
+        ("2. Tool Installation Status", "tool_installation_status", ["tool_id", "primary_status", "all_statuses", "enabled", "install_method", "is_deprecated", "maintained_alternatives"]),
+        ("3. Agent-to-Tool Mapping", "agent_to_tool_mapping", ["agent_id", "agent_name", "specialty", "capabilities", "configured_tools", "installed_tools"]),
+        ("4. Tool Execution History", "tool_execution_history", ["exec_id", "tool_name", "tool_version", "agent", "execution_mode", "target", "execution_status", "exit_code", "parser_status", "duration_ms", "started_at", "evidence_id"]),
+        ("5. Tool Errors", "tool_errors", ["record_id", "exec_id", "tool_id", "agent_id", "error_type", "detail", "timestamp"]),
+        ("6. Scope Decisions", "scope_decisions", ["exec_id", "tool_name", "agent", "target", "execution_mode", "scope_verified", "policy_decision", "timestamp"]),
+        ("7. Evidence Provenance", "evidence_provenance", ["canonical_id", "entity_type", "canonical_value", "discovered_by_tools", "discovered_by_agents", "execution_ids"]),
+        ("8. Verification Status", "verification_status", ["verification_id", "target_id", "original_agent", "verifier_agent", "independent_verified", "resulting_state", "seal_sha256"]),
+        ("9. Coverage Gaps", "coverage_gaps", ["gap_type", "area", "status", "missing_primary", "available_fallbacks"]),
+        ("10. Regression Test Results", "regression_test_results", ["suite", "status", "passed", "failed", "skipped", "duration_sec"]),
+    ]
+
+    for heading, tkey, cols in table_specs:
+        rows_list = tables.get(tkey) or []
+        sections_md.append(f"## {heading}\n")
+        sections_md.append(
+            _tbl(
+                cols,
+                [[redact_sensitive(str(r.get(c, ""))) for c in cols] for r in rows_list[:200]],
+            )
+        )
+
+    r_snap = snap.get("phase49_1_dynamic_reasoning") or {}
+    r_decs = r_snap.get("decisions") or []
+    r_hyps = r_snap.get("hypotheses") or []
+    r_cov = r_snap.get("standards_coverage") or []
+    sections_md.append("## 11. Phase 4.9.1 Reasoning & Decision Telemetry (Auditable Summaries)\n")
+    sections_md.append(
+        _tbl(
+            ["decision_id", "current_assessment_objective", "current_agent", "selected_methodology", "selected_tool", "concise_selection_rationale", "policy_decision", "tool_execution_status", "remaining_execution_budget", "coverage_progress", "verification_progress", "completion_state"],
+            [
+                [
+                    redact_sensitive(str(d.get(c, "")))
+                    for c in ("decision_id", "current_assessment_objective", "current_agent", "selected_methodology", "selected_tool", "concise_selection_rationale", "policy_decision", "tool_execution_status", "remaining_execution_budget", "coverage_progress", "verification_progress", "completion_state")
+                ]
+                for d in r_decs[:100]
+            ],
+        )
+    )
+    sections_md.append("## 12. Phase 4.9.1 Structured Hypotheses & 8-State Standards Coverage\n")
+    sections_md.append(
+        _tbl(
+            ["hypothesis_id", "associated_asset", "security_control_under_assessment", "applicable_methodology", "confidence_level", "verification_status", "final_disposition"],
+            [
+                [redact_sensitive(str(h.get(c, ""))) for c in ("hypothesis_id", "associated_asset", "security_control_under_assessment", "applicable_methodology", "confidence_level", "verification_status", "final_disposition")]
+                for h in r_hyps[:100]
+            ],
+        )
+    )
+    sections_md.append(
+        _tbl(
+            ["category_or_methodology", "coverage_state", "reason"],
+            [[redact_sensitive(str(c.get(k, ""))) for k in ("category_or_methodology", "coverage_state", "reason")] for c in r_cov[:100]],
+        )
+    )
+
+    md_text = "\n".join(sections_md)
+    md_p = rep_root / "CLI_TOOL_INTEGRATION_REPORT.md"
+    html_p = rep_root / "CLI_TOOL_INTEGRATION_REPORT.html"
+    pdf_p = rep_root / "CLI_TOOL_INTEGRATION_REPORT.pdf"
+    json_p = rep_root / "CLI_TOOL_INTEGRATION_REPORT.json"
+
+    md_p.write_text(md_text, encoding="utf-8")
+    html_str = _md_to_html("STRIX Phase 4.9 / 4.9.1 Dynamic Tool & Reasoning Report", md_text)
+    html_p.write_text(html_str, encoding="utf-8")
+    pdf_ok = _html_to_pdf(html_str, pdf_p)
+    json_p.write_text(json.dumps({"counters": cnt, "tables": tables, "dynamic_reasoning": r_snap}, indent=2) + "\n", encoding="utf-8")
+    wb_p = build_cli_tool_engine_workbook(store, regression_results=regression_results)
+
+    return {
+        "md_path": str(md_p),
+        "html_path": str(html_p),
+        "pdf_path": str(pdf_p) if pdf_ok and pdf_p.is_file() else "",
+        "json_path": str(json_p),
+        "workbook_path": str(wb_p),
     }
 
 
@@ -1319,3 +1622,120 @@ def run_offline_defensive_report_validations(
         results["container_or_k8s_config"] = r_cf
         all_ok = all_ok and bool(r_cf.get("ok"))
     return {"ok": all_ok, "validations": results}
+
+
+def export_validation_bundles(
+    store: AssessmentStateStore,
+    *,
+    records: list[Any] | None = None,
+    findings: list[dict[str, Any]] | None = None,
+    site_url: str = "https://localhost.local",
+) -> dict[str, str]:
+    """
+    Export redacted, AG-12-preserving validation artifacts (DefectDojo JSON,
+    Dradis CE XML v4, and OWASP ZAP passive XML) into `<project_dir>/reports/validation_bundles/`.
+    """
+    from nexus.evidence_contract import UnifiedEvidenceRecord, build_unified_evidence_record
+    from nexus.validation_integrations import (
+        DefectDojoIntegrationAdapter,
+        DradisCEAdapter,
+        OWASPZapEvidenceAdapter,
+    )
+
+    proj = store.load_project() or {}
+    pid = str(proj.get("project_id") or "PRJ-UNKNOWN")
+    rid = str((store.get_active_run_id() if hasattr(store, "get_active_run_id") else "") or "RUN-BUNDLE")
+    out_dir = Path(store.project_dir) / "reports" / "validation_bundles"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    f_rows = findings if findings is not None else (store.get_run_findings(rid) if rid and hasattr(store, "get_run_findings") else [])
+    rec_objs: list[UnifiedEvidenceRecord] = []
+    for item in (records or []):
+        if isinstance(item, UnifiedEvidenceRecord):
+            rec_objs.append(item)
+        elif isinstance(item, dict):
+            rec_objs.append(build_unified_evidence_record(
+                finding_id=str(item.get("finding_id") or "STRIX-0001"),
+                project_id=str(item.get("project_id") or pid),
+                session_id=str(item.get("session_id") or rid),
+                source_tool=str(item.get("source_tool") or "strix-enterprise"),
+                source_tool_version=str(item.get("source_tool_version") or "1.8.0"),
+                original_evidence_ref=str(item.get("original_evidence_ref") or "strix:state.db"),
+                authorized_env_ref=str(item.get("authorized_env_ref") or site_url),
+                expected_observation=str(item.get("expected_observation") or "Secure control behavior."),
+                actual_observation=str(item.get("actual_observation") or "Observed evidence recorded."),
+                recorded_procedure_ref=str(item.get("recorded_procedure_ref") or "strix_procedure"),
+                independent_reviewer_ref=str(item.get("independent_reviewer_ref") or "unassigned:ag12_review_pending"),
+                reproducibility_status=str(item.get("reproducibility_status") or "procedure_recorded_only"),
+                verification_status=str(item.get("verification_status") or "pending_review"),
+                review_limitations=str(item.get("review_limitations") or "Redacted bundle export."),
+                metadata=item.get("metadata") if isinstance(item.get("metadata"), dict) else {},
+            ))
+
+    dd_json_p = out_dir / "defectdojo_findings.json"
+    dd_payload = DefectDojoIntegrationAdapter().export_findings_for_defectdojo(f_rows, project_id=pid, session_id=rid)
+    dd_json_p.write_text(json.dumps(dd_payload, indent=2) + "\n", encoding="utf-8")
+
+    dradis_xml_p = out_dir / "dradis_ce_v4.xml"
+    dradis_xml = DradisCEAdapter().export_project_to_ce_xml(rec_objs, project_id=pid, node_label=f"{pid} ({site_url})")
+    dradis_xml_p.write_text(dradis_xml, encoding="utf-8")
+
+    zap_xml_p = out_dir / "owasp_zap_passive.xml"
+    zap_xml = OWASPZapEvidenceAdapter().export_passive_zap_xml(rec_objs, site_url=site_url)
+    zap_xml_p.write_text(zap_xml, encoding="utf-8")
+
+    return {
+        "bundle_dir": str(out_dir),
+        "defectdojo_json": str(dd_json_p),
+        "dradis_ce_xml": str(dradis_xml_p),
+        "zap_passive_xml": str(zap_xml_p),
+    }
+
+
+def export_sarif_210_report(store: AssessmentStateStore, *, run_id: str = "", out_path: Path | None = None) -> dict[str, Any]:
+    """
+    Phase 6.5 Native OASIS SARIF 2.1.0 Exporter honoring AG-12 verification status and 7-framework
+    compliance metadata without auto-promoting unverified candidates.
+    """
+    import sqlite3 as _sq3
+    from nexus.enterprise_p65.compliance_and_risk import (
+        assemble_enterprise_report,
+        export_report_to_sarif_210,
+    )
+
+    pid = str(getattr(store, "project_id", "") or Path(store.project_dir).name)
+    rows: list[dict[str, Any]] = []
+    if run_id and hasattr(store, "get_run_findings"):
+        rows = [dict(r) for r in (store.get_run_findings(run_id) or [])]
+    else:
+        dbp = Path(store.project_dir) / "state.db"
+        if dbp.is_file():
+            con = _sq3.connect(f"file:{dbp}?mode=ro", uri=True)
+            con.row_factory = _sq3.Row
+            try:
+                rows = [dict(r) for r in con.execute("SELECT * FROM run_findings").fetchall()]
+                if not rows:
+                    r_p08 = con.execute("SELECT payload_json FROM phase_datasets WHERE dataset_key='p08_validated_findings' ORDER BY rowid DESC LIMIT 1").fetchone()
+                    if r_p08 and r_p08["payload_json"]:
+                        parsed_p08 = json.loads(r_p08["payload_json"])
+                        if isinstance(parsed_p08, list):
+                            rows = [x for x in parsed_p08 if isinstance(x, dict)]
+            except Exception:
+                rows = []
+            finally:
+                con.close()
+    rep = assemble_enterprise_report(
+        project_id=pid,
+        scope={"project_id": pid, "project_dir": str(store.project_dir)},
+        findings=rows,
+    )
+    sarif = export_report_to_sarif_210(rep)
+    target_file = Path(out_path) if out_path else (Path(store.project_dir) / "reports" / "strix_findings.sarif")
+    target_file.parent.mkdir(parents=True, exist_ok=True)
+    target_file.write_text(json.dumps(sarif, indent=2) + "\n", encoding="utf-8")
+    return {
+        "sarif_path": str(target_file),
+        "results_count": len(sarif["runs"][0]["results"]),
+        "rules_count": len(sarif["runs"][0]["tool"]["driver"]["rules"]),
+        "executive_summary": rep["executive_summary"],
+    }

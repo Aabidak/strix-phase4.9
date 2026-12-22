@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-STRIX — PentAGI Deep Capability & Reliability Engine (`$STRIX_HOME/nexus/pentagi_engine.py`).
+STRIX — PentAGI Deep Capability & Reliability Engine (`$STRIX_CTF_HOME/nexus/pentagi_engine.py`).
 
 Native Python port of high-value multi-agent reliability, context-AST compaction, tool-call
 auto-repair, execution loop monitoring, delta subtask patching, anonymized procedural guide
@@ -1556,7 +1556,7 @@ def _default_guide_db_path() -> Path:
         if _TEST_GUIDE_TMPDIR is None:
             _TEST_GUIDE_TMPDIR = tempfile.TemporaryDirectory(prefix="strix_pentagi_guides_test_")
         return Path(_TEST_GUIDE_TMPDIR.name) / "pentagi_guides.db"
-    return Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "pentagi_guides.db"
+    return __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "pentagi_guides.db"
 
 
 class AnonymizedGuideStore:
@@ -2438,7 +2438,7 @@ def get_valid_native_skill_slugs(*, include_internal: bool = False, refresh: boo
       - When `include_internal=True`: includes all 77 bundled built-in slugs (including the
         10 internal `analysis`/`scan_modes`/`coordination` skills) plus custom skills.
     """
-    skills_root = Path(os.environ.get("STRIX_SKILLS_DIR") or (Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "skills"))
+    skills_root = Path(os.environ.get("STRIX_SKILLS_DIR") or (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "skills"))
     cache_key = (str(skills_root), bool(include_internal))
     if not refresh:
         hit, cached_val = _VALID_SKILLS_CACHE.get(cache_key)

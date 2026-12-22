@@ -18,6 +18,7 @@ import http.cookiejar
 import io
 import json
 import math
+import os
 import re
 import struct
 import time
@@ -65,6 +66,7 @@ class CTFIntelligenceNode:
         base_root: Path | None = None,
         tool_selector: CTFToolSelector | None = None,
         knowledge_engine: CTFKnowledgeEngine | None = None,
+        reasoner: Any | None = None,
     ) -> None:
         self.base_root = base_root or CTF_PROJECTS_ROOT
         self.tools = tool_selector or CTFToolSelector()
@@ -73,6 +75,7 @@ class CTFIntelligenceNode:
         self.planner = CTFStrategyPlanner()
         self.flag_detector = CTFFlagDetector()
         self.flag_validator = CTFResultValidator()
+        self.reasoner = reasoner
 
     def solve_challenge(self, spec: CTFChallengeSpec) -> dict[str, Any]:
         """Run the full 12-step autonomous CTF challenge lifecycle."""
@@ -353,6 +356,130 @@ class CTFIntelligenceNode:
                 break
             round_num += 1
 
+        # Optional bounded LLM artifact transform pass (never self-approves candidates)
+        llm_enabled = bool(getattr(spec, "ai_assist", False) or os.environ.get("STRIX_CTF_LLM_SOLVER") == "1")
+        if not valid_flag_found and not budget_stop_reason and llm_enabled and discovered_blobs:
+            try:
+                from intelligence.llm_reasoner import LLMSpecialistReasoner, execute_safe_transform_pipeline
+
+                active_reasoner = self.reasoner or LLMSpecialistReasoner()
+                max_ai_turns = max(1, min(2, int(getattr(spec, "ai_max_turns", 2) or 2)))
+                ai_profile = str(getattr(spec, "ai_profile", "BALANCED") or "BALANCED")
+                prior_attempts: list[str] = []
+                llm_telemetry: dict[str, Any] = {
+                    "enabled": True,
+                    "turns": 0,
+                    "tokens_used": 0,
+                    "providers_used": [],
+                    "models_used": [],
+                    "steps_applied": [],
+                    "rejected_steps": [],
+                    "solved_by_llm": False,
+                    "offline_fallback": False,
+                    "latency_ms": 0.0,
+                }
+                # Prioritize original raw artifact file reads over later speculative XOR/decode outputs
+                raw_file_blobs = [
+                    b for b in discovered_blobs
+                    if b[2] and b[1] in ("text_artifact_read", "artifact_file_read")
+                ]
+                seen_blob_keys: set[tuple[str, str]] = set()
+                sample_blobs: list[tuple[str, str, str]] = []
+                for b in raw_file_blobs:
+                    bk = (b[0], b[2][:200])
+                    if bk not in seen_blob_keys:
+                        seen_blob_keys.add(bk)
+                        sample_blobs.append(b)
+                if not sample_blobs and spec.artifact_paths:
+                    for ap in spec.artifact_paths[:4]:
+                        try:
+                            p_obj = Path(ap)
+                            if p_obj.is_file():
+                                txt = p_obj.read_bytes()[:65536].decode("utf-8", errors="ignore")
+                                if txt.strip():
+                                    sample_blobs.append((p_obj.name, "text_artifact_read", txt))
+                        except OSError:
+                            continue
+                for b in reversed(discovered_blobs):
+                    if len(sample_blobs) >= 4:
+                        break
+                    if b[2] and b[1] not in ("web_root_response", "description_inspection"):
+                        bk = (b[0], b[2][:200])
+                        if bk not in seen_blob_keys:
+                            seen_blob_keys.add(bk)
+                            sample_blobs.append(b)
+                if not sample_blobs:
+                    sample_blobs = discovered_blobs[-2:]
+                for turn_i in range(max_ai_turns):
+                    if valid_flag_found:
+                        break
+                    target_src, _target_meth, target_txt = sample_blobs[turn_i % len(sample_blobs)]
+                    prop = active_reasoner.propose_artifact_transform_pipeline(
+                        challenge_title=spec.title,
+                        challenge_description=spec.description,
+                        artifact_excerpt=target_txt[:2400],
+                        category=cat,
+                        difficulty=str(classification.get("estimated_difficulty") or "Intermediate"),
+                        prior_attempts=prior_attempts,
+                        max_steps=6,
+                        profile=ai_profile,
+                    )
+                    llm_telemetry["turns"] += 1
+                    llm_telemetry["tokens_used"] += int(prop.get("tokens_used") or 0)
+                    llm_telemetry["latency_ms"] = round(llm_telemetry["latency_ms"] + float(prop.get("latency_ms") or 0.0), 2)
+                    llm_telemetry["rejected_steps"].extend(prop.get("rejected_steps") or [])
+                    if prop.get("provider") and prop["provider"] not in llm_telemetry["providers_used"]:
+                        llm_telemetry["providers_used"].append(prop["provider"])
+                    if prop.get("model") and prop["model"] not in llm_telemetry["models_used"]:
+                        llm_telemetry["models_used"].append(prop["model"])
+                    if prop.get("offline_fallback") or not prop.get("steps"):
+                        llm_telemetry["offline_fallback"] = bool(prop.get("offline_fallback"))
+                        break
+
+                    pipe_res = execute_safe_transform_pipeline(target_txt, prop["steps"])
+                    llm_telemetry["steps_applied"].extend(pipe_res.get("steps_applied") or [])
+                    llm_telemetry["rejected_steps"].extend(pipe_res.get("rejected_steps") or [])
+                    prior_attempts.append(
+                        f"turn={turn_i + 1} steps={pipe_res.get('steps_applied')} ok={pipe_res.get('ok')} err={pipe_res.get('error')}"
+                    )
+                    if pipe_res.get("ok") and pipe_res.get("output_text"):
+                        out_txt = str(pipe_res["output_text"])
+                        decoded_blob = [(f"{target_src}:llm_pipe_t{turn_i + 1}", "llm_artifact_reasoning", out_txt)]
+                        discovered_blobs.extend(decoded_blob)
+                        new_cands = _scan_new_candidates(decoded_blob)
+                        got_real = False
+                        for nc in new_cands:
+                            vc = self.flag_validator.validate_candidate(nc, spec, http_opener=self._active_http_opener)
+                            store.upsert_flag_candidate(vc)
+                            for idx, ac in enumerate(all_candidates):
+                                if ac["candidate_id"] == vc["candidate_id"]:
+                                    all_candidates[idx] = vc
+                            if vc["validation_status"] == "VALID":
+                                valid_flag_found = True
+                                llm_telemetry["solved_by_llm"] = True
+                                got_real = True
+                            elif vc["validation_status"] == "CANDIDATE":
+                                got_real = True
+                        if got_real:
+                            tools_used_set.add("llm_artifact_reasoner")
+                            if "llm_artifact_reasoning" not in succeeded_strategies:
+                                succeeded_strategies.append("llm_artifact_reasoning")
+                        # Feed transformed output into next turn if another step is needed
+                        sample_blobs.append((f"{target_src}:t{turn_i + 1}", "llm_artifact_reasoning", out_txt))
+                store.store_evidence(
+                    spec.challenge_id,
+                    kind="llm_reasoning_telemetry",
+                    source="LLMSpecialistReasoner:artifact",
+                    content=json.dumps(llm_telemetry, indent=2),
+                )
+            except Exception as _llm_exc:
+                store.store_evidence(
+                    spec.challenge_id,
+                    kind="llm_reasoning_telemetry",
+                    source="LLMSpecialistReasoner:artifact",
+                    content=json.dumps({"enabled": True, "error": str(_llm_exc)[:240]}),
+                )
+
         # STEP 10 & 11: Dedicated Flag-Verification-Specialist (CTF-11) final pass over ALL candidates
         _record_challenge("VALIDATING_FLAGS", "active", category=cat, category_confidence=classification["confidence"], category_signals=classification["reasons"])
         if all_candidates:
@@ -491,6 +618,8 @@ class CTFIntelligenceNode:
 
         if strategy == "web_interactive_ctf_investigator":
             from .web_ctf_investigator import investigate_web_ctf
+            max_http = int(spec.budget.max_http_requests)
+            inv_cap = max(12, max_http - 12) if max_http >= 24 else max_http
             return investigate_web_ctf(
                 spec=spec,
                 store=store,
@@ -501,6 +630,8 @@ class CTFIntelligenceNode:
                 flag_detector=self.flag_detector,
                 flag_validator=self.flag_validator,
                 timeout=4.0,
+                investigator_http_cap=inv_cap,
+                reasoner=self.reasoner,
             )
         if strategy == "web_http_header_cookie_audit":
             return self._strat_web_headers_cookies(spec, store, task_id, specialist_id, counters)
@@ -547,6 +678,39 @@ class CTFIntelligenceNode:
         return blobs, used_tools, ev_ids, f"Unknown strategy '{strategy}'"
 
     # -- Web Strategies (STRICTLY within CTFScopePolicy.allowed_origins) --
+    def _safe_ctf_http_get_candidates(
+        self,
+        rel_or_url: str,
+        spec: CTFChallengeSpec,
+        store: CTFMemoryStore,
+        counters: dict[str, int],
+        *,
+        origin: str | None = None,
+        base_prefix: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        from .web_ctf_investigator import _compute_origin_and_prefix, _resolve_candidate_urls
+        if not spec.target_url:
+            return self._safe_ctf_http_get(rel_or_url, spec, store, counters, extra_headers=extra_headers)
+        if origin is None or base_prefix is None:
+            origin, base_prefix = _compute_origin_and_prefix(spec.target_url)
+        candidates = _resolve_candidate_urls(rel_or_url, spec.target_url, origin, base_prefix)
+        if not candidates:
+            return {"ok": False, "blocked": True, "reason": "forbidden_or_invalid_candidate", "status": 0, "final_url": "", "headers": {}, "cookies": [], "session_cookie_names": [], "body": ""}
+        last: dict[str, Any] = {"ok": False, "status": 0, "final_url": candidates[0], "headers": {}, "cookies": [], "session_cookie_names": [], "body": ""}
+        for cand_url in candidates:
+            ok_sc, why_sc = spec.scope.is_url_authorized(cand_url)
+            if not ok_sc:
+                last = {"ok": False, "blocked": True, "reason": why_sc, "status": 0, "final_url": cand_url, "headers": {}, "cookies": [], "session_cookie_names": [], "body": ""}
+                continue
+            r = self._safe_ctf_http_get(cand_url, spec, store, counters, extra_headers=extra_headers)
+            last = r
+            if r.get("reason") == "http_budget_exceeded":
+                return r
+            if r.get("status") != 404:
+                return r
+        return last
+
     def _safe_ctf_http_get(
         self,
         url: str,
@@ -555,11 +719,16 @@ class CTFIntelligenceNode:
         counters: dict[str, int],
         extra_headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
+        from .web_ctf_investigator import _FORBIDDEN_SUBPATHS
+        if not str(url or "").startswith(("http://", "https://")) and spec.target_url:
+            return self._safe_ctf_http_get_candidates(url, spec, store, counters, extra_headers=extra_headers)
+        if any(f in str(url or "") for f in _FORBIDDEN_SUBPATHS):
+            return {"ok": False, "blocked": True, "reason": "forbidden_instance_control", "status": 0, "final_url": url, "headers": {}, "body": ""}
         ok_sc, why_sc = spec.scope.is_url_authorized(url)
         if not ok_sc:
-            return {"ok": False, "blocked": True, "reason": why_sc, "status": 0, "headers": {}, "body": ""}
+            return {"ok": False, "blocked": True, "reason": why_sc, "status": 0, "final_url": url, "headers": {}, "body": ""}
         if counters["http_requests"] >= int(spec.budget.max_http_requests):
-            return {"ok": False, "blocked": True, "reason": "http_budget_exceeded", "status": 0, "headers": {}, "body": ""}
+            return {"ok": False, "blocked": True, "reason": "http_budget_exceeded", "status": 0, "final_url": url, "headers": {}, "body": ""}
         counters["http_requests"] += 1
         hdrs_out = {"User-Agent": "STRIX-CTF-Node/1.0", "Connection": "close", **(extra_headers or {})}
         sess_ck = str(getattr(spec.scope, "session_cookie", "") or "").strip()
@@ -607,7 +776,7 @@ class CTFIntelligenceNode:
     def _strat_web_robots_js(self, spec: CTFChallengeSpec, store: CTFMemoryStore, task_id: str, sid: str, counters: dict[str, int]):
         if not spec.target_url:
             return [], [], [], "No target_url supplied."
-        from .web_ctf_investigator import _compute_origin_and_prefix, _resolve_challenge_url
+        from .web_ctf_investigator import _compute_origin_and_prefix
         origin, base_prefix = _compute_origin_and_prefix(spec.target_url)
         blobs: list[tuple[str, str, str]] = []
         ev_ids: list[str] = []
@@ -628,14 +797,16 @@ class CTFIntelligenceNode:
         probed: list[str] = []
         idx = 0
         while idx < len(paths_to_check) and len(probed) < 8:
+            if counters["http_requests"] >= int(spec.budget.max_http_requests):
+                break
             rel = paths_to_check[idx]
             idx += 1
             if rel in probed:
                 continue
-            full_u = _resolve_challenge_url(rel, spec.target_url, origin, base_prefix)
-            if not full_u:
+            r = self._safe_ctf_http_get_candidates(rel, spec, store, counters, origin=origin, base_prefix=base_prefix)
+            if r.get("reason") == "forbidden_or_invalid_candidate":
                 continue
-            r = self._safe_ctf_http_get(full_u, spec, store, counters)
+            full_u = r.get("final_url") or rel
             probed.append(rel)
             if r.get("ok") and r.get("status") == 200 and r.get("body"):
                 ev = store.store_evidence(spec.challenge_id, "web_route_response", full_u, r["body"][:4000])
@@ -1056,41 +1227,51 @@ class CTFIntelligenceNode:
                             break
         return blobs, ["python3:re_static_deobfuscate"], ev_ids, f"Static RE deobfuscation recovered {len(blobs)} candidate string(s)."
 
-    # -- Network PCAP Analysis (`tshark`) --
+    # -- Network PCAP Analysis (`tshark` + pure-Python deep PCAP/PCAPNG analyzer) --
     def _strat_net_tshark(self, spec: CTFChallengeSpec, inspection: dict[str, Any], store: CTFMemoryStore, task_id: str, sid: str, counters: dict[str, int]):
         blobs: list[tuple[str, str, str]] = []
         used_tools: list[str] = []
         ev_ids: list[str] = []
-        if not self.tools.discover_tools()["tools"].get("tshark", {}).get("installed"):
-            return [], [], [], "tshark not installed."
+        tshark_ok = bool(self.tools.discover_tools()["tools"].get("tshark", {}).get("installed"))
         for art in inspection.get("artifacts") or []:
             if art["signature_kind"] not in ("pcap_le", "pcap_be", "pcapng"):
                 continue
             p = Path(art["path"])
-            for args in (
-                ["-r", str(p), "-T", "fields", "-e", "http.request.full_uri", "-e", "http.file_data", "-e", "dns.qry.name", "-e", "data.text", "-e", "data.data", "-e", "udp.payload", "-e", "tcp.payload"],
-                ["-r", str(p), "-q", "-z", "io,phs"],
-            ):
-                if counters["tool_calls"] >= spec.budget.max_tool_calls:
-                    break
-                counters["tool_calls"] += 1
-                tr = self.tools.run_safe_tool(tool_name="tshark", args=args, store=store, challenge_id=spec.challenge_id, task_id=task_id, specialist_id=sid, budget=spec.budget)
-                used_tools.append("tshark")
-                if tr.get("evidence_id"):
-                    ev_ids.append(tr["evidence_id"])
-                if tr.get("stdout"):
-                    blobs.append((f"{art['name']} [tshark]", "net_tshark_extract", tr["stdout"]))
-                    # Also hex-decode any data.data / udp.payload / tcp.payload hex tokens from tshark fields
-                    for tok in re.findall(r"\b(?:[0-9a-fA-F]{2}:?){8,256}\b", tr["stdout"]):
-                        hx = tok.replace(":", "")
-                        if len(hx) % 2 == 0:
-                            try:
-                                dec = bytes.fromhex(hx).decode("utf-8", errors="ignore")
-                                if any(c.isprintable() for c in dec):
-                                    blobs.append((f"{art['name']} [tshark_payload_hex]", "net_tshark_hex_payload", dec))
-                            except Exception:
-                                pass
-        return blobs, used_tools, ev_ids, f"Executed tshark extraction across PCAP artifacts ({len(blobs)} outputs)."
+            if tshark_ok:
+                for args in (
+                    ["-r", str(p), "-T", "fields", "-e", "http.request.full_uri", "-e", "http.file_data", "-e", "dns.qry.name", "-e", "data.text", "-e", "data.data", "-e", "udp.payload", "-e", "tcp.payload"],
+                    ["-r", str(p), "-q", "-z", "io,phs"],
+                ):
+                    if counters["tool_calls"] >= spec.budget.max_tool_calls:
+                        break
+                    counters["tool_calls"] += 1
+                    tr = self.tools.run_safe_tool(tool_name="tshark", args=args, store=store, challenge_id=spec.challenge_id, task_id=task_id, specialist_id=sid, budget=spec.budget)
+                    used_tools.append("tshark")
+                    if tr.get("evidence_id"):
+                        ev_ids.append(tr["evidence_id"])
+                    if tr.get("stdout"):
+                        blobs.append((f"{art['name']} [tshark]", "net_tshark_extract", tr["stdout"]))
+                        for tok in re.findall(r"\b(?:[0-9a-fA-F]{2}:?){8,256}\b", tr["stdout"]):
+                            hx = tok.replace(":", "")
+                            if len(hx) % 2 == 0:
+                                try:
+                                    dec = bytes.fromhex(hx).decode("utf-8", errors="ignore")
+                                    if any(c.isprintable() for c in dec):
+                                        blobs.append((f"{art['name']} [tshark_payload_hex]", "net_tshark_hex_payload", dec))
+                                except Exception:
+                                    pass
+            try:
+                from intelligence.category_analyzers import analyze_pcap_deep
+                pcap_res = analyze_pcap_deep(p.read_bytes(), p.name)
+                if pcap_res.get("ok"):
+                    used_tools.append("category_analyzers:pcap_deep")
+                    if pcap_res.get("observations"):
+                        ev = store.store_evidence(spec.challenge_id, "net_pcap_deep", p.name, json.dumps(pcap_res["observations"])[:1500])
+                        ev_ids.append(ev["evidence_id"])
+                    blobs.extend(pcap_res.get("blobs") or [])
+            except Exception:
+                pass
+        return blobs, used_tools, ev_ids, f"Executed PCAP extraction ({', '.join(sorted(set(used_tools))) or 'none'}) across PCAP artifacts ({len(blobs)} outputs)."
 
     # -- Phase 4.9 Enhanced Pro CTF Strategies (delegating to ctf_solvers_pro) --
     def _strat_web_jwt_source_api(self, spec: CTFChallengeSpec, inspection: dict[str, Any], prior_blobs: list[tuple[str, str, str]], store: CTFMemoryStore, task_id: str, sid: str, counters: dict[str, int]):
@@ -1099,19 +1280,17 @@ class CTFIntelligenceNode:
         used_tools = ["ctf_web_jwt_auditor"]
         ev_ids: list[str] = []
 
-        # Audit authorized common web CTF endpoints if target_url is supplied (path-prefix aware)
+        # Audit authorized common web CTF endpoints if target_url is supplied (RFC 3986-first + 404 fallback)
         if spec.target_url:
-            from .web_ctf_investigator import _compute_origin_and_prefix, _resolve_challenge_url
+            from .web_ctf_investigator import _compute_origin_and_prefix
             origin, base_prefix = _compute_origin_and_prefix(spec.target_url)
             probe_paths = ("/sitemap.xml", "/.well-known/security.txt", "/flag", "/secret", "/api", "/.env")
             for ep in probe_paths:
                 if counters["http_requests"] >= int(spec.budget.max_http_requests):
                     break
-                full_ep = _resolve_challenge_url(ep, spec.target_url, origin, base_prefix)
-                if not full_ep:
-                    continue
-                r = self._safe_ctf_http_get(full_ep, spec, store, counters)
+                r = self._safe_ctf_http_get_candidates(ep, spec, store, counters, origin=origin, base_prefix=base_prefix)
                 if r.get("ok") and r.get("status", 0) in (200, 206):
+                    full_ep = r.get("final_url") or ep
                     body = str(r.get("body") or "")
                     if body.strip():
                         ev = store.store_evidence(spec.challenge_id, f"web_probe_{ep.strip('/').replace('/','_') or 'root'}", full_ep, body[:4000])
@@ -1162,17 +1341,15 @@ class CTFIntelligenceNode:
         # Safe bounded HTTP surface discovery (OpenAPI, GraphQL schema, JS source maps, debug headers)
         discovered_eps: list[str] = []
         if spec.target_url:
-            from .web_ctf_investigator import _compute_origin_and_prefix, _resolve_challenge_url
+            from .web_ctf_investigator import _FORBIDDEN_SUBPATHS, _compute_origin_and_prefix, _resolve_candidate_urls
             origin, base_prefix = _compute_origin_and_prefix(spec.target_url)
             surface_paths = ["/openapi.json", "/swagger.json", "/graphql", "/api/debug", "/api/config", "/app.js.map", "/main.js.map"]
             for ep in surface_paths:
                 if counters["http_requests"] >= int(spec.budget.max_http_requests):
                     break
-                full_ep = _resolve_challenge_url(ep, spec.target_url, origin, base_prefix)
-                if not full_ep:
-                    continue
-                r = self._safe_ctf_http_get(full_ep, spec, store, counters)
+                r = self._safe_ctf_http_get_candidates(ep, spec, store, counters, origin=origin, base_prefix=base_prefix)
                 if r.get("ok") and r.get("status", 0) in (200, 206):
+                    full_ep = r.get("final_url") or ep
                     body = str(r.get("body") or "")
                     hdr_txt = "\n".join(f"{k}: {v}" for k, v in (r.get("headers") or {}).items())
                     ev = store.store_evidence(spec.challenge_id, "web_surface_probe", full_ep, f"{hdr_txt}\n\n{body[:3000]}")
@@ -1180,11 +1357,17 @@ class CTFIntelligenceNode:
                     blobs.append((full_ep, "web_ctf_deep_surface_audit", f"{hdr_txt}\n{body[:8000]}"))
                     texts.append((full_ep, f"{hdr_txt}\n{body[:8000]}"))
                 elif ep == "/graphql" and counters["http_requests"] < int(spec.budget.max_http_requests) and self._active_http_opener is not None:
-                    # Bounded POST introspection check on local/authorized GraphQL endpoint when enabled in scope
-                    g_url = full_ep
-                    ok_sc, _ = spec.scope.is_url_authorized(g_url)
-                    if ok_sc:
+                    # Bounded POST introspection check on local/authorized GraphQL endpoint with 404 fallback
+                    for g_url in _resolve_candidate_urls(ep, spec.target_url, origin, base_prefix):
+                        if counters["http_requests"] >= int(spec.budget.max_http_requests):
+                            break
+                        if any(f in g_url for f in _FORBIDDEN_SUBPATHS):
+                            continue
+                        ok_sc, _ = spec.scope.is_url_authorized(g_url)
+                        if not ok_sc:
+                            continue
                         counters["http_requests"] += 1
+                        g_status = 0
                         try:
                             g_req = urllib.request.Request(
                                 g_url,
@@ -1193,14 +1376,19 @@ class CTFIntelligenceNode:
                                 method="POST",
                             )
                             with self._active_http_opener.open(g_req, timeout=5) as gr:
+                                g_status = gr.status
                                 g_body = gr.read(32768).decode("utf-8", errors="ignore")
                                 if g_body.strip():
                                     ev = store.store_evidence(spec.challenge_id, "web_graphql_introspection", g_url, g_body[:3000])
                                     ev_ids.append(ev["evidence_id"])
                                     blobs.append((f"{g_url} [graphql]", "web_graphql_introspection", g_body[:8000]))
                                     texts.append((g_url, g_body[:8000]))
+                        except urllib.error.HTTPError as he:
+                            g_status = he.code
                         except Exception:
                             pass
+                        if g_status != 404:
+                            break
 
         for src, txt in list(dict.fromkeys(texts[:10] + texts[-35:])):
             if not txt:
@@ -1227,16 +1415,14 @@ class CTFIntelligenceNode:
 
         # Follow newly uncovered OpenAPI/JS endpoints within remaining HTTP budget
         if spec.target_url and discovered_eps:
-            from .web_ctf_investigator import _compute_origin_and_prefix, _resolve_challenge_url
+            from .web_ctf_investigator import _compute_origin_and_prefix
             origin, base_prefix = _compute_origin_and_prefix(spec.target_url)
             for ep in discovered_eps[:6]:
                 if counters["http_requests"] >= int(spec.budget.max_http_requests):
                     break
-                full_ep = _resolve_challenge_url(ep, spec.target_url, origin, base_prefix)
-                if not full_ep:
-                    continue
-                r = self._safe_ctf_http_get(full_ep, spec, store, counters)
+                r = self._safe_ctf_http_get_candidates(ep, spec, store, counters, origin=origin, base_prefix=base_prefix)
                 if r.get("ok") and r.get("status", 0) in (200, 206) and r.get("body"):
+                    full_ep = r.get("final_url") or ep
                     body = str(r["body"])
                     ev = store.store_evidence(spec.challenge_id, "web_discovered_api_route", full_ep, body[:3000])
                     ev_ids.append(ev["evidence_id"])
@@ -1260,7 +1446,7 @@ class CTFIntelligenceNode:
         return blobs, used_tools, ev_ids, f"Multi-file cross-correlation evaluated {len(spec.artifact_paths)} artifact(s) ({len(blobs)} match(es))."
 
     def _strat_crypto_pro_suite(self, spec: CTFChallengeSpec, inspection: dict[str, Any], prior_blobs: list[tuple[str, str, str]], store: CTFMemoryStore):
-        from .ctf_solvers_pro import parse_rsa_params_from_text, recursive_decode_text, solve_weak_rsa, vigenere_crib_solve, xor_crib_solve
+        from .ctf_solvers_pro import parse_rsa_params_from_text, recursive_decode_text, solve_weak_rsa, vigenere_crib_solve, vigenere_decrypt, xor_crib_solve
         blobs: list[tuple[str, str, str]] = []
         used_tools = ["ctf_crypto_pro_suite"]
         ev_ids: list[str] = []
@@ -1295,8 +1481,17 @@ class CTFIntelligenceNode:
             if 4 <= len(txt) <= 4096 and any(tag in src for tag in ("[zip[", "[tar:", "[gzip_content")):
                 raw_sources.append((src, txt.encode("latin-1", errors="ignore")))
 
-            # 2. Vigenere crib solver (only on non-substituted inputs to prevent cascading gibberish hallucinations)
-            if not any(tag in src for tag in ("(vigenere_crib", "(atbash)", "(caesar_", "(rot47)", "repeating_key_xor")):
+            # 2. Vigenere explicit key extraction + crib solver (only on non-substituted inputs to prevent cascading gibberish hallucinations)
+            if not any(tag in src for tag in ("(vigenere_crib", "(vigenere_key", "(atbash)", "(caesar_", "(rot47)", "repeating_key_xor")):
+                for km in re.finditer(r"\b(?:vigenere[_\s-]*key|keyword|key)\s*[:=]\s*['\"]?([A-Za-z]{2,32})['\"]?", txt, re.I):
+                    vkey = km.group(1)
+                    dec_full = vigenere_decrypt(txt, vkey)
+                    blobs.append((f"{src} (vigenere_key:{vkey})", f"vigenere_key:{vkey}", dec_full))
+                    for line in txt.splitlines():
+                        m_ct = re.search(r"\b(?:ct|ciphertext|enc|encoded|payload|msg|message)\s*[:=]\s*(.+)", line, re.I)
+                        if m_ct:
+                            ct_val = m_ct.group(1).strip().strip("'\"")
+                            blobs.append((f"{src} (vigenere_key:{vkey}:ct)", f"vigenere_key:{vkey}", vigenere_decrypt(ct_val, vkey)))
                 for vh in vigenere_crib_solve(txt)[:3]:
                     blobs.append((f"{src} ({vh['method']})", vh["method"], vh["decoded"]))
 
@@ -1342,6 +1537,19 @@ class CTFIntelligenceNode:
                 ev = store.store_evidence(spec.challenge_id, "crypto_xor_crib", src, f"{xh['method']}: {xh['decoded'][:500]}")
                 ev_ids.append(ev["evidence_id"])
                 blobs.append((f"{src} [{xh['method']}]", xh["method"], xh["decoded"]))
+
+        # 6. Extended category analyzers (AES companion-key, Base58, Baconian, Polybius, Affine, LCG)
+        try:
+            from intelligence.category_analyzers import analyze_crypto_artifacts
+            ext_res = analyze_crypto_artifacts([t for _, t in text_sources[:20]], raw_sources[:10])
+            if ext_res.get("ok"):
+                used_tools.append("category_analyzers:crypto")
+                if ext_res.get("observations"):
+                    ev = store.store_evidence(spec.challenge_id, "crypto_extended_summary", "category_analyzers", json.dumps(ext_res["observations"])[:1500])
+                    ev_ids.append(ev["evidence_id"])
+                blobs.extend(ext_res.get("blobs") or [])
+        except Exception:
+            pass
 
         return blobs, used_tools, ev_ids, f"Pro Crypto Suite ran multi-layer decode, XOR crib, Vigenere & RSA attacks ({len(blobs)} outputs)."
 
@@ -1396,6 +1604,20 @@ class CTFIntelligenceNode:
                     ev_ids.append(ev["evidence_id"])
                     blobs.append((f"{p.name} [WAV_LSB]", "stego_wav_lsb", aw["decoded"]))
 
+            # 6. Extended category analyzers (PNG IHDR height-mismatch / LSB, WAV Goertzel Morse)
+            try:
+                from intelligence.category_analyzers import analyze_forensics_or_stego_artifact
+                if raw.startswith((b"\x89PNG\r\n\x1a\n", b"RIFF")) or p.suffix.lower() in (".png", ".wav"):
+                    st_res = analyze_forensics_or_stego_artifact(p)
+                    if st_res.get("ok"):
+                        used_tools.append("category_analyzers:stego")
+                        if st_res.get("observations"):
+                            ev = store.store_evidence(spec.challenge_id, "stego_extended_summary", p.name, json.dumps(st_res["observations"])[:1500])
+                            ev_ids.append(ev["evidence_id"])
+                        blobs.extend(st_res.get("blobs") or [])
+            except Exception:
+                pass
+
         return blobs, used_tools, ev_ids, f"Pro Stego Suite inspected zero-width, whitespace, PNG chunks, multi-LSB & WAV ({len(blobs)} outputs)."
 
     def _strat_forensics_pro_deep(self, spec: CTFChallengeSpec, inspection: dict[str, Any], store: CTFMemoryStore):
@@ -1406,12 +1628,52 @@ class CTFIntelligenceNode:
 
         for ap in spec.artifact_paths:
             p = Path(ap)
-            res = extract_forensics_deep(p)
-            if res.get("findings"):
-                ev = store.store_evidence(spec.challenge_id, "forensics_deep_summary", p.name, json.dumps(res.get("findings"))[:1000])
-                ev_ids.append(ev["evidence_id"])
-            for label, content in res.get("blobs") or []:
-                blobs.append((f"{p.name} [{label}]", f"forensics_deep:{label}", content))
+            if p.is_file():
+                res = extract_forensics_deep(p)
+                if res.get("findings"):
+                    ev = store.store_evidence(spec.challenge_id, "forensics_deep_summary", p.name, json.dumps(res.get("findings"))[:1000])
+                    ev_ids.append(ev["evidence_id"])
+                for label, content in res.get("blobs") or []:
+                    blobs.append((f"{p.name} [{label}]", f"forensics_deep:{label}", content))
+            # Extended category analyzers (SQLite/WAL, .git, disk magic, OOXML, PDF FlateDecode, PNG/WAV, PCAPNG, cloud/IAM, BF/Ook!)
+            if p.exists():
+                try:
+                    from intelligence.category_analyzers import (
+                        analyze_forensics_or_stego_artifact,
+                        analyze_misc_artifact,
+                        analyze_pcap_deep,
+                        audit_cloud_container_config,
+                    )
+                    ext_f = analyze_forensics_or_stego_artifact(p)
+                    if ext_f.get("ok"):
+                        used_tools.append("category_analyzers:forensics")
+                        if ext_f.get("observations"):
+                            ev = store.store_evidence(spec.challenge_id, "forensics_extended_summary", p.name, json.dumps(ext_f["observations"])[:1500])
+                            ev_ids.append(ev["evidence_id"])
+                        blobs.extend(ext_f.get("blobs") or [])
+                    if p.is_file():
+                        raw_head = p.read_bytes()[:4]
+                        if raw_head in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4", b"\x0a\x0d\x0d\x0a") or p.suffix.lower() in (".pcap", ".pcapng"):
+                            pr = analyze_pcap_deep(p.read_bytes(), p.name)
+                            if pr.get("ok"):
+                                used_tools.append("category_analyzers:pcap_deep")
+                                blobs.extend(pr.get("blobs") or [])
+                        else:
+                            mr = analyze_misc_artifact(p)
+                            if mr.get("ok"):
+                                used_tools.append("category_analyzers:misc")
+                                if mr.get("observations"):
+                                    ev = store.store_evidence(spec.challenge_id, "misc_extended_summary", p.name, json.dumps(mr["observations"])[:1500])
+                                    ev_ids.append(ev["evidence_id"])
+                                blobs.extend(mr.get("blobs") or [])
+                            elif p.stat().st_size <= 262144:
+                                cfg_txt = p.read_text(encoding="utf-8", errors="ignore")
+                                cfg_r = audit_cloud_container_config(cfg_txt, p.name)
+                                if cfg_r.get("ok"):
+                                    used_tools.append("category_analyzers:cloud_config")
+                                    blobs.extend(cfg_r.get("blobs") or [])
+                except Exception:
+                    pass
         return blobs, used_tools, ev_ids, f"Pro Deep Forensics extracted magic/archive/PDF/SQLite/Git/PCAP data ({len(blobs)} outputs)."
 
     def _strat_re_pro_scripts(self, spec: CTFChallengeSpec, inspection: dict[str, Any], store: CTFMemoryStore):
@@ -1430,6 +1692,23 @@ class CTFIntelligenceNode:
                 ev_ids.append(ev["evidence_id"])
             for label, content in res.get("blobs") or []:
                 blobs.append((f"{p.name} [{label}]", f"re_pro:{label}", content))
+            # Extended static RE analyzers (.wasm, .class, .apk/.dex, .pyc, ELF Capstone XOR, esolang BF/Ook!)
+            try:
+                from intelligence.category_analyzers import analyze_misc_artifact, analyze_re_artifact
+                re_ext = analyze_re_artifact(p)
+                if re_ext.get("ok"):
+                    used_tools.append("category_analyzers:re")
+                    if re_ext.get("observations"):
+                        ev = store.store_evidence(spec.challenge_id, "re_extended_summary", p.name, json.dumps(re_ext["observations"])[:1500])
+                        ev_ids.append(ev["evidence_id"])
+                    blobs.extend(re_ext.get("blobs") or [])
+                if p.suffix.lower() in (".bf", ".b", ".ook"):
+                    mr = analyze_misc_artifact(p)
+                    if mr.get("ok"):
+                        used_tools.append("category_analyzers:misc")
+                        blobs.extend(mr.get("blobs") or [])
+            except Exception:
+                pass
         return blobs, used_tools, ev_ids, f"Pro RE static deobfuscator inspected .pyc/JS/byte arrays ({len(blobs)} outputs)."
 
     def _strat_pwn_pro_triage(self, spec: CTFChallengeSpec, inspection: dict[str, Any], store: CTFMemoryStore):
@@ -1448,6 +1727,20 @@ class CTFIntelligenceNode:
                 ev = store.store_evidence(spec.challenge_id, "pwn_elf_triage", p.name, summary[:2000])
                 ev_ids.append(ev["evidence_id"])
                 blobs.append((f"{p.name} [ELF_triage]", "pwn_binary_triage_helper", summary))
+            try:
+                from intelligence.category_analyzers import analyze_crash_dump_and_cyclic, analyze_re_artifact
+                if info.get("is_elf"):
+                    re_ext = analyze_re_artifact(p)
+                    if re_ext.get("ok"):
+                        used_tools.append("category_analyzers:elf_capstone")
+                        blobs.extend(re_ext.get("blobs") or [])
+                elif p.stat().st_size <= 262144:
+                    cd_res = analyze_crash_dump_and_cyclic(p.read_text(encoding="utf-8", errors="ignore"))
+                    if cd_res.get("ok"):
+                        used_tools.append("category_analyzers:crash_cyclic")
+                        blobs.extend(cd_res.get("blobs") or [])
+            except Exception:
+                pass
         return blobs, used_tools, ev_ids, f"Pro Binary/Pwn static triage profiled ELF mitigations & symbols ({len(blobs)} outputs)."
 
     def _strat_osint_pro_metadata(self, spec: CTFChallengeSpec, inspection: dict[str, Any], store: CTFMemoryStore):
@@ -1455,6 +1748,7 @@ class CTFIntelligenceNode:
         blobs: list[tuple[str, str, str]] = []
         used_tools = ["ctf_osint_metadata_intel"]
         ev_ids: list[str] = []
+        osint_items: list[tuple[str, bytes]] = []
 
         for ap in spec.artifact_paths:
             p = Path(ap)
@@ -1466,6 +1760,20 @@ class CTFIntelligenceNode:
                 ev = store.store_evidence(spec.challenge_id, "osint_metadata", p.name, summary[:2000])
                 ev_ids.append(ev["evidence_id"])
                 blobs.append((f"{p.name} [OSINT_meta]", "osint_metadata_intel", summary))
+            if p.stat().st_size <= 2_000_000:
+                osint_items.append((p.name, p.read_bytes()))
+        if osint_items:
+            try:
+                from intelligence.category_analyzers import convert_exif_gps_and_correlate
+                gps_res = convert_exif_gps_and_correlate(osint_items)
+                if gps_res.get("ok"):
+                    used_tools.append("category_analyzers:osint_gps")
+                    if gps_res.get("observations"):
+                        ev = store.store_evidence(spec.challenge_id, "osint_gps_correlation", "category_analyzers", json.dumps(gps_res["observations"])[:1500])
+                        ev_ids.append(ev["evidence_id"])
+                    blobs.extend(gps_res.get("blobs") or [])
+            except Exception:
+                pass
         return blobs, used_tools, ev_ids, f"Pro OSINT metadata intel extracted EXIF/PDF/indicators ({len(blobs)} outputs)."
 
     def _finalize_report(

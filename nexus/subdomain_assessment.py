@@ -4,7 +4,7 @@ PROJECT STRIX — Subdomain Discovery, Strict Scope Verification & Per-Subdomain
 (~/.strix/nexus/subdomain_assessment.py)
 
 Enhances STRIX's bug bounty & enterprise assessment workflow while preserving native
-`$STRIX_HOME/bin/strix.real` as the sole authoritative assessment execution engine:
+`$STRIX_CTF_HOME/bin/strix.real` as the sole authoritative assessment execution engine:
 
   1. Discovers subdomains via existing verified STRIX integrations (subfinder, passive intel,
      supplied candidates, and native recon outputs) with source attribution & SHA-256 evidence.
@@ -467,6 +467,18 @@ def discover_and_assess_subdomains(
     # Collect candidates as hostname -> {sources: set[str], explicit_url: str}
     cand_map: dict[str, dict[str, Any]] = {}
 
+    def _split_atomic_sources(raw_src: Any) -> list[str]:
+        tokens: list[str] = []
+        items = raw_src if isinstance(raw_src, (list, tuple, set)) else [raw_src]
+        for item in items:
+            for part in str(item or "").split(","):
+                clean = part.strip()
+                if clean and len(clean) <= 80 and clean not in tokens:
+                    tokens.append(clean)
+                    if len(tokens) >= 32:
+                        return tokens
+        return tokens
+
     def _add_cand(raw_val: str, source: str) -> None:
         val = str(raw_val or "").strip()
         if not val:
@@ -475,8 +487,9 @@ def discover_and_assess_subdomains(
         if not h:
             return
         rec = cand_map.setdefault(h, {"sources": [], "explicit_url": ""})
-        if source and source not in rec["sources"]:
-            rec["sources"].append(source)
+        for atomic_src in _split_atomic_sources(source):
+            if atomic_src not in rec["sources"] and len(rec["sources"]) < 32:
+                rec["sources"].append(atomic_src)
         if val.startswith(("http://", "https://")) and not rec["explicit_url"]:
             rec["explicit_url"] = parsed_url
 
@@ -734,20 +747,99 @@ def summarize_subdomain_inventory(assets: list[dict[str, Any]]) -> dict[str, Any
     }
 
 
+import ipaddress
+
+_NON_HOST_FILE_EXTS = {
+    "php", "js", "mjs", "cjs", "css", "html", "htm", "json", "xml", "yml", "yaml",
+    "txt", "md", "log", "bak", "old", "sql", "tar", "gz", "zip", "pdf", "csv", "py", "sh",
+}
+_RFC1123_HOST_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9/_-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}|localhost)(?![A-Za-z0-9._-])"
+)
+_IPV4_TOKEN_RE = re.compile(r"(?<![0-9.])((?:\d{1,3}\.){3}\d{1,3})(?![0-9.])")
+
+
+def extract_valid_hosts_from_text(raw: str) -> list[str]:
+    """
+    Extract valid RFC-1123 hostnames and IPv4/IPv6 literals from raw URLs or prose target strings
+    (e.g. `'world.planethoster.net (199.16.129.146)'` or `'a.example.com and subdomains b.example.com'`),
+    preferring domain names ahead of parenthetical resolved IP annotations and rejecting filenames.
+    """
+    s = str(raw or "").strip()
+    if not s:
+        return []
+    out_domains: list[str] = []
+    out_ips: list[str] = []
+
+    if "://" in s and " " not in s and "(" not in s:
+        try:
+            ph = (urllib.parse.urlparse(s).hostname or "").strip().lower().rstrip(".")
+            if ph:
+                try:
+                    ipaddress.ip_address(ph)
+                    return [ph]
+                except ValueError:
+                    if ph == "localhost" or ("." in ph and ph.rsplit(".", 1)[-1] not in _NON_HOST_FILE_EXTS):
+                        return [ph]
+        except ValueError:
+            pass
+
+    # Extract URLs embedded inside prose first
+    for um in re.findall(r"https?://[^\s,;)>\]]+", s, flags=re.I):
+        try:
+            uh = (urllib.parse.urlparse(um).hostname or "").strip().lower().rstrip(".")
+        except ValueError:
+            uh = ""
+        if uh:
+            try:
+                ipaddress.ip_address(uh)
+                if uh not in out_ips:
+                    out_ips.append(uh)
+            except ValueError:
+                if (uh == "localhost" or uh.rsplit(".", 1)[-1] not in _NON_HOST_FILE_EXTS) and uh not in out_domains:
+                    out_domains.append(uh)
+
+    for m in _RFC1123_HOST_TOKEN_RE.finditer(s):
+        cand = m.group(1).lower().rstrip(".")
+        tld = cand.rsplit(".", 1)[-1] if "." in cand else ""
+        if cand != "localhost" and tld in _NON_HOST_FILE_EXTS:
+            continue
+        if cand not in out_domains:
+            out_domains.append(cand)
+
+    for im in _IPV4_TOKEN_RE.finditer(s):
+        ip_cand = im.group(1)
+        try:
+            ipaddress.ip_address(ip_cand)
+            if ip_cand not in out_ips:
+                out_ips.append(ip_cand)
+        except ValueError:
+            continue
+
+    # Check bare bracketed or clean IPv6 literal
+    bare_h = s.split("/", 1)[0].strip()
+    if bare_h.startswith("[") and "]" in bare_h:
+        v6_cand = bare_h[1:bare_h.index("]")]
+        try:
+            ipaddress.ip_address(v6_cand)
+            if v6_cand not in out_ips:
+                out_ips.append(v6_cand)
+        except ValueError:
+            pass
+
+    return out_domains + out_ips
+
+
 def _extract_host_from_record(rec: dict[str, Any], default_host: str = "") -> str:
     for key in ("subdomain", "affected_host", "host", "affected_url", "target", "affected_asset", "surface", "url"):
         val = str(rec.get(key) or "").strip()
         if not val:
             continue
-        if "://" in val:
-            h = (urllib.parse.urlparse(val).hostname or "").lower().rstrip(".")
-            if h:
-                return h
-        elif "." in val and "/" not in val.split(":", 1)[0]:
-            h = val.split(":", 1)[0].lower().rstrip(".")
-            if h:
-                return h
-    return default_host.lower().rstrip(".")
+        hosts = extract_valid_hosts_from_text(val)
+        if hosts:
+            return hosts[0]
+    fallback = extract_valid_hosts_from_text(default_host)
+    return fallback[0] if fallback else default_host.lower().rstrip(".")
 
 
 def reconcile_native_results_to_subdomains(

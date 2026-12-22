@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 STRIX Phase 4.9 — Dependency-Aware Tool Scheduler & 9-State Independent Verification Engine
-(`$STRIX_HOME/nexus/cli_tool_scheduler.py`).
+(`$STRIX_CTF_HOME/nexus/cli_tool_scheduler.py`).
 
 Implements:
   - Section 11: Dependency-aware DAG scheduling, bounded concurrency, fair per-agent round-robin

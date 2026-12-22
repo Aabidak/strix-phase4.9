@@ -23,6 +23,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from collections import Counter
 from pathlib import Path
 
@@ -30,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import desktop_sync as ds  # noqa: E402
 
 DESKTOP_BASE = Path.home() / "Desktop" / "Strix-Reports"
+_PORTFOLIO_LOCK = threading.Lock()
 
 
 def _analyze_domain_dir(domain_dir: Path) -> dict | None:
@@ -141,16 +143,38 @@ def _analyze_domain_dir(domain_dir: Path) -> dict | None:
 
 
 def generate_portfolio(base_dir: Path = DESKTOP_BASE) -> dict:
+    with _PORTFOLIO_LOCK:
+        return _generate_portfolio_locked(base_dir)
+
+
+def _generate_portfolio_locked(base_dir: Path = DESKTOP_BASE) -> dict:
     base_dir.mkdir(parents=True, exist_ok=True)
     domains: list[dict] = []
-    for child in sorted(base_dir.iterdir()):
-        if not child.is_dir() or child.name.startswith("."):
-            continue
-        if not ((child / "run.json").is_file() or (child / "vulnerabilities.json").is_file()):
-            continue
-        rec = _analyze_domain_dir(child)
-        if rec:
-            domains.append(rec)
+    seen_dirs: set[Path] = set()
+    cat_names = set(getattr(ds, "REPORT_CATEGORY_DIRS", ("Web-Testing", "CTF-Findings", "Mobile-iOS-Testing")))
+
+    def _scan_dir_children(parent: Path, category_label: str = "") -> None:
+        if not parent.is_dir():
+            return
+        for child in sorted(parent.iterdir()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            if not category_label and child.name in cat_names:
+                _scan_dir_children(child, category_label=child.name)
+                continue
+            if not ((child / "run.json").is_file() or (child / "vulnerabilities.json").is_file()):
+                continue
+            r_child = child.resolve()
+            if r_child in seen_dirs:
+                continue
+            seen_dirs.add(r_child)
+            rec = _analyze_domain_dir(child)
+            if rec:
+                rec["category"] = category_label or "Uncategorized"
+                rec["rel_path"] = f"{category_label}/{child.name}" if category_label else child.name
+                domains.append(rec)
+
+    _scan_dir_children(base_dir)
 
     domains.sort(key=lambda d: (d["score"], -d["crit"], -d["high"], d["domain"]))
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -208,17 +232,18 @@ def generate_portfolio(base_dir: Path = DESKTOP_BASE) -> dict:
         "| :---: | :---: | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
     ]
     for d in domains:
+        rp = d.get("rel_path") or d["domain"]
         links = []
         if d["has_dashboard"]:
-            links.append(f"[Dashboard]({d['domain']}/ENTERPRISE_DASHBOARD.html)")
+            links.append(f"[Dashboard]({rp}/ENTERPRISE_DASHBOARD.html)")
         if d["has_summary"]:
-            links.append(f"[Summary]({d['domain']}/ENTERPRISE_ASSESSMENT_SUMMARY.md)")
+            links.append(f"[Summary]({rp}/ENTERPRISE_ASSESSMENT_SUMMARY.md)")
         if d["has_purple"]:
-            links.append(f"[Purple]({d['domain']}/PURPLE_TEAM_DEFENSE_AND_DETECTION.md)")
+            links.append(f"[Purple]({rp}/PURPLE_TEAM_DEFENSE_AND_DETECTION.md)")
         if d["has_compliance"]:
-            links.append(f"[Compliance]({d['domain']}/COMPLIANCE_AND_RISK_MATRIX.md)")
+            links.append(f"[Compliance]({rp}/COMPLIANCE_AND_RISK_MATRIX.md)")
         md.append(
-            f"| **{d['grade']}** | `{d['score']}` | `{d['domain']}` | `{d['status']}` | **{d['crit']}** | **{d['high']}** | {d['med']} | {d['low']} | {d['tier2']} | {d['fp']} | {' · '.join(links) or d['domain']} |"
+            f"| **{d['grade']}** | `{d['score']}` | `{d['domain']}` | `{d['status']}` | **{d['crit']}** | **{d['high']}** | {d['med']} | {d['low']} | {d['tier2']} | {d['fp']} | {' · '.join(links) or rp} |"
         )
 
     md.extend(["", "---", "", f"## 2. Enterprise P0 Immediate Remediation Queue (24–72h) · `{len(all_p0)}` item(s)", ""])
@@ -250,13 +275,15 @@ def generate_portfolio(base_dir: Path = DESKTOP_BASE) -> dict:
 
     dom_rows = []
     for d in domains:
+        rp = d.get("rel_path") or d["domain"]
+        cat_lbl = d.get("category") or ""
         gcol = "#06d6a0" if d["score"] >= 80 else ("#ffd166" if d["score"] >= 60 else "#ff4d6d")
-        dash_href = f"{d['domain']}/ENTERPRISE_DASHBOARD.html" if d["has_dashboard"] else f"{d['domain']}/README_SUMMARY.md"
+        dash_href = f"{rp}/ENTERPRISE_DASHBOARD.html" if d["has_dashboard"] else f"{rp}/README_SUMMARY.md"
         dom_rows.append(
             f"<tr>"
             f"<td><span class='grade' style='border-color:{gcol};color:{gcol}'>{e(d['grade'])}</span></td>"
             f"<td><code>{d['score']}/100</code></td>"
-            f"<td><b><a href='{e(dash_href)}'>{e(d['domain'])}</a></b><div class='muted'>{e(d['run_name'])}</div></td>"
+            f"<td><b><a href='{e(dash_href)}'>{e(d['domain'])}</a></b> <span class='tag'>{e(cat_lbl)}</span><div class='muted'>{e(d['run_name'])}</div></td>"
             f"<td><span class='tag'>{e(d['status'])}</span></td>"
             f"<td class='num crit'>{d['crit']}</td>"
             f"<td class='num high'>{d['high']}</td>"
@@ -294,7 +321,7 @@ def generate_portfolio(base_dir: Path = DESKTOP_BASE) -> dict:
 
     # Load Advanced Skill Ecosystem summary for Skill Management section
     skill_panel_html = ""
-    reg_file = Path(os.environ.get("STRIX_HOME") or (Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox") else Path(__file__).resolve().parent)) / "skill-registry" / "registry.json"
+    reg_file = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent))) / "skill-registry" / "registry.json"
     if reg_file.is_file():
         try:
             reg_data = json.loads(reg_file.read_text(encoding="utf-8", errors="ignore"))
@@ -628,15 +655,18 @@ def run_batch(targets_file: str, parallel: int, instruction: str) -> int:
     print(f"[Strix Batch] Launching authorized enterprise assessment across {len(targets)} target(s) (parallel={workers})...", flush=True)
 
     def _run_one(tgt: str) -> tuple[str, int]:
-        cmd = [str(Path(os.environ.get("STRIX_HOME") or Path.home() / ".strix-phase49") / "bin/strix"), "-n", "-t", tgt]
+        cmd = [__import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin/strix"), "-n", "-t", tgt]
         if instruction.strip():
             cmd.extend(["--instruction", instruction.strip()])
         print(f"[Strix Batch] START -> {tgt}", flush=True)
         env = dict(os.environ)
         env["STRIX_NO_HUD"] = "1"
         rc = subprocess.call(cmd, env=env)
-        summary = generate_portfolio(DESKTOP_BASE)
-        print(f"[Strix Batch] DONE  -> {tgt} (rc={rc}) | Portfolio Grade: {summary['org_grade']} ({summary['avg_score']}/100)", flush=True)
+        if workers <= 1:
+            summary = generate_portfolio(DESKTOP_BASE)
+            print(f"[Strix Batch] DONE  -> {tgt} (rc={rc}) | Portfolio Grade: {summary['org_grade']} ({summary['avg_score']}/100)", flush=True)
+        else:
+            print(f"[Strix Batch] DONE  -> {tgt} (rc={rc})", flush=True)
         return tgt, rc
 
     failures = 0

@@ -1,4 +1,4 @@
-"""STRIX Phase 4.9 — Enhanced CTF Intelligence Node Subsystem Package."""
+"""STRIX CTF v1.0.0 — Unified CTF Intelligence & Workspace Subsystem Package."""
 from .analyzer import CTFChallengeAnalyzer, CTFStrategyPlanner
 from .artifact_comprehension import CTF_10_CATEGORY_MATRIX, analyze_artifact_deep
 from .ctf_playbook import CTF_PLAYBOOK, format_playbook
@@ -47,17 +47,23 @@ from .node import CTFIntelligenceNode, get_ctf_dashboard_snapshot
 from .tool_selector import CTFToolSelector
 from .workspace_engine import (
     DEFAULT_SETTINGS,
+    OPERATING_PROFILES,
     TODO_STATES,
     CTFWorkspaceEngine,
     ask_ai_assistant,
     collect_resource_snapshot,
     detect_operating_mode,
+    get_intelligence_overview,
     load_strix_settings,
     query_router_status,
+    resolve_operating_profile,
     save_strix_settings,
 )
+from strix_paths import APP_NAME, APP_VERSION
 
 __all__ = [
+    "APP_NAME",
+    "APP_VERSION",
     "CTF_CATEGORIES",
     "CTF_CATEGORY_SUPPORT_TIERS",
     "CTF_PLAYBOOK",
@@ -68,6 +74,7 @@ __all__ = [
     "DEFAULT_CTF_FLAG_FORMATS",
     "DEFAULT_SETTINGS",
     "FLAG_STATES",
+    "OPERATING_PROFILES",
     "TODO_STATES",
     "CTFBudget",
     "CTFChallengeAnalyzer",
@@ -84,8 +91,10 @@ __all__ = [
     "ask_ai_assistant",
     "collect_resource_snapshot",
     "detect_operating_mode",
+    "get_intelligence_overview",
     "load_strix_settings",
     "query_router_status",
+    "resolve_operating_profile",
     "save_strix_settings",
     "analyze_elf_security",
     "cyclic_create",

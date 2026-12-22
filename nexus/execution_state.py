@@ -780,7 +780,7 @@ def reconcile_runtime_baseline_snapshot(
     `nexus.phase5.baseline_reconciler` (`verify_actual_baseline`, `reconcile_benchmark_files`).
     Never mutates production DBs or files; degrades gracefully on error.
     """
-    eff_root = _Path(root) if root is not None else _Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent)
+    eff_root = _Path(root) if root is not None else ___import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
     cache_key = (str(eff_root), bool(include_benchmarks))
     now_m = _time.monotonic()
     if not force_refresh and max_cache_age_sec > 0:

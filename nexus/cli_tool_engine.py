@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 STRIX Phase 4.9 — Unified CLI Security Tool Integration Engine
-(`$STRIX_HOME/nexus/cli_tool_engine.py`).
+(`$STRIX_CTF_HOME/nexus/cli_tool_engine.py`).
 
 Implements:
   - Section 3 & 5: Centralized 81-Tool Schema-Versioned Registry (v4.9.0) with all 23 fields.
@@ -59,7 +59,7 @@ from nexus.specialist_registry import (
 from nexus.tool_registry import ADAPTER_SCHEMAS, _isolated_env, _resolve_tool_binary, run_verified_defensive_tool
 
 REGISTRY_SCHEMA_VERSION = "4.9.0"
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent)
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 USER_BIN_TOOLS_DIR = STRIX_HOME / "bin-tools"
 TOOLS_VENV_BIN_DIR = STRIX_HOME / "tools-venv" / "bin"
 LOCAL_BIN_DIR = Path.home() / ".local" / "bin"
@@ -477,7 +477,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "alterx", "AlterX", "Category A",
-        candidates=["alterx", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/alterx")], install_method="go_install",
+        candidates=["alterx", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin-tools/alterx")], install_method="go_install",
         official_upstream="https://github.com/projectdiscovery/alterx",
         input_formats=["domain", "subdomain_list"], output_formats=["plain_text"],
         capabilities=["dns_analysis"], execution_risk="passive",
@@ -496,7 +496,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "puredns", "PureDNS", "Category A",
-        candidates=["puredns", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/puredns")], install_method="go_install",
+        candidates=["puredns", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin-tools/puredns")], install_method="go_install",
         official_upstream="https://github.com/d3mondev/puredns",
         input_formats=["domain", "host_list"], output_formats=["plain_text"],
         capabilities=["dns_analysis"], execution_risk="medium",
@@ -597,7 +597,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "gau", "GAU (GetAllUrls)", "Category C",
-        candidates=["gau", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/gau")], install_method="go_install",
+        candidates=["gau", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin-tools/gau")], install_method="go_install",
         official_upstream="https://github.com/lc/gau",
         input_formats=["domain"], output_formats=["plain_text", "json"],
         capabilities=["historical_url_analysis"], execution_risk="passive",
@@ -658,7 +658,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "urlfinder", "URLFinder", "Category C",
-        candidates=["urlfinder", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/urlfinder")], install_method="go_install",
+        candidates=["urlfinder", "$STRIX_CTF_HOME/bin-tools/urlfinder"], install_method="go_install",
         official_upstream="https://github.com/projectdiscovery/urlfinder",
         input_formats=["domain"], output_formats=["jsonl", "plain_text"],
         capabilities=["historical_url_analysis"], execution_risk="passive",
@@ -936,7 +936,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "jwt_tool", "JWT Tool", "Category F",
-        candidates=["jwt_tool", "$HOME/.local/bin/jwt_tool", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "tools/jwt_tool/jwt_tool.py")],
+        candidates=["jwt_tool", "~/.local/bin/jwt_tool", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "tools/jwt_tool/jwt_tool.py")],
         install_method="git_venv",
         official_upstream="https://github.com/ticarpi/jwt_tool",
         input_formats=["jwt_token", "url"], output_formats=["plain_text"],
@@ -1007,7 +1007,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "grpcurl", "gRPCurl", "Category F",
-        candidates=["grpcurl", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/grpcurl")], install_method="go_install",
+        candidates=["grpcurl", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin-tools/grpcurl")], install_method="go_install",
         official_upstream="https://github.com/fullstorydev/grpcurl",
         input_formats=["grpc_host_port", "proto_file"], output_formats=["json", "plain_text"],
         capabilities=["api_assessment"], execution_risk="low",
@@ -1120,7 +1120,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "semgrep", "Semgrep", "Category H",
-        candidates=["semgrep", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "tools-venv/bin/semgrep"), str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "tools-venv/bin/pysemgrep")],
+        candidates=["semgrep", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "tools-venv/bin/semgrep"), __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "tools-venv/bin/pysemgrep")],
         install_method="venv_or_pipx",
         official_upstream="https://github.com/semgrep/semgrep",
         input_formats=["local_dir", "source_file"], output_formats=["json", "sarif", "plain_text"],
@@ -1130,7 +1130,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "bandit", "Bandit", "Category H",
-        candidates=["bandit", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "tools-venv/bin/bandit")],
+        candidates=["bandit", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "tools-venv/bin/bandit")],
         install_method="venv_or_apt",
         official_upstream="https://github.com/PyCQA/bandit",
         input_formats=["local_dir", "python_file"], output_formats=["json", "sarif", "csv", "xml", "plain_text"],
@@ -1149,7 +1149,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "grype", "Grype", "Category H",
-        candidates=["grype", "$HOME/.local/bin/grype"],
+        candidates=["grype", "~/.local/bin/grype"],
         install_method="release_binary",
         official_upstream="https://github.com/anchore/grype",
         input_formats=["local_dir", "sbom"], output_formats=["json", "sarif", "plain_text"],
@@ -1159,7 +1159,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "osv_scanner", "OSV-Scanner", "Category H",
-        candidates=["osv-scanner", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/osv-scanner")],
+        candidates=["osv-scanner", "$STRIX_CTF_HOME/bin-tools/osv-scanner"],
         install_method="go_or_release_binary",
         official_upstream="https://github.com/google/osv-scanner",
         input_formats=["local_dir", "lockfile", "sbom"], output_formats=["json", "sarif", "plain_text"],
@@ -1183,7 +1183,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "gf", "GF (Grep Patterns Wrapper)", "Category I",
-        candidates=["gf", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/gf")],
+        candidates=["gf", "$STRIX_CTF_HOME/bin-tools/gf"],
         install_method="go_install",
         official_upstream="https://github.com/tomnomnom/gf",
         input_formats=["plain_text_stdin", "file_list"], output_formats=["plain_text"],
@@ -1203,7 +1203,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "anew", "Anew", "Category I",
-        candidates=["anew", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/anew")],
+        candidates=["anew", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin-tools/anew")],
         install_method="go_install",
         official_upstream="https://github.com/tomnomnom/anew",
         input_formats=["plain_text_stdin"], output_formats=["plain_text"],
@@ -1214,7 +1214,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "unfurl", "Unfurl", "Category I",
-        candidates=["unfurl", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/unfurl")],
+        candidates=["unfurl", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin-tools/unfurl")],
         install_method="go_install",
         official_upstream="https://github.com/tomnomnom/unfurl",
         input_formats=["url_list_stdin"], output_formats=["plain_text", "json"],
@@ -1235,7 +1235,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "notify", "Notify", "Category I",
-        candidates=["notify", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/notify")],
+        candidates=["notify", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin-tools/notify")],
         install_method="go_install",
         official_upstream="https://github.com/projectdiscovery/notify",
         input_formats=["plain_text_stdin"], output_formats=["plain_text"],
@@ -1257,7 +1257,7 @@ RAW_81_TOOL_BLUEPRINTS: list[dict[str, Any]] = [
     ),
     _spec(
         "ripgrep", "Ripgrep (rg)", "Category I",
-        candidates=["rg", "ripgrep", str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools/rg")],
+        candidates=["rg", "ripgrep", __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin-tools/rg")],
         install_method="apt_deb_userspace",
         official_upstream="https://github.com/BurntSushi/ripgrep",
         input_formats=["local_dir", "file"], output_formats=["jsonl", "plain_text"],

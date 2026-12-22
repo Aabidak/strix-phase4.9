@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 STRIX Phase 4.9 — Structured Multi-Format Output Parsers & 12-Record / 13-Entity Normalizer
-(`$STRIX_HOME/nexus/cli_tool_parsers.py`).
+(`$STRIX_CTF_HOME/nexus/cli_tool_parsers.py`).
 
 Supports:
   - Input formats: JSON, JSONL, XML (XXE-hardened), CSV, Plain Text, SARIF, Tool-Specific Structured

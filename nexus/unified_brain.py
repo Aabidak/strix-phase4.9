@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 STRIX Phase 4.1 — Unified Expert Brain Orchestration Facade
-(`$STRIX_HOME/nexus/unified_brain.py`).
+(`$STRIX_CTF_HOME/nexus/unified_brain.py`).
 
 Design invariants (Strict Consolidation — NOT a Competing Engine):
   - Single authoritative orchestration facade reusing STRIX's existing proven modules:
@@ -22,10 +22,11 @@ Design invariants (Strict Consolidation — NOT a Competing Engine):
 """
 
 from __future__ import annotations
-import os
 
+import functools
 import hashlib
 import json
+import os
 import re
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -76,6 +77,38 @@ class DecisionRecord:
         return asdict(self)
 
 
+class _ClassOrInstanceMethod:
+    """Descriptor allowing class-level pure calls and instance-level state-updating calls."""
+
+    def __init__(self, func: Any) -> None:
+        self.func = func
+        self.__name__ = getattr(func, "__name__", "method")
+        self.__doc__ = getattr(func, "__doc__", None)
+        self.__module__ = getattr(func, "__module__", __name__)
+
+    def __get__(self, instance: Any, owner: Any = None) -> Any:
+        def _dispatch(
+            exec_rec: dict[str, Any],
+            *,
+            security_property: str = "",
+            probe_token: str = "",
+            record_decision: bool = False,
+        ) -> dict[str, Any]:
+            return self.func(
+                instance,
+                exec_rec,
+                security_property=security_property,
+                probe_token=probe_token,
+                record_decision=record_decision,
+            )
+
+        _dispatch.__name__ = self.__name__
+        _dispatch.__qualname__ = f"{getattr(owner, '__name__', 'UnifiedBrain')}.{self.__name__}"
+        _dispatch.__doc__ = self.__doc__
+        _dispatch.__module__ = self.__module__
+        return _dispatch
+
+
 class UnifiedBrain:
     """
     Single authoritative orchestration facade over STRIX's existing intelligence,
@@ -85,15 +118,27 @@ class UnifiedBrain:
     def __init__(
         self,
         store: AssessmentStateStore,
-        manifest: ScopeManifest,
+        manifest: ScopeManifest | None = None,
         *,
         run_id: str = "",
         mode: str = "vapt",
     ) -> None:
         self.store = store
-        self.manifest = manifest
         proj = store.load_project() or {}
-        self.project_id = str(proj.get("project_id") or store.project_dir.name)
+        if manifest is None:
+            saved_m = proj.get("manifest")
+            if isinstance(saved_m, dict) and saved_m:
+                manifest = ScopeManifest.from_dict(saved_m)
+            else:
+                manifest = ScopeManifest(
+                    project_id=str(proj.get("project_id") or store.project_dir.name),
+                    target_id=str(proj.get("target_id") or "TRG-DEFAULT"),
+                    primary_domain=str(proj.get("primary_domain") or ""),
+                    seed_url=str(proj.get("seed_url") or ""),
+                    authorized_subdomains=list(proj.get("authorized_subdomains") or []),
+                )
+        self.manifest = manifest
+        self.project_id = str(proj.get("project_id") or getattr(manifest, "project_id", "") or store.project_dir.name)
         self.run_id = str(run_id or "").strip()
         self.mode = mode if mode in VALID_OPERATING_MODES else "vapt"
         self.kg = KnowledgeGraph(store.db_path)
@@ -261,12 +306,14 @@ class UnifiedBrain:
     def record_negative_knowledge(
         self,
         *,
-        kind: str,
-        subject_id: str,
-        endpoint: str,
-        reason: str,
-        agent_name: str,
+        kind: str = "disproved_hypothesis",
+        subject_id: str = "",
+        endpoint: str = "/",
+        reason: str = "",
+        agent_name: str = "AG-04",
         counterevidence_refs: list[str] | None = None,
+        vuln_class: str = "",
+        evidence_refs: list[str] | None = None,
         methodology_id: str = "",
         tech_stack: list[str] | None = None,
         ttl_seconds: float = 86400.0,
@@ -278,6 +325,10 @@ class UnifiedBrain:
         Record evidence-backed negative knowledge (disproved hypothesis, rejected candidate,
         or inapplicable methodology) to prevent redundant low-value re-testing.
         """
+        if not subject_id:
+            subject_id = f"{vuln_class or kind}:{endpoint}"
+        if counterevidence_refs is None and evidence_refs is not None:
+            counterevidence_refs = evidence_refs
         entry = {
             "negative_id": f"NEG-{hashlib.sha256(f'{self.run_id}:{kind}:{subject_id}:{endpoint}'.encode()).hexdigest()[:10].upper()}",
             "kind": str(kind)[:48],
@@ -336,21 +387,85 @@ class UnifiedBrain:
     # ------------------------------------------------------------------
     # 3. Single Authoritative Shared Investigation Context
     # ------------------------------------------------------------------
-    def build_shared_context(self) -> dict[str, Any]:
-        """Build one coherent, evidence-backed context shared across coordinator & all specialists."""
-        from nexus.endpoint_intelligence import EndpointIntelligenceManager
-        from nexus.task_planner import compute_verification_budget_reservation
+    def _summarize_phase5_srg(self, srg: Any = None) -> dict[str, Any]:
+        try:
+            g = srg if srg is not None else self.get_or_create_security_relationship_graph()
+            integ = g.validate_integrity()
+            paths = g.analyze_defensive_risk_paths()
+            type_counts = dict(integ.get("node_types_present") or {})
+            return {
+                "assessment_id": getattr(g, "assessment_id", self.project_id),
+                "node_count": int(integ.get("node_count") or 0),
+                "edge_count": int(integ.get("edge_count") or 0),
+                "verified_findings_count": int(type_counts.get("VERIFIED_FINDING", 0)),
+                "candidate_nodes_count": int(type_counts.get("VULNERABILITY_CANDIDATE", 0)),
+                "defensive_risk_paths_count": len(paths),
+                "confirmed_risk_paths_count": sum(1 for p in paths if p.get("confirmed_weakness")),
+                "integrity_valid": bool(integ.get("valid", True)),
+            }
+        except Exception:
+            return {
+                "assessment_id": self.project_id,
+                "node_count": 0,
+                "edge_count": 0,
+                "verified_findings_count": 0,
+                "candidate_nodes_count": 0,
+                "defensive_risk_paths_count": 0,
+                "confirmed_risk_paths_count": 0,
+                "integrity_valid": False,
+            }
 
+    def _summarize_phase5_ledger(self, ledger: Any = None) -> dict[str, Any]:
+        try:
+            led = ledger if ledger is not None else self.get_or_create_epistemic_ledger()
+            entries = list(getattr(led, "entries", {}).values())
+            active = [e for e in entries if getattr(e, "superseded_by", None) is None]
+            return {
+                "assessment_id": getattr(led, "assessment_id", self.project_id),
+                "entries_count": len(entries),
+                "active_entries_count": len(active),
+                "reviews_count": len(getattr(led, "reviews", []) or []),
+                "revisions_count": len(getattr(led, "revisions", []) or []),
+                "verified_claims": sorted({e.claim_group for e in active if e.state == "VERIFIED_CONCLUSION"}),
+                "contradicted_claims": sorted({e.claim_group for e in active if e.state == "CONTRADICTORY_EVIDENCE"}),
+            }
+        except Exception:
+            return {
+                "assessment_id": self.project_id,
+                "entries_count": 0,
+                "active_entries_count": 0,
+                "reviews_count": 0,
+                "revisions_count": 0,
+                "verified_claims": [],
+                "contradicted_claims": [],
+            }
+
+    def build_shared_context(
+        self,
+        *,
+        objective: str = "",
+        target_domain: str | None = None,
+        include_scoped_kb: bool = False,
+        max_kb_chars: int = 1200,
+    ) -> dict[str, Any]:
+        """Build one coherent, evidence-backed context shared across coordinator & all specialists."""
+        seed_url = str(getattr(self.manifest, "seed_url", "") or "")
         di = self._load_run_ds("nexus_domain_intelligence", {}) or {}
         hyps_ds = self.store.load_dataset("nexus_oob_hypotheses", []) or []
         kg_hyps = self.kg.get_hypotheses()
-        ep_snap = EndpointIntelligenceManager(self.store, self.manifest, run_id=self.run_id).get_snapshot()
-        endpoints = ep_snap.get("endpoints") or []
+        endpoints: list[dict[str, Any]] = []
+        try:
+            from nexus.endpoint_intelligence import EndpointIntelligenceManager
+
+            ep_snap = EndpointIntelligenceManager(self.store, self.manifest, run_id=self.run_id).get_snapshot()
+            endpoints = list(ep_snap.get("endpoints") or [])
+        except Exception:
+            endpoints = []
         tasks = (
             self.store.get_tool_investigation_tasks(project_id=self.project_id, run_id=self.run_id, limit=150)
             if hasattr(self.store, "get_tool_investigation_tasks")
             else []
-        )
+        ) or []
         findings = (
             self.store.get_run_findings(self.run_id)
             if (self.run_id and hasattr(self.store, "get_run_findings"))
@@ -367,7 +482,7 @@ class UnifiedBrain:
                 tech_raw.extend(str(x) for x in val)
         tech_tokens = _sanitize_tech_tokens(tech_raw)
 
-        known_facts: list[str] = [f"Authorized scope target: {self.manifest.seed_url}"]
+        known_facts: list[str] = [f"Authorized scope target: {seed_url}"]
         if di.get("live_probed"):
             known_facts.append(f"Live target probed (status={di.get('http_status', 'observed')}, endpoints={len(endpoints)})")
         if tech_tokens:
@@ -399,16 +514,58 @@ class UnifiedBrain:
         if findings:
             unknowns.append(f"{len(findings)} candidate/recorded findings require independent AG-12 verification check")
 
-        ver_budget = compute_verification_budget_reservation(
-            findings_count=len(findings),
-            has_primary_tasks=any(str(t.get("status") or "").lower() in ("queued", "assigned", "dispatched", "running") for t in tasks),
-        )
+        ver_budget: dict[str, Any] = {"findings_count": len(findings)}
+        try:
+            from nexus.task_planner import compute_verification_budget_reservation
+
+            ver_budget = compute_verification_budget_reservation(
+                findings_count=len(findings),
+                has_primary_tasks=any(str(t.get("status") or "").lower() in ("queued", "assigned", "dispatched", "running") for t in tasks),
+            )
+        except Exception:
+            pass
+
+        srg_summary = self._summarize_phase5_srg()
+        ledger_summary = self._summarize_phase5_ledger()
+
+        eff_objective = str(objective or "").strip()
+        if include_scoped_kb or eff_objective:
+            try:
+                q_str = eff_objective or " ".join(tech_tokens[:4]) or getattr(self.manifest, "primary_domain", "") or "web security"
+                scoped_res = self.retrieve_objective_scoped_knowledge(
+                    q_str,
+                    objective=eff_objective,
+                    target_domain=target_domain,
+                    top_k=3,
+                    max_total_chars=max(400, int(max_kb_chars or 1200)),
+                )
+                scoped_summary = {
+                    "queried": True,
+                    "query": q_str[:160],
+                    "objective": eff_objective[:160],
+                    "results_count": len(scoped_res.get("results") or []),
+                    "total_chars": int(scoped_res.get("total_chars") or 0),
+                    "knowledge_ids": [r.get("knowledge_id") for r in (scoped_res.get("results") or [])[:5] if r.get("knowledge_id")],
+                }
+            except Exception:
+                scoped_summary = {"queried": False, "results_count": 0, "total_chars": 0, "knowledge_ids": []}
+        else:
+            cached_kb = self._load_run_ds("phase5_scoped_kb_summary", {})
+            scoped_summary = dict(cached_kb) if isinstance(cached_kb, dict) and cached_kb else {
+                "queried": False,
+                "results_count": 0,
+                "total_chars": 0,
+                "knowledge_ids": [],
+            }
+
+        recent_tool_sels = list(self._load_run_ds("unified_tool_selections", []) or [])[-5:]
+        recent_tool_outcomes = list(self._load_run_ds("unified_tool_outcomes", []) or [])[-5:]
 
         return {
             "project_id": self.project_id,
             "run_id": self.run_id,
             "mode": self.mode,
-            "target_url": self.manifest.seed_url,
+            "target_url": seed_url,
             "emergency_stop_active": check_emergency_stop(self.store.project_dir),
             "technologies": tech_tokens,
             "known_facts": known_facts,
@@ -431,6 +588,11 @@ class UnifiedBrain:
             ],
             "recent_decisions_count": len(decisions),
             "verification_budget_reservation": ver_budget,
+            "phase5_relationship_graph_summary": srg_summary,
+            "phase5_epistemic_ledger_summary": ledger_summary,
+            "phase5_scoped_knowledge_summary": scoped_summary,
+            "recent_tool_selections": recent_tool_sels,
+            "recent_tool_outcomes": recent_tool_outcomes,
         }
 
     # ------------------------------------------------------------------
@@ -878,42 +1040,11 @@ class UnifiedBrain:
                     "provenance": f"disproof_pivot:{disproved_hypothesis_id}",
                     "status": "hypothesized",
                 })
-        # Case 3: Mass-assignment / DTO field rejected on standard JSON field -> pivot to parameter alias / content-type boundary
-        elif any(k in ce_low for k in ("422", "400", "stripped", "ignored", "not allowed", "allowlist", "mass assignment", "dto")):
-            pid = f"PIVOT-HYP-{hashlib.sha256(f'alias_pivot:{disproved_hypothesis_id}:{ep}'.encode()).hexdigest()[:8].upper()}"
-            if not self._is_disproved_endpoint_methodology(ep, methodology_id="parameter_pollution", hypothesis_id=pid):
-                pivots.append({
-                    "hypothesis_id": pid,
-                    "parent_disproved_id": disproved_hypothesis_id,
-                    "disproved_assumption": f"Direct JSON field binding was filtered/rejected on {ep} ({counterevidence[:120]}).",
-                    "security_property": "parameter_alias_and_precedence",
-                    "title": f"Parameter Alias & Alternate Content-Type Parser Pivot on {ep}",
-                    "endpoints": [ep],
-                    "supporting_observations": [f"Primary JSON DTO rejected privileged property on {ep}; aliased field names (camelCase/snake_case) and form/multipart parsers remain untested."],
-                    "contradicting_observations": [f"Prior hypothesis {disproved_hypothesis_id} disproved: {counterevidence[:160]}"],
-                    "competing_explanations": [
-                        f"Alternate serializer/parser (form-urlencoded, nested object, or aliased key) on {ep} bypasses the JSON DTO allowlist.",
-                        f"Server enforces strict schema validation across all content types and parameter aliases on {ep}.",
-                    ],
-                    "discriminating_test": f"With a synthetic standard account, verify whether {ep} rejects alternate Content-Type or aliased keys (e.g. camelCase vs snake_case) with 400/415/422.",
-                    "required_evidence": [f"Differential parser/alias response trace on {ep}"],
-                    "expected_outcomes": {
-                        "if_vulnerable": f"Alternate content-type or aliased parameter persists privileged state change on {ep}",
-                        "if_secure": f"Server rejects unsupported media types (415) and ignores aliased keys consistently on {ep}",
-                    },
-                    "evidence_to_confirm": f"Privileged attribute updated via alternate parameter alias or parser on {ep}.",
-                    "evidence_to_disprove": f"Consistent 400/415/422 or zero state change across aliases and content types on {ep}.",
-                    "confidence_state": "SUSPECTED",
-                    "confidence_score": 0.34,
-                    "confidence_justification": f"SUSPECTED pivot after direct JSON DTO rejection on {ep}; checks parser/alias consistency without repeating disproved field.",
-                    "expected_value_score": 76,
-                    "recommended_methodology": "mass_assignment",
-                    "recommended_specialist": "AG-06",
-                    "provenance": f"disproof_pivot:{disproved_hypothesis_id}",
-                    "status": "hypothesized",
-                })
         # Case 4: Webhook/callback URL allowlist enforced -> pivot to webhook signature & replay verification
-        elif any(k in ce_low for k in ("allowlist", "egress blocked", "signature", "webhook", "callback")):
+        elif (
+            any(k in ce_low for k in ("egress blocked", "signature", "webhook", "callback"))
+            or ("allowlist" in ce_low and any(w in f"{ce_low} {ep.lower()}" for w in ("webhook", "callback", "url", "egress")))
+        ):
             pid = f"PIVOT-HYP-{hashlib.sha256(f'webhook_pivot:{disproved_hypothesis_id}:{ep}'.encode()).hexdigest()[:8].upper()}"
             if not self._is_disproved_endpoint_methodology(ep, methodology_id="business_logic", hypothesis_id=pid):
                 pivots.append({
@@ -943,6 +1074,40 @@ class UnifiedBrain:
                     "expected_value_score": 78,
                     "recommended_methodology": "business_logic",
                     "recommended_specialist": "AG-09",
+                    "provenance": f"disproof_pivot:{disproved_hypothesis_id}",
+                    "status": "hypothesized",
+                })
+        # Case 3: Mass-assignment / DTO field rejected on standard JSON field -> pivot to parameter alias / content-type boundary
+        elif any(k in ce_low for k in ("422", "400", "stripped", "ignored", "not allowed", "allowlist", "mass assignment", "dto")):
+            pid = f"PIVOT-HYP-{hashlib.sha256(f'alias_pivot:{disproved_hypothesis_id}:{ep}'.encode()).hexdigest()[:8].upper()}"
+            if not self._is_disproved_endpoint_methodology(ep, methodology_id="http_parameter_pollution", hypothesis_id=pid):
+                pivots.append({
+                    "hypothesis_id": pid,
+                    "parent_disproved_id": disproved_hypothesis_id,
+                    "disproved_assumption": f"Direct JSON field binding was filtered/rejected on {ep} ({counterevidence[:120]}).",
+                    "security_property": "parameter_alias_and_precedence",
+                    "title": f"Parameter Alias & Alternate Content-Type Parser Pivot on {ep}",
+                    "endpoints": [ep],
+                    "supporting_observations": [f"Primary JSON DTO rejected privileged property on {ep}; aliased field names (camelCase/snake_case) and form/multipart parsers remain untested."],
+                    "contradicting_observations": [f"Prior hypothesis {disproved_hypothesis_id} disproved: {counterevidence[:160]}"],
+                    "competing_explanations": [
+                        f"Alternate serializer/parser (form-urlencoded, nested object, or aliased key) on {ep} bypasses the JSON DTO allowlist.",
+                        f"Server enforces strict schema validation across all content types and parameter aliases on {ep}.",
+                    ],
+                    "discriminating_test": f"With a synthetic standard account, verify whether {ep} rejects alternate Content-Type or aliased keys (e.g. camelCase vs snake_case) with 400/415/422.",
+                    "required_evidence": [f"Differential parser/alias response trace on {ep}"],
+                    "expected_outcomes": {
+                        "if_vulnerable": f"Alternate content-type or aliased parameter persists privileged state change on {ep}",
+                        "if_secure": f"Server rejects unsupported media types (415) and ignores aliased keys consistently on {ep}",
+                    },
+                    "evidence_to_confirm": f"Privileged attribute updated via alternate parameter alias or parser on {ep}.",
+                    "evidence_to_disprove": f"Consistent 400/415/422 or zero state change across aliases and content types on {ep}.",
+                    "confidence_state": "SUSPECTED",
+                    "confidence_score": 0.34,
+                    "confidence_justification": f"SUSPECTED pivot after direct JSON DTO rejection on {ep}; checks parser/alias consistency without repeating disproved field.",
+                    "expected_value_score": 76,
+                    "recommended_methodology": "mass_assignment",
+                    "recommended_specialist": "AG-06",
                     "provenance": f"disproof_pivot:{disproved_hypothesis_id}",
                     "status": "hypothesized",
                 })
@@ -977,74 +1142,6 @@ class UnifiedBrain:
                     "expected_value_score": 74,
                     "recommended_methodology": "bfla_assessment",
                     "recommended_specialist": "AG-08",
-                    "provenance": f"disproof_pivot:{disproved_hypothesis_id}",
-                    "status": "hypothesized",
-                })
-        # Case 3: Mass-assignment / DTO field rejected on standard JSON field -> pivot to parameter alias / content-type boundary
-        elif any(k in ce_low for k in ("422", "400", "stripped", "ignored", "not allowed", "allowlist", "mass assignment", "dto")):
-            pid = f"PIVOT-HYP-{hashlib.sha256(f'alias_pivot:{disproved_hypothesis_id}:{ep}'.encode()).hexdigest()[:8].upper()}"
-            if not self._is_disproved_endpoint_methodology(ep, methodology_id="parameter_pollution", hypothesis_id=pid):
-                pivots.append({
-                    "hypothesis_id": pid,
-                    "parent_disproved_id": disproved_hypothesis_id,
-                    "disproved_assumption": f"Direct JSON field binding was filtered/rejected on {ep} ({counterevidence[:120]}).",
-                    "security_property": "parameter_alias_and_precedence",
-                    "title": f"Parameter Alias & Alternate Content-Type Parser Pivot on {ep}",
-                    "endpoints": [ep],
-                    "supporting_observations": [f"Primary JSON DTO rejected privileged property on {ep}; aliased field names (camelCase/snake_case) and form/multipart parsers remain untested."],
-                    "contradicting_observations": [f"Prior hypothesis {disproved_hypothesis_id} disproved: {counterevidence[:160]}"],
-                    "competing_explanations": [
-                        f"Alternate serializer/parser (form-urlencoded, nested object, or aliased key) on {ep} bypasses the JSON DTO allowlist.",
-                        f"Server enforces strict schema validation across all content types and parameter aliases on {ep}.",
-                    ],
-                    "discriminating_test": f"With a synthetic standard account, verify whether {ep} rejects alternate Content-Type or aliased keys (e.g. camelCase vs snake_case) with 400/415/422.",
-                    "required_evidence": [f"Differential parser/alias response trace on {ep}"],
-                    "expected_outcomes": {
-                        "if_vulnerable": f"Alternate content-type or aliased parameter persists privileged state change on {ep}",
-                        "if_secure": f"Server rejects unsupported media types (415) and ignores aliased keys consistently on {ep}",
-                    },
-                    "evidence_to_confirm": f"Privileged attribute updated via alternate parameter alias or parser on {ep}.",
-                    "evidence_to_disprove": f"Consistent 400/415/422 or zero state change across aliases and content types on {ep}.",
-                    "confidence_state": "SUSPECTED",
-                    "confidence_score": 0.34,
-                    "confidence_justification": f"SUSPECTED pivot after direct JSON DTO rejection on {ep}; checks parser/alias consistency without repeating disproved field.",
-                    "expected_value_score": 76,
-                    "recommended_methodology": "mass_assignment",
-                    "recommended_specialist": "AG-06",
-                    "provenance": f"disproof_pivot:{disproved_hypothesis_id}",
-                    "status": "hypothesized",
-                })
-        # Case 4: Webhook/callback URL allowlist enforced -> pivot to webhook signature & replay verification
-        elif any(k in ce_low for k in ("allowlist", "egress blocked", "signature", "webhook", "callback")):
-            pid = f"PIVOT-HYP-{hashlib.sha256(f'webhook_pivot:{disproved_hypothesis_id}:{ep}'.encode()).hexdigest()[:8].upper()}"
-            if not self._is_disproved_endpoint_methodology(ep, methodology_id="business_logic", hypothesis_id=pid):
-                pivots.append({
-                    "hypothesis_id": pid,
-                    "parent_disproved_id": disproved_hypothesis_id,
-                    "disproved_assumption": f"Outbound egress/allowlist held on {ep} ({counterevidence[:120]}).",
-                    "security_property": "webhook_callback_integrity",
-                    "title": f"Webhook Signature, Timestamp Window & Replay Pivot on {ep}",
-                    "endpoints": [ep],
-                    "supporting_observations": [f"Outbound URL filter enforced on {ep}; inbound signature verification and event replay protection remain unverified."],
-                    "contradicting_observations": [f"Prior hypothesis {disproved_hypothesis_id} disproved: {counterevidence[:160]}"],
-                    "competing_explanations": [
-                        f"Webhook handler {ep} accepts unsigned/replayed callbacks or ignores timestamp tolerance.",
-                        f"Webhook handler {ep} validates cryptographic HMAC signatures and rejects stale/replayed event IDs.",
-                    ],
-                    "discriminating_test": f"In isolated local fixture, submit an unsigned/replayed synthetic webhook event to {ep} and verify strict 401/403/409 rejection.",
-                    "required_evidence": [f"HTTP response & state check for unsigned/replayed callback on {ep}"],
-                    "expected_outcomes": {
-                        "if_vulnerable": f"Unsigned or replayed callback mutates internal workflow state on {ep}",
-                        "if_secure": f"Server rejects unsigned/replayed callback with 401/403/409 and zero state change",
-                    },
-                    "evidence_to_confirm": f"Server processes unsigned or duplicate webhook event on {ep}.",
-                    "evidence_to_disprove": f"Server rejects invalid signature and duplicate event IDs on {ep}.",
-                    "confidence_state": "SUSPECTED",
-                    "confidence_score": 0.36,
-                    "confidence_justification": f"SUSPECTED pivot after URL egress check on {ep}; evaluates inbound callback authenticity.",
-                    "expected_value_score": 78,
-                    "recommended_methodology": "business_logic",
-                    "recommended_specialist": "AG-09",
                     "provenance": f"disproof_pivot:{disproved_hypothesis_id}",
                     "status": "hypothesized",
                 })
@@ -1230,34 +1327,96 @@ class UnifiedBrain:
         cwe: str = "",
         severity: str = "medium",
         title: str = "",
+        methodology_id: str = "",
         record_global_pattern: bool = False,
         memory_path: Path | str | None = None,
+        outcomes_path: Path | str | None = None,
     ) -> dict[str, Any]:
         """
         Delegates strictly to authoritative `IndependentVerificationGuard` + `FindingAccuracyEngine`.
         Never overrides AG-12 independence (`original_agent != verifier_agent`) or SHA-256 sealing.
         Records an auditable DecisionRecord and negative knowledge on rejection.
         """
-        from nexus.finding_accuracy import FindingAccuracyEngine, IndependentVerificationGuard
-
-        guard = IndependentVerificationGuard(self.store, run_id=self.run_id)
-        res = guard.verify_finding(
-            finding_id=finding_id,
-            original_agent=original_agent,
-            verifier_agent=verifier_agent,
-            reproduced=reproduced,
-            preconditions_met=preconditions_met,
-            expected_secure_behavior=expected_secure_behavior,
-            observed_behavior=observed_behavior,
-            independent_evidence_refs=list(independent_evidence_refs or []),
-            original_evidence_refs=list(original_evidence_refs or []),
-            previous_state=previous_state,
-            false_positive_reason=false_positive_reason,
-            notes=notes,
-            endpoint=endpoint,
-            cwe=cwe,
-            severity=severity,
+        from nexus.finding_accuracy import (
+            FindingAccuracyEngine,
+            IndependentVerificationGuard,
+            _agents_conflict_or_unauthorized_verifier,
         )
+
+        eff_ver_raw = str(verifier_agent or "").strip()
+        if not eff_ver_raw:
+            # Missing verifier identity must NEVER fabricate a False-Positive/REJECTED verdict or stamp AG-12 authority
+            eff_verdict = "INCONCLUSIVE"
+            eff_prev = str(previous_state or "UNDER_INVESTIGATION")
+            eff_fp = str(false_positive_reason or "").strip()
+            eff_notes = f"{notes} | missing_verifier_identity".strip(" | ")
+            eff_indep_refs = list(independent_evidence_refs or [])
+            eff_orig_refs = list(original_evidence_refs or [])
+            stored = self.store.record_verification_result(
+                {
+                    "project_id": self.project_id,
+                    "run_id": self.run_id,
+                    "target_type": "finding",
+                    "target_id": finding_id,
+                    "original_agent": original_agent,
+                    "verifier_agent": "MISSING_VERIFIER_IDENTITY",
+                    "verifier_specialist_id": "",
+                    "independent_verified": False,
+                    "reproduced": bool(reproduced),
+                    "preconditions_met": bool(preconditions_met),
+                    "expected_secure_behavior": expected_secure_behavior,
+                    "observed_behavior": observed_behavior,
+                    "verdict": eff_verdict,
+                    "previous_state": eff_prev,
+                    "resulting_state": "NOT_VERIFIED",
+                    "independent_evidence_refs": eff_indep_refs,
+                    "false_positive_reason": eff_fp,
+                    "notes": eff_notes,
+                    "seal_sha256": "",
+                }
+            )
+            res = {
+                "verification_id": str((stored or {}).get("verification_id") or (stored or {}).get("id") or ""),
+                "finding_id": finding_id,
+                "independent_verified": False,
+                "missing_verifier_identity": True,
+                "reproduced": bool(reproduced),
+                "preconditions_met": bool(preconditions_met),
+                "verdict": eff_verdict,
+                "phase47_verdict": eff_verdict,
+                "previous_state": eff_prev,
+                "resulting_state": eff_verdict,
+                "false_positive_reason": eff_fp,
+                "verification_seal_sha256": "",
+                "notes": eff_notes,
+                "evidence_dossier": {
+                    "independent_evidence_refs": eff_indep_refs,
+                    "original_evidence_refs": eff_orig_refs,
+                    "expected_secure_behavior": expected_secure_behavior,
+                    "observed_behavior": observed_behavior,
+                    "original_agent": original_agent,
+                    "verifier_agent": "MISSING_VERIFIER_IDENTITY",
+                },
+            }
+        else:
+            guard = IndependentVerificationGuard(self.store, run_id=self.run_id)
+            res = guard.verify_finding(
+                finding_id=finding_id,
+                original_agent=original_agent,
+                verifier_agent=verifier_agent,
+                reproduced=reproduced,
+                preconditions_met=preconditions_met,
+                expected_secure_behavior=expected_secure_behavior,
+                observed_behavior=observed_behavior,
+                independent_evidence_refs=list(independent_evidence_refs or []),
+                original_evidence_refs=list(original_evidence_refs or []),
+                previous_state=previous_state,
+                false_positive_reason=false_positive_reason,
+                notes=notes,
+                endpoint=endpoint,
+                cwe=cwe,
+                severity=severity,
+            )
         acc_eval = FindingAccuracyEngine().evaluate_finding({
             "id": finding_id,
             "title": title or observed_behavior or f"Finding {finding_id}",
@@ -1270,9 +1429,318 @@ class UnifiedBrain:
         })
         res["accuracy_evaluation"] = acc_eval
 
+        # Phase 4.8 / 5.x Reasoning Calibration Evaluation (non-overriding diagnostic + ledger sync)
+        reason_eval: dict[str, Any] = {}
+        try:
+            _orig_ev_list = [str(x).strip() for x in (original_evidence_refs or []) if str(x).strip()]
+            _ind_ev_list = [str(x).strip() for x in (independent_evidence_refs or []) if str(x).strip()]
+            _distinct_ev_total = len(set(_orig_ev_list + _ind_ev_list))
+            _obs_items: list[str] = []
+            for _otxt in (
+                observed_behavior,
+                false_positive_reason if str(res.get("verdict") or "").upper() == "REJECTED" else "",
+                notes,
+            ):
+                _s = str(_otxt or "").strip()
+                if _s and _s not in _obs_items:
+                    _obs_items.append(_s)
+            if _obs_items or title:
+                _is_indep_repro = bool(res.get("independent_verified") and reproduced)
+                _canary_hit = bool(
+                    re.search(
+                        r"\b(?:matched\s+(?:/strix-)?canary|spa\s+soft[- ]?200)\b",
+                        f"{false_positive_reason} {notes}".lower(),
+                    )
+                )
+                reason_eval = self.evaluate_finding_reasoning({
+                    "claim": str(title or observed_behavior or f"Finding {finding_id}"),
+                    "observations": _obs_items,
+                    "cwe": str(cwe or ""),
+                    "reproduced_independently": _is_indep_repro,
+                    "differential_verified": bool(
+                        _is_indep_repro and preconditions_met and str(expected_secure_behavior or "").strip()
+                    ),
+                    "independent_review_completed": bool(res.get("independent_verified")),
+                    "evidence_count": max(1, _distinct_ev_total) if (_distinct_ev_total or _obs_items) else 0,
+                    "missing_prerequisites": [] if preconditions_met else ["preconditions_not_met"],
+                    "canary_matched": _canary_hit,
+                })
+                res["reasoning_evaluation"] = reason_eval
+                _re_hist = dict(self._load_run_ds("unified_reasoning_evaluations", {}) or {})
+                _re_hist[str(finding_id)] = {
+                    "finding_id": str(finding_id),
+                    "label": reason_eval.get("label"),
+                    "confidence": reason_eval.get("confidence"),
+                    "evidence_state": reason_eval.get("evidence_state"),
+                    "contradiction_detected": bool(reason_eval.get("contradiction_detected")),
+                    "evaluated_at": utc_now(),
+                }
+                self._save_run_ds("unified_reasoning_evaluations", _re_hist)
+        except Exception:
+            reason_eval = {}
+
+        # Fail-closed AG-12 identity independence tuple (do NOT default blank verifier_agent here!)
+        _same_agent_or_team, _verifier_authorized, _ = _agents_conflict_or_unauthorized_verifier(
+            original_agent,
+            verifier_agent,
+        )
+
+        # Phase 4.9.1 Section 9 & 12: Synchronize 8-check IndependentEvidenceReviewer + structured_hypotheses_v491
+        try:
+            from nexus.dynamic_reasoning_engine import HypothesisManager, IndependentEvidenceReviewer
+
+            tgt_asset = (
+                endpoint
+                if str(endpoint).startswith(("http://", "https://"))
+                else f"{self.manifest.seed_url.rstrip('/')}/{str(endpoint or '/').lstrip('/')}"
+            )
+            hm = HypothesisManager(self.store, project_id=self.project_id, run_id=self.run_id)
+            hyp_rec = hm.create_or_merge_hypothesis(
+                associated_asset=tgt_asset,
+                security_control_under_assessment=title or cwe or f"Control on {endpoint}",
+                applicable_methodology=cwe or "independent_verification",
+                proposing_agent=original_agent,
+                supporting_observation=observed_behavior or title or f"Candidate {finding_id}",
+                evidence_ref=(list(independent_evidence_refs or []) or list(original_evidence_refs or []) or [""])[0],
+                proposed_severity=severity,
+            )
+            reviewer = IndependentEvidenceReviewer(self.manifest)
+            has_ind_ev = len(independent_evidence_refs or []) > 0
+            p491_rev = reviewer.review(
+                hyp_rec,
+                proposer_agent=original_agent,
+                verifier_agent=verifier_agent,
+                proof_basis="differential_behavioral_proof" if (reproduced and has_ind_ev and bool(res.get("independent_verified"))) else "scanner_reported_only",
+                reproducible=bool(reproduced and has_ind_ev),
+                baseline_diff_demonstrated=bool(reproduced and preconditions_met and expected_secure_behavior),
+                control_violation_demonstrated=bool(reproduced and bool(res.get("independent_verified"))),
+                impact_statement=observed_behavior or title or "",
+                severity_justification=f"{severity} ({cwe})" if severity else "",
+                raw_evidence_sample=observed_behavior or notes or "",
+                verifier_agrees=bool(res.get("independent_verified")),
+            )
+            res["phase49_1_evidence_review"] = p491_rev
+            if bool(res.get("independent_verified")) and p491_rev.get("verified"):
+                hm.set_disposition(
+                    hyp_rec["hypothesis_id"],
+                    "VERIFIED",
+                    verification_status="independently_verified",
+                    verifier_agent=verifier_agent,
+                    evidence_ref=(list(independent_evidence_refs or [""]))[0],
+                    confidence_level=0.95,
+                )
+            elif str(res.get("verdict") or "").upper() == "REJECTED":
+                hm.set_disposition(
+                    hyp_rec["hypothesis_id"],
+                    "REJECTED",
+                    verification_status="rejected_by_verifier",
+                    verifier_agent=verifier_agent,
+                    confidence_level=0.05,
+                )
+        except Exception:
+            pass
+
+        # Phase 5.3 Active Runtime Integration: Synchronize SQLite-backed EpistemicReasoningLedger,
+        # SecurityRelationshipGraph, and BugBountyQualityGate on every AG-12 verification call
+        try:
+            ledger = self.get_or_create_epistemic_ledger()
+            srg = self.get_or_create_security_relationship_graph()
+            all_ev = list(independent_evidence_refs or []) or list(original_evidence_refs or [])
+            eff_ver_prov = str(verifier_agent or "").strip() or "AG-12:unspecified_verifier"
+            if all_ev:
+                ledger.record(
+                    finding_id,
+                    "OBSERVATION",
+                    observed_behavior or title or f"Observation on {endpoint}",
+                    provenance=original_agent or "AG-04",
+                    evidence_refs=all_ev,
+                )
+            if not preconditions_met:
+                ledger.record(
+                    finding_id,
+                    "MISSING_PREREQUISITE",
+                    f"Preconditions not met for {finding_id} on {endpoint}",
+                    provenance=eff_ver_prov,
+                    evidence_refs=all_ev,
+                )
+            asset_nid = f"asset:{getattr(self.manifest, 'primary_domain', '') or 'target'}"
+            cand_nid = f"cand:{finding_id}"
+            vf_nid = f"vf:{finding_id}"
+            if all_ev:
+                if asset_nid not in srg.nodes:
+                    srg.add_node(
+                        asset_nid,
+                        "AUTHORIZED_ASSET",
+                        getattr(self.manifest, "primary_domain", "") or "127.0.0.1",
+                        provenance="scope",
+                    )
+                if cand_nid not in srg.nodes:
+                    srg.add_node(
+                        cand_nid,
+                        "VULNERABILITY_CANDIDATE",
+                        title or finding_id,
+                        provenance=original_agent or "AG-04",
+                        evidence_refs=all_ev,
+                    )
+                    srg.add_edge(
+                        asset_nid,
+                        "INDICATES_CANDIDATE",
+                        cand_nid,
+                        relationship_nature="OBSERVED",
+                        provenance=original_agent or "AG-04",
+                        evidence_refs=all_ev,
+                    )
+            _confirmed_ag12 = (
+                bool(res.get("independent_verified"))
+                and str(res.get("verdict") or "").upper() == "ACCEPTED"
+                and str(res.get("resulting_state") or "").upper() == "CONFIRMED"
+            )
+            if _confirmed_ag12 and independent_evidence_refs:
+                ep_ver = ledger.run_skeptical_review(
+                    finding_id,
+                    reviewer_id=eff_ver_prov,
+                    proposed_conclusion=title or observed_behavior or f"Verified {finding_id}",
+                    independent_evidence_refs=list(independent_evidence_refs),
+                )
+                res["phase5_epistemic_verified"] = ep_ver.approved
+                if (
+                    all_ev
+                    and vf_nid not in srg.nodes
+                    and not _same_agent_or_team
+                    and _verifier_authorized
+                    and eff_ver_prov != (original_agent or "AG-04")
+                ):
+                    srg.promote_candidate_to_verified(
+                        cand_nid,
+                        vf_nid,
+                        verifier_provenance=eff_ver_prov,
+                        evidence_refs=list(independent_evidence_refs),
+                        rationale=notes or "AG-12 verified",
+                    )
+            elif str(res.get("verdict") or "").upper() == "REJECTED" and all_ev:
+                ledger.record(
+                    finding_id,
+                    "CONTRADICTORY_EVIDENCE",
+                    false_positive_reason or notes or "Rejected during AG-12 verification",
+                    provenance=eff_ver_prov,
+                    evidence_refs=all_ev,
+                )
+                res["phase5_epistemic_verified"] = False
+                ev_nid = f"ev:contra:{finding_id}"
+                if ev_nid not in srg.nodes:
+                    srg.add_node(
+                        ev_nid,
+                        "EVIDENCE_REFERENCE",
+                        false_positive_reason or notes or "AG-12 contradiction",
+                        provenance=eff_ver_prov,
+                        confidence_class="HIGH",
+                        evidence_refs=all_ev,
+                    )
+                if cand_nid in srg.nodes:
+                    srg.add_edge(
+                        cand_nid,
+                        "CONTRADICTED_BY",
+                        ev_nid,
+                        relationship_nature="OBSERVED",
+                        provenance=eff_ver_prov,
+                        confidence_class="HIGH",
+                        evidence_refs=all_ev,
+                        rationale=false_positive_reason or notes or "Rejected during AG-12 verification",
+                    )
+            self._save_run_ds("phase5_epistemic_ledger", ledger.to_dict())
+            self._save_run_ds("phase5_security_relationship_graph", srg.to_dict())
+            res["phase5_srg_summary"] = self._summarize_phase5_srg(srg)
+            _is_contra = (
+                str(res.get("verdict") or "").upper() == "REJECTED"
+                or (bool(reason_eval.get("contradiction_detected")) and not _confirmed_ag12)
+            )
+            res["phase5_bounty_gate"] = self.classify_phase5_bounty_finding({
+                "finding_id": finding_id,
+                "title": title or observed_behavior or finding_id,
+                "claimed_severity": severity,
+                "demonstrated_impact": severity if _confirmed_ag12 else "info",
+                "independently_verified": _confirmed_ag12,
+                "contradicted": _is_contra,
+                "missing_prerequisite": not preconditions_met,
+                "evidence_refs": all_ev,
+            })
+        except Exception:
+            pass
+
         verdict = str(res.get("verdict") or "UNKNOWN").upper()
         neg_entry = None
+        learned_entry = None
+        dual_kb_outcomes: list[dict[str, Any]] = []
+        shared_techs = self.build_shared_context().get("technologies") or []
+
+        # Resolve canonical CWE, methodology_id, category & title from kwargs, run findings, or inference
+        eff_cwe = str(cwe or "").strip()
+        eff_mid = str(methodology_id or "").strip()
+        eff_title = str(title or observed_behavior or "").strip()
+        eff_cat = ""
+        if (not eff_mid or not eff_cwe or not title) and self.run_id and hasattr(self.store, "get_run_findings"):
+            try:
+                for _rf in (self.store.get_run_findings(self.run_id) or []):
+                    _raw_rf = _rf.get("raw") if isinstance(_rf.get("raw"), dict) else {}
+                    _rf_id = str(
+                        _rf.get("finding_id") or _rf.get("id") or _raw_rf.get("finding_id") or _raw_rf.get("id") or ""
+                    ).strip()
+                    if _rf_id == str(finding_id):
+                        if not eff_mid:
+                            eff_mid = str(_rf.get("methodology_id") or _raw_rf.get("methodology_id") or "").strip()
+                        if not eff_cwe:
+                            eff_cwe = str(_rf.get("cwe") or _raw_rf.get("cwe") or "").strip()
+                        if not eff_cat:
+                            eff_cat = str(_rf.get("category") or _raw_rf.get("category") or "").strip()
+                        if not title and (_rf.get("title") or _raw_rf.get("title")):
+                            eff_title = str(_rf.get("title") or _raw_rf.get("title") or "").strip()
+                        break
+            except Exception:
+                pass
+        if not eff_mid and eff_cwe and not eff_cwe.upper().startswith("CWE-"):
+            eff_mid = eff_cwe
+        if not eff_mid:
+            try:
+                from nexus.native_bridge import infer_methodology_id_for_finding
+                eff_mid = str(
+                    infer_methodology_id_for_finding({
+                        "title": eff_title,
+                        "cwe": eff_cwe,
+                        "endpoint": endpoint,
+                        "evidence": observed_behavior,
+                    })
+                    or ""
+                ).strip()
+            except Exception:
+                eff_mid = ""
+
+        # Phase 5.4: Fail-closed AG-12 independence check — self-verification, same-team verification,
+        # unauthorized verifiers, blank proposer/verifier, or missing distinct independent evidence MUST NEVER trigger global
+        # Layer C lessons, global negative-knowledge counters, or Dual-KB outcome adjustments.
+        _orig_ev_set = {str(x).strip() for x in (original_evidence_refs or []) if str(x).strip()}
+        _ind_ev_clean = [str(x).strip() for x in (independent_evidence_refs or []) if str(x).strip()]
+        _distinct_ind_ev = [e for e in _ind_ev_clean if e not in _orig_ev_set] if _orig_ev_set else _ind_ev_clean
+        _res_notes = str(res.get("notes") or "")
+        _ag12_independence_valid = (
+            bool(str(original_agent or "").strip())
+            and bool(str(verifier_agent or "").strip())
+            and not _same_agent_or_team
+            and _verifier_authorized
+            and bool(_distinct_ind_ev)
+            and "self_verification" not in _res_notes
+            and "missing_independent_evidence" not in _res_notes
+            and "unrelated_endpoint_blocked" not in _res_notes
+        )
+        _allow_global_learning = bool(
+            record_global_pattern
+            and _ag12_independence_valid
+            and not os.environ.get("STRIX_DISABLE_GLOBAL_LEARNING")
+            and os.environ.get("STRIX_TEST_ISOLATION", "0") != "1"
+        )
+
         if verdict == "REJECTED":
+            # Record engagement-scoped negative knowledge; defer global Layer C counter to
+            # synthesize_lessons_from_verified_findings when _allow_global_learning is True to avoid double-counting.
             neg_entry = self.record_negative_knowledge(
                 kind="ag12_rejected_finding",
                 subject_id=finding_id,
@@ -1280,11 +1748,117 @@ class UnifiedBrain:
                 reason=false_positive_reason or notes or f"Rejected by AG-12 ({verifier_agent})",
                 agent_name=verifier_agent,
                 counterevidence_refs=list(independent_evidence_refs or []),
-                methodology_id=cwe or "verification",
-                tech_stack=self.build_shared_context().get("technologies") or [],
-                record_global_pattern=record_global_pattern,
+                methodology_id=eff_mid or eff_cwe or "verification",
+                tech_stack=shared_techs,
+                record_global_pattern=False,
                 memory_path=memory_path,
             )
+            if _allow_global_learning:
+                try:
+                    _prior_synth_r = self._load_run_ds("nexus_synthesized_finding_ids", []) or []
+                    _rej_synth = ThreeLayerMemory.synthesize_lessons_from_verified_findings(
+                        rejected_findings=[{
+                            "id": finding_id,
+                            "title": eff_title,
+                            "endpoint": endpoint,
+                            "cwe": eff_cwe,
+                            "category": eff_cat,
+                            "methodology_id": eff_mid,
+                            "false_positive_reason": false_positive_reason or notes,
+                        }],
+                        tech_stack=shared_techs,
+                        engagement_id=self.project_id,
+                        prior_synthesized_ids=_prior_synth_r if isinstance(_prior_synth_r, list) else [],
+                        memory_path=memory_path,
+                    )
+                    if isinstance(_rej_synth.get("synthesized_ids"), list):
+                        self._save_run_ds("nexus_synthesized_finding_ids", _rej_synth["synthesized_ids"])
+                except Exception:
+                    pass
+        elif verdict == "ACCEPTED" and bool(res.get("independent_verified")) and _allow_global_learning:
+            try:
+                _prior_synth_c = self._load_run_ds("nexus_synthesized_finding_ids", []) or []
+                learned_entry = ThreeLayerMemory.synthesize_lessons_from_verified_findings(
+                    confirmed_findings=[{
+                        "id": finding_id,
+                        "title": eff_title,
+                        "endpoint": endpoint,
+                        "cwe": eff_cwe,
+                        "category": eff_cat,
+                        "methodology_id": eff_mid,
+                        "severity": severity,
+                        "independent_verified": True,
+                        "validation_status": "Confirmed",
+                    }],
+                    tech_stack=shared_techs,
+                    engagement_id=self.project_id,
+                    prior_synthesized_ids=_prior_synth_c if isinstance(_prior_synth_c, list) else [],
+                    memory_path=memory_path,
+                )
+                if isinstance((learned_entry or {}).get("synthesized_ids"), list):
+                    self._save_run_ds("nexus_synthesized_finding_ids", learned_entry["synthesized_ids"])
+            except Exception:
+                learned_entry = None
+
+        # Phase 5.4: Automatic AG-12 -> Dual-KB outcome feedback (strictly gated on _allow_global_learning & isolation)
+        if _allow_global_learning and verdict in ("ACCEPTED", "REJECTED"):
+            try:
+                from nexus.dual_knowledge_brain import DUAL_KB_DB, OUTCOMES_PATH, record_knowledge_outcome, retrieve_for_specialist
+                from nexus.memory import GLOBAL_KNOWLEDGE_PATH
+
+                _env_ko = os.environ.get("STRIX_KNOWLEDGE_OUTCOMES_PATH", "").strip()
+                _env_mem_u = os.environ.get("STRIX_GLOBAL_MEMORY_PATH", "").strip()
+                _eff_mem_u = Path(memory_path) if memory_path is not None else (Path(_env_mem_u) if _env_mem_u else None)
+                _store_pdir = getattr(self.store, "project_dir", None)
+                _is_tmp_store = bool(
+                    _store_pdir is not None
+                    and not str(Path(_store_pdir).resolve()).startswith(str((__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))).resolve()))
+                )
+                _eff_ko_path: Path | None
+                if outcomes_path is not None:
+                    _eff_ko_path = Path(outcomes_path)
+                elif _env_ko:
+                    _eff_ko_path = Path(_env_ko)
+                elif _eff_mem_u is not None and _eff_mem_u.resolve() != GLOBAL_KNOWLEDGE_PATH.resolve():
+                    _eff_ko_path = _eff_mem_u.resolve().parent / "knowledge_outcomes.json"
+                elif _is_tmp_store and _store_pdir is not None:
+                    _eff_ko_path = Path(_store_pdir).resolve() / "knowledge_outcomes.json"
+                elif (
+                    str(getattr(self.manifest, "environment", "") or "").lower() in ("local-lab", "test", "fixture")
+                    or str(self.project_id or "").upper().startswith(("PRJ-TEST", "PRJ-P4", "PRJ-REPRO", "PRJ-SYNTH"))
+                ):
+                    _eff_ko_path = None
+                else:
+                    _eff_ko_path = OUTCOMES_PATH
+
+                if _eff_ko_path is not None and DUAL_KB_DB.exists():
+                    kb_hits = retrieve_for_specialist(
+                        "AG-12",
+                        signals=f"{eff_cwe} {eff_mid} {eff_title}".strip(),
+                        technologies=shared_techs[:4],
+                        endpoints=[endpoint] if endpoint else [],
+                        limit=2,
+                        max_context_chars=1200,
+                    ).get("items") or []
+                    _is_ver_succ = verdict == "ACCEPTED" and bool(res.get("independent_verified"))
+                    otype = "verified_success" if _is_ver_succ else "failed_verification"
+                    for kh in kb_hits[:2]:
+                        kid = str(kh.get("knowledge_id") or "").strip()
+                        if kid:
+                            ko_res = record_knowledge_outcome(
+                                knowledge_id=kid,
+                                outcome_type=otype,
+                                ag12_verified=bool(_is_ver_succ),
+                                source_id=str(kh.get("source_id") or ""),
+                                vuln_class=str(kh.get("vulnerability_class") or eff_cwe or ""),
+                                methodology_id=eff_mid,
+                                evidence_ref=finding_id,
+                                notes=f"AG-12 {verdict} ({eff_cwe or eff_mid or 'general'})",
+                                outcomes_path=_eff_ko_path,
+                            )
+                            dual_kb_outcomes.append(ko_res)
+            except Exception:
+                pass
 
         dec = self.record_decision(
             stage="INDEPENDENT_VERIFICATION",
@@ -1312,6 +1886,10 @@ class UnifiedBrain:
         res["decision_record"] = dec
         if neg_entry:
             res["negative_knowledge_recorded"] = neg_entry
+        if learned_entry:
+            res["reusable_lesson_synthesized"] = learned_entry
+        if dual_kb_outcomes:
+            res["dual_kb_outcomes_recorded"] = dual_kb_outcomes
         return res
 
     # ------------------------------------------------------------------
@@ -3127,6 +3705,10 @@ class UnifiedBrain:
             "generated_at": utc_now(),
         }
         self._save_run_ds("unified_attack_surface_model", model)
+        try:
+            self.sync_attack_surface_to_relationship_graph(as_model=model, save=True)
+        except Exception:
+            pass
 
         dec = None
         if record_decision:
@@ -3213,24 +3795,38 @@ class UnifiedBrain:
 
         def _safe_http(method: str, path: str, body: bytes | None = None, headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], str]:
             target = urljoin(base_url, path.lstrip("/"))
-            if not is_in_scope(target, self.manifest):
+            _sc_res = is_in_scope(target, self.manifest)
+            _in_sc = _sc_res[0] if isinstance(_sc_res, tuple) else bool(_sc_res)
+            if not _in_sc:
                 return 0, {}, ""
             req = urllib.request.Request(target, data=body, method=method.upper())
             req.add_header("User-Agent", "STRIX-AttackSurface-Discovery/4.2")
             for hk, hv in (headers or {}).items():
                 req.add_header(hk, hv)
+            from enterprise.safety import ScopeEnforcingRedirectHandler
+            _handlers: list[Any] = [ScopeEnforcingRedirectHandler(self.manifest)]
+            _px = os.environ.get("STRIX_EGRESS_PROXY", "").strip()
+            if _px:
+                _handlers.append(urllib.request.ProxyHandler({"http": _px, "https": _px}))
+            _opener = urllib.request.build_opener(*_handlers)
             try:
-                with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                with _opener.open(req, timeout=timeout_sec) as resp:
                     raw_b = resp.read(32768).decode("utf-8", errors="ignore")
                     hdrs = {k.lower(): v for k, v in resp.headers.items()}
                     return int(resp.status), hdrs, raw_b
             except urllib.error.HTTPError as he:
                 try:
-                    raw_b = he.read(16384).decode("utf-8", errors="ignore")
-                except Exception:
-                    raw_b = ""
-                hdrs = {k.lower(): v for k, v in (he.headers.items() if he.headers else [])}
-                return int(he.code), hdrs, raw_b
+                    try:
+                        raw_b = he.read(16384).decode("utf-8", errors="ignore")
+                    except Exception:
+                        raw_b = ""
+                    hdrs = {k.lower(): v for k, v in (he.headers.items() if he.headers else [])}
+                    return int(he.code), hdrs, raw_b
+                finally:
+                    try:
+                        he.close()
+                    except Exception:
+                        pass
             except Exception:
                 return 0, {}, ""
 
@@ -3429,25 +4025,39 @@ class UnifiedBrain:
     # 9. Phase 4.3 — Adaptive Methodology Selection, Capability-Aware Tool
     #    Selection, Differentiated Specialist Dispatch & Controlled Loop
     # ------------------------------------------------------------------
-    @staticmethod
+    @_ClassOrInstanceMethod
     def classify_tool_execution_outcome(
+        brain_instance: "UnifiedBrain | None",
         exec_rec: dict[str, Any],
         *,
         security_property: str = "",
         probe_token: str = "",
+        record_decision: bool = False,
     ) -> dict[str, Any]:
         """
         Phase 4.7 GAP-02: Strictly separate tool/network/permission/404/429/502/503/401
         states from genuine negative findings using HttpResponseAnalyzer.
         NEVER interpret a failed, missing-route, rate-limited, or unavailable execution
         as proof that no vulnerability exists.
+        When called on a `UnifiedBrain` instance, also persists shared tool-outcome
+        telemetry and optional `DecisionRecord`/epistemic updates.
         """
+        from nexus.dynamic_reasoning_engine import (
+            classify_tool_failure_and_plan_recovery,
+            sanitize_untrusted_tool_output,
+        )
         from nexus.vulnerability_intelligence import HttpResponseAnalyzer
 
+        exec_rec = exec_rec if isinstance(exec_rec, dict) else {}
         status_raw = str(exec_rec.get("execution_status") or exec_rec.get("status") or "").lower().strip()
-        rc = exec_rec.get("exit_code")
-        if rc is None:
-            rc = exec_rec.get("returncode")
+        raw_rc = exec_rec.get("exit_code")
+        if raw_rc is None:
+            raw_rc = exec_rec.get("returncode")
+        rc: int | None
+        try:
+            rc = int(raw_rc) if raw_rc is not None and not isinstance(raw_rc, bool) else None
+        except (TypeError, ValueError):
+            rc = None
         err_txt = " ".join([
             str(exec_rec.get("error") or ""),
             str(exec_rec.get("stderr") or ""),
@@ -3474,68 +4084,124 @@ class UnifiedBrain:
             except OSError:
                 pass
 
+        san_out = sanitize_untrusted_tool_output(out_txt, source_kind="http_response")
+        p491_fail = classify_tool_failure_and_plan_recovery({
+            "tool_id": str(exec_rec.get("tool_id") or exec_rec.get("tool_name") or exec_rec.get("tool") or ""),
+            "execution_status": status_raw or ("failed" if (rc is not None and int(rc) != 0) else "success"),
+            "policy_decision": str(exec_rec.get("policy_decision") or exec_rec.get("blocked_reason") or exec_rec.get("scope_reason") or ""),
+            "parser_status": str(exec_rec.get("parser_status") or ""),
+            "exit_code": rc if rc is not None else 0,
+            "stderr": err_txt,
+            "stdout": out_txt[:4000],
+            "timed_out": status_raw in ("timeout", "timed_out") or rc in (28, 124),
+            "cancelled": status_raw == "cancelled" or bool(exec_rec.get("cancelled")),
+        })
+
+        def _attach_p491(payload: dict[str, Any]) -> dict[str, Any]:
+            payload["phase49_1_failure_recovery"] = p491_fail
+            payload["sanitized_output"] = san_out
+            if brain_instance is not None:
+                try:
+                    tname = str(exec_rec.get("tool_id") or exec_rec.get("tool_name") or exec_rec.get("tool") or "")
+                    target_val = str(exec_rec.get("target") or exec_rec.get("endpoint") or "")
+                    hist = list(brain_instance._load_run_ds("unified_tool_outcomes", []) or [])
+                    hist.append({
+                        "tool_name": tname,
+                        "target": target_val[:180],
+                        "canonical_outcome": payload.get("canonical_outcome"),
+                        "outcome_class": payload.get("outcome_class"),
+                        "proves_absence_of_issue": bool(payload.get("proves_absence_of_issue")),
+                        "should_try_fallback_tool": bool(payload.get("should_try_fallback_tool")),
+                        "http_status": payload.get("http_status"),
+                        "timestamp": utc_now(),
+                    })
+                    brain_instance._save_run_ds("unified_tool_outcomes", hist[-100:])
+                    if record_decision:
+                        payload["decision_record"] = brain_instance.record_decision(
+                            stage="TOOL_EXECUTION_OUTCOME",
+                            question=f"What did tool '{tname or 'unknown'}' demonstrate on {target_val or '/'}?",
+                            known_facts=[
+                                f"canonical_outcome={payload.get('canonical_outcome')}",
+                                f"outcome_class={payload.get('outcome_class')}",
+                                f"proves_absence_of_issue={bool(payload.get('proves_absence_of_issue'))}",
+                            ],
+                            selected_action=f"Classify outcome as {payload.get('canonical_outcome')}",
+                            reason_for_selection=str(payload.get("detail") or payload.get("outcome_class") or "Classified tool execution"),
+                            result=str(payload.get("canonical_outcome") or "INCONCLUSIVE"),
+                            next_action=(
+                                "Try fallback tool"
+                                if payload.get("should_try_fallback_tool")
+                                else ("Escalate candidate observation to AG-12" if payload.get("outcome_class") == "evidence_observed" else "Continue adaptive workflow")
+                            ),
+                            agent_name=str(exec_rec.get("agent") or "UnifiedBrain:ToolOutcome"),
+                            evidence_refs=[str(x) for x in [exec_rec.get("evidence_id"), exec_rec.get("exec_id")] if x],
+                        )
+                except Exception:
+                    pass
+            return payload
+
         if status_raw in ("missing", "unavailable", "not_installed", "tool_unavailable") or rc in (127, -4) or any(
             k in err_txt for k in ("not installed", "not found", "no such file", "filenotfounderror", "command not found", "not functional")
         ):
-            return {
+            return _attach_p491({
                 "canonical_outcome": "PREREQUISITE_MISSING",
                 "outcome_class": "tool_unavailable",
                 "proves_absence_of_issue": False,
                 "should_try_fallback_tool": True,
                 "http_status": None,
                 "detail": "Selected tool binary is unavailable; cannot infer target security posture.",
-            }
+            })
         if status_raw == "blocked_scope" or rc == -3 or "out of scope" in err_txt:
-            return {
+            return _attach_p491({
                 "canonical_outcome": "OUT_OF_SCOPE",
                 "outcome_class": "insufficient_permissions",
                 "proves_absence_of_issue": False,
                 "should_try_fallback_tool": False,
                 "http_status": None,
                 "detail": "Target or redirect blocked by ScopeManifest enforcement.",
-            }
+            })
         if status_raw.startswith("blocked") or exec_rec.get("blocked") or rc in (-2, -5) or any(
             k in err_txt for k in ("emergency_stop", "approval required", "permission denied", "egress blocked", "insufficient permissions")
         ):
-            return {
+            return _attach_p491({
                 "canonical_outcome": "PREREQUISITE_MISSING",
                 "outcome_class": "insufficient_permissions",
                 "proves_absence_of_issue": False,
                 "should_try_fallback_tool": False,
                 "http_status": None,
                 "detail": "Execution gated by authorization, approval policy, or permissions.",
-            }
+            })
         if status_raw in ("unsupported_target", "unsupported_direct_exec") or rc == -6 or any(
             k in err_txt for k in ("unsupported target", "protocol mismatch", "not https", "plain http", "invalid scheme", "no direct host wrapper")
         ):
-            return {
+            return _attach_p491({
                 "canonical_outcome": "PREREQUISITE_MISSING",
                 "outcome_class": "unsupported_target",
                 "proves_absence_of_issue": False,
                 "should_try_fallback_tool": True,
                 "http_status": None,
                 "detail": "Tool is incompatible with the target protocol or direct host execution wrapper.",
-            }
+            })
         if status_raw in ("timeout", "timed_out", "network_failure") or rc in (6, 7, 28, 35, 52, 56, 124) or any(
             k in err_txt for k in ("connection refused", "could not resolve", "timed out", "timeout", "network is unreachable", "ssl handshake", "reset by peer")
         ):
-            return {
+            return _attach_p491({
                 "canonical_outcome": "TARGET_UNAVAILABLE",
                 "outcome_class": "network_failure",
                 "proves_absence_of_issue": False,
                 "should_try_fallback_tool": True,
                 "http_status": None,
                 "detail": "Network, timeout, or transport failure prevented clean target observation.",
-            }
+            })
         if (rc is not None and int(rc) != 0) or status_raw in ("failed", "error"):
-            return {
+            return _attach_p491({
                 "canonical_outcome": "EXECUTION_FAILED",
                 "outcome_class": "execution_failure",
                 "proves_absence_of_issue": False,
                 "should_try_fallback_tool": True,
                 "http_status": None,
                 "detail": f"Tool execution exited abnormally (rc={rc}, status={status_raw}); result is inconclusive.",
-            }
+            })
 
         # Clean execution: use structured HttpResponseAnalyzer (never truncating at 600 chars!)
         rec = HttpResponseAnalyzer.parse_raw_http(
@@ -3562,7 +4228,7 @@ class UnifiedBrain:
             analysis["outcome_class"] = "evidence_observed"
             analysis["proves_absence_of_issue"] = False
 
-        return {
+        return _attach_p491({
             "canonical_outcome": analysis["canonical_outcome"],
             "outcome_class": analysis["outcome_class"],
             "proves_absence_of_issue": analysis["proves_absence_of_issue"],
@@ -3572,7 +4238,7 @@ class UnifiedBrain:
             "response_analysis": analysis,
             "structured_response": rec.to_dict(),
             "detail": analysis["detail"],
-        }
+        })
 
     def select_adaptive_methodologies(
         self,
@@ -3846,14 +4512,132 @@ class UnifiedBrain:
             if int(e.get("exit_code") if e.get("exit_code") is not None else 1) == 0
         }
         excl = {str(x).lower().strip() for x in (exclude_tools or []) if str(x).strip()}
-        target_full = f"{self.manifest.seed_url.rstrip('/')}/{endpoint.lstrip('/')}" if endpoint != "/" else self.manifest.seed_url
+        ep_str = str(endpoint or "/").strip()
+        is_local_raw = bool(ep_str) and not ep_str.lower().startswith(("http://", "https://", "ws://", "wss://", "grpc://")) and Path(ep_str).exists() and ep_str != "/"
+        _looks_like_bare_host = self._is_bare_host_token(ep_str, is_local_existing=is_local_raw)
+        if ep_str.lower().startswith(("http://", "https://", "ws://", "wss://", "grpc://")) or _looks_like_bare_host:
+            target_full = ep_str
+        else:
+            target_full = f"{self.manifest.seed_url.rstrip('/')}/{ep_str.lstrip('/')}" if ep_str != "/" else self.manifest.seed_url
+        _sens_blocked = False
+        if is_local_raw:
+            try:
+                _ep_res = str(Path(ep_str).resolve())
+                if (
+                    _ep_res.startswith(("/etc/", "/proc/", "/sys/", "/root/"))
+                    or _ep_res in ("/etc", "/proc", "/sys", "/root")
+                    or "/.ssh" in _ep_res
+                    or Path(ep_str).name in ("cli-config.json", ".env")
+                ):
+                    _sens_blocked = True
+            except Exception:
+                _sens_blocked = True
+        is_local_dir = is_local_raw and not _sens_blocked
+
+        def _persist_tool_sel(payload: dict[str, Any]) -> dict[str, Any]:
+            try:
+                hist = list(self._load_run_ds("unified_tool_selections", []) or [])
+                hist.append({
+                    "methodology_id": methodology_id,
+                    "endpoint": endpoint,
+                    "specialist_id": sid or "",
+                    "primary_tool": (payload.get("primary_tool") or {}).get("name") if isinstance(payload.get("primary_tool"), dict) else None,
+                    "selected_tools": [t.get("name") for t in (payload.get("selected_tools") or []) if isinstance(t, dict)],
+                    "policy_blocked": bool(payload.get("policy_blocked")),
+                    "policy_decision": str(payload.get("policy_decision") or ("ALLOWED" if not payload.get("policy_blocked") else "")),
+                    "timestamp": utc_now(),
+                })
+                self._save_run_ds("unified_tool_selections", hist[-60:])
+            except Exception:
+                pass
+            return payload
+
+        # Phase 4.9.1 Section 7 Mandatory Authorization & Scope Prerequisite Gate (NEVER overridden by relevance!)
+        from enterprise.safety import is_in_scope
+        if _sens_blocked:
+            dec_sens = None
+            if record_decision:
+                dec_sens = self.record_decision(
+                    stage="TOOL_SELECTION_BLOCKED_SCOPE",
+                    question=f"Is tool selection permitted for {methodology_id} on {ep_str}?",
+                    known_facts=[f"Sensitive path '{ep_str}' rejected fail-closed"],
+                    selected_action="BLOCKED_BY_POLICY:blocked_sensitive_path",
+                    reason_for_selection=f"Blocked sensitive filesystem path '{ep_str}' fail-closed.",
+                    result="BLOCKED_BY_POLICY",
+                    next_action="Restrict assessment strictly to authorized ScopeManifest assets or non-sensitive target directories",
+                    agent_name=f"UnifiedBrain:ToolSelector:{sid or 'Coordinator'}",
+                )
+            return _persist_tool_sel({
+                "methodology_id": methodology_id,
+                "endpoint": endpoint,
+                "primary_tool": None,
+                "selected_tools": [],
+                "policy_blocked": True,
+                "policy_decision": "BLOCKED_BY_POLICY:blocked_sensitive_path",
+                "redundant_tools_avoided": [],
+                "skipped_missing_tools": [],
+                "decision_record": dec_sens,
+            })
+
+        if not is_local_dir:
+            ok_scope, scope_why = is_in_scope(target_full, self.manifest)
+            if not ok_scope:
+                dec_oos = None
+                if record_decision:
+                    dec_oos = self.record_decision(
+                        stage="TOOL_SELECTION_BLOCKED_SCOPE",
+                        question=f"Is tool selection permitted for {methodology_id} on {ep_str}?",
+                        known_facts=[f"Target={target_full} rejected by ScopeManifest ({scope_why})"],
+                        selected_action="BLOCKED_BY_POLICY:out_of_scope",
+                        reason_for_selection=f"Mandatory ScopeManifest prerequisite rejected '{target_full}' ({scope_why}); refusing tool selection.",
+                        result="BLOCKED_BY_POLICY",
+                        next_action="Restrict assessment strictly to authorized ScopeManifest assets",
+                        agent_name=f"UnifiedBrain:ToolSelector:{sid or 'Coordinator'}",
+                    )
+                if hasattr(self.store, "record_reasoning_decision_telemetry"):
+                    self.store.record_reasoning_decision_telemetry(
+                        {
+                            "current_assessment_objective": f"{methodology_id} on {ep_str}",
+                            "current_agent": sid or "AG-01",
+                            "selected_methodology": methodology_id,
+                            "selected_tool": "",
+                            "concise_selection_rationale": f"Blocked out-of-scope target '{target_full}' ({scope_why}).",
+                            "supporting_evidence_references": [],
+                            "current_hypothesis_status": "POLICY_BLOCKED",
+                            "tool_execution_status": "policy_blocked",
+                            "policy_decision": f"BLOCKED_BY_POLICY:out_of_scope:{scope_why}",
+                            "remaining_execution_budget": 0,
+                            "coverage_progress": {},
+                            "verification_progress": {},
+                            "completion_state": "BLOCKED_BY_POLICY",
+                        },
+                        project_id=self.project_id,
+                        run_id=self.run_id,
+                    )
+                return _persist_tool_sel({
+                    "methodology_id": methodology_id,
+                    "endpoint": endpoint,
+                    "primary_tool": None,
+                    "selected_tools": [],
+                    "policy_blocked": True,
+                    "policy_decision": f"BLOCKED_BY_POLICY:out_of_scope:{scope_why}",
+                    "redundant_tools_avoided": [],
+                    "skipped_missing_tools": [],
+                    "decision_record": dec_oos,
+                })
+
+        adapter_schemas: dict[str, dict[str, Any]] = {}
+        try:
+            from nexus.tool_registry import ADAPTER_SCHEMAS
+            adapter_schemas = dict(ADAPTER_SCHEMAS or {})
+        except Exception:
+            adapter_schemas = {}
 
         candidates: list[dict[str, Any]] = []
         redundant_avoided: list[dict[str, Any]] = []
         covered_primary_caps: set[str] = set()
         mid_low = str(methodology_id or "").lower()
         is_source_meth = any(k in mid_low for k in ("source", "sast", "secret", "dependency", "supply_chain", "iac", "container", "sbom", "sca", "lockfile"))
-        is_local_dir = bool(endpoint) and not str(endpoint).startswith(("http://", "https://")) and Path(str(endpoint)).exists() and str(endpoint) != "/"
 
         for t in (raw_sel.get("selected_tools") or []):
             tname = str(t.get("name") or "")
@@ -3898,7 +4682,9 @@ class UnifiedBrain:
                 })
                 continue
 
-            candidates.append({
+            adp_key = "httpx-toolkit" if tlow == "httpx" else tlow
+            adp_meta = adapter_schemas.get(adp_key)
+            cand_entry: dict[str, Any] = {
                 "name": tname,
                 "executable": str(t.get("executable") or ""),
                 "capabilities": sorted(caps),
@@ -3907,7 +4693,15 @@ class UnifiedBrain:
                 "historical_reliability_mult": mult,
                 "effective_score": eff_score,
                 "why_selected": str(t.get("why_selected") or f"Matches {methodology_id} capabilities"),
-            })
+            }
+            if isinstance(adp_meta, dict):
+                cand_entry["adapter_schema"] = {
+                    "adapter_name": adp_key,
+                    "scope_mode": adp_meta.get("scope_mode"),
+                    "requires_approval": bool(adp_meta.get("requires_approval")),
+                    "category": adp_meta.get("category"),
+                }
+            candidates.append(cand_entry)
             covered_primary_caps.update(caps)
             if len(candidates) >= max_tools:
                 break
@@ -3951,15 +4745,59 @@ class UnifiedBrain:
                 evidence_refs=[f"methodology={methodology_id}", f"endpoint={endpoint}"],
             )
 
-        return {
+        # Phase 4.9.1 ContextAwareToolSelector 12-question & 8-factor normalized score attachment
+        p491_sel: dict[str, Any] = {}
+        try:
+            from nexus.dynamic_reasoning_engine import ContextAwareToolSelector, DynamicTargetProfile
+
+            prof = DynamicTargetProfile(
+                self.manifest,
+                asset_type="source_repository" if is_local_dir else "web_application",
+                source_code_path=ep_str if is_local_dir else "",
+            )
+            for tk in techs:
+                prof.record_observation("framework", str(tk), evidence_ref="shared_context", is_confirmed_fact=True)
+            p491_sel = ContextAwareToolSelector(self.manifest).select_action(
+                objective=f"{methodology_id} on {endpoint}",
+                target=ep_str if is_local_dir else target_full,
+                profile=prof,
+                execution_mode="offline_analysis" if is_local_dir else ("controlled_lab_validation" if allow_intrusive and is_local else "authorized_low_impact"),
+                methodology_id=methodology_id,
+            )
+            if record_decision and hasattr(self.store, "record_reasoning_decision_telemetry"):
+                self.store.record_reasoning_decision_telemetry(
+                    {
+                        "current_assessment_objective": f"{methodology_id} on {endpoint}",
+                        "current_agent": sid or p491_sel.get("assigned_agent") or "AG-01",
+                        "selected_methodology": methodology_id,
+                        "selected_tool": primary["name"] if primary else (p491_sel.get("selected_tool") or ""),
+                        "concise_selection_rationale": primary["why_selected"] if primary else p491_sel.get("concise_selection_rationale", ""),
+                        "supporting_evidence_references": [f"methodology={methodology_id}", f"endpoint={endpoint}"],
+                        "current_hypothesis_status": "OPEN" if hypothesis_id else "NONE",
+                        "tool_execution_status": "selected",
+                        "policy_decision": p491_sel.get("policy_decision", "ALLOWED"),
+                        "remaining_execution_budget": max_tools,
+                        "coverage_progress": {},
+                        "verification_progress": {},
+                        "completion_state": "PARTIALLY_COMPLETED",
+                        "details": {"score_breakdown": p491_sel.get("score_breakdown", {})},
+                    },
+                    project_id=self.project_id,
+                    run_id=self.run_id,
+                )
+        except Exception:
+            pass
+
+        return _persist_tool_sel({
             "methodology_id": methodology_id,
             "endpoint": endpoint,
             "primary_tool": primary,
             "selected_tools": candidates,
             "redundant_tools_avoided": redundant_avoided,
             "skipped_missing_tools": list(raw_sel.get("skipped_tools") or [])[:8],
+            "phase49_1_selection": p491_sel,
             "decision_record": dec,
-        }
+        })
 
     def orchestrate_differentiated_specialists(
         self,
@@ -4885,17 +5723,32 @@ class UnifiedBrain:
         Phase 4.4.2 + Section 11: Transparent 9-factor Expected Information Gain (EIG)
         decision engine answering the 10 senior-researcher questions with an auditable score.
         """
+        import math as _math
+
+        def _safe_unit(val: Any, default: float) -> float:
+            if val is None or isinstance(val, bool):
+                return default
+            try:
+                f = float(val)
+            except (TypeError, ValueError):
+                return default
+            if not _math.isfinite(f):
+                return default
+            return max(0.0, min(1.0, f))
+
         ranked: list[dict[str, Any]] = []
         for idx, c in enumerate(candidates or []):
-            ev_s = max(0.0, min(1.0, float(c.get("evidence_strength", 0.5))))
-            crit = max(0.0, min(1.0, float(c.get("asset_criticality", 0.6))))
-            app = max(0.0, min(1.0, float(c.get("vulnerability_applicability", 0.6))))
-            imp = max(0.0, min(1.0, float(c.get("potential_impact", 0.6))))
+            if not isinstance(c, dict):
+                continue
+            ev_s = _safe_unit(c.get("evidence_strength"), 0.5)
+            crit = _safe_unit(c.get("asset_criticality"), 0.6)
+            app = _safe_unit(c.get("vulnerability_applicability"), 0.6)
+            imp = _safe_unit(c.get("potential_impact"), 0.6)
             prereq = 1.0 if c.get("prerequisites_met", True) else 0.45
-            cost = max(0.0, min(1.0, float(c.get("investigation_cost", 0.3))))
-            risk = max(0.0, min(1.0, float(c.get("testing_risk", 0.2))))
-            dup_p = max(0.0, min(1.0, float(c.get("duplicate_probability", 0.0))))
-            eig = max(0.0, min(1.0, float(c.get("expected_information_gain", 0.7))))
+            cost = _safe_unit(c.get("investigation_cost"), 0.3)
+            risk = _safe_unit(c.get("testing_risk"), 0.2)
+            dup_p = _safe_unit(c.get("duplicate_probability"), 0.0)
+            eig = _safe_unit(c.get("expected_information_gain"), 0.7)
 
             # Respect negative knowledge (raise duplicate penalty if already disproved)
             ep = str(c.get("endpoint") or "/")
@@ -5494,9 +6347,9 @@ class UnifiedBrain:
         dual_ctx: dict[str, Any] = {}
         try:
             dual_ctx = self.investigate_with_dual_knowledge(
-                topic=topic,
-                endpoint=endpoint_path,
-                limit=2,
+                signals=topic,
+                endpoints=[endpoint_path] if endpoint_path else None,
+                limit_per_source=2,
                 include_deep_sections=False,
             )
         except Exception:
@@ -5678,10 +6531,12 @@ class UnifiedBrain:
             exec_log.append(spec_rec)
             self._save_run_ds("phase47_specialist_executions", exec_log[-300:])
             self.record_negative_knowledge(
+                kind="missing_prerequisites",
+                subject_id=f"{hypothesis_class}:{endpoint_path}",
                 endpoint=endpoint_path,
                 vuln_class=hypothesis_class,
                 reason=f"Execution blocked by prerequisites ({fail_reason}); absence of weakness NOT proven.",
-                evidence_refs=[],
+                counterevidence_refs=[],
                 agent_name=resolved_spec_id,
             )
             return {
@@ -5710,6 +6565,7 @@ class UnifiedBrain:
                 timeout=timeout,
                 allowed_hosts=allowed_hosts,
                 allow_local_fixture_only=allow_local_fixture_only,
+                manifest=self.manifest,
             )
 
         probe_resp = collect_controlled_http_response(
@@ -5721,6 +6577,7 @@ class UnifiedBrain:
             timeout=timeout,
             allowed_hosts=allowed_hosts,
             allow_local_fixture_only=allow_local_fixture_only,
+            manifest=self.manifest,
         )
 
         # Step 8: Structured behavioral interpretation
@@ -5777,10 +6634,12 @@ class UnifiedBrain:
             if not adaptive_signals:
                 adaptive_signals.append("contradictory_evidence_lowered_confidence")
             self.record_negative_knowledge(
+                kind="contradicted_hypothesis",
+                subject_id=f"{hypothesis_class}:{endpoint_path}",
                 endpoint=endpoint_path,
                 vuln_class=hypothesis_class,
                 reason="; ".join(analysis.get("contradictory_evidence") or ["Observed behavior contradicted hypothesis."]),
-                evidence_refs=ev_refs,
+                counterevidence_refs=ev_refs,
                 agent_name=resolved_spec_id,
             )
         else:
@@ -5857,6 +6716,7 @@ class UnifiedBrain:
                 timeout=timeout,
                 allowed_hosts=allowed_hosts,
                 allow_local_fixture_only=allow_local_fixture_only,
+                manifest=self.manifest,
             )
             ind_analysis = analyze_response_behavior(
                 probe_response=ind_probe_resp,
@@ -6399,6 +7259,19 @@ class UnifiedBrain:
         }
 
     def get_brain_snapshot(self) -> dict[str, Any]:
+        p491_snap: dict[str, Any] = {}
+        try:
+            from nexus.dynamic_reasoning_engine import get_phase49_1_reasoning_dashboard_snapshot
+
+            p491_snap = get_phase49_1_reasoning_dashboard_snapshot(self.store)
+        except Exception:
+            pass
+        srg_dict: dict[str, Any] = {}
+        try:
+            srg_dict = self.get_or_create_security_relationship_graph().to_dict()
+        except Exception:
+            srg_dict = {}
+        ledger_summary = self._summarize_phase5_ledger()
         return {
             "shared_context": self.build_shared_context(),
             "attack_surface_model": self._load_run_ds("unified_attack_surface_model", {}) or {},
@@ -6406,4 +7279,851 @@ class UnifiedBrain:
             "negative_knowledge": self.get_negative_knowledge(),
             "kg_decisions_count": len(self.kg.get_decisions()),
             "kg_hypotheses_count": len(self.kg.get_hypotheses()),
+            "phase49_1_dynamic_reasoning": p491_snap,
+            "phase5_security_relationship_graph": srg_dict,
+            "phase5_epistemic_ledger": ledger_summary,
+            "phase5_scoped_knowledge_summary": self._load_run_ds("phase5_scoped_kb_summary", {}) or {},
+            "phase5_methodology_dispositions": self._load_run_ds("phase5_methodology_dispositions", {}) or {},
+            "phase5_completion_coverage": self._load_run_ds("phase5_completion_coverage", {}) or {},
+            "phase5_bounty_classifications": self._load_run_ds("phase5_bounty_classifications", {}) or {},
+            "tool_selections": list(self._load_run_ds("unified_tool_selections", []) or [])[-20:],
+            "tool_execution_outcomes": list(self._load_run_ds("unified_tool_outcomes", []) or [])[-20:],
+            "reasoning_evaluations": self._load_run_ds("unified_reasoning_evaluations", {}) or {},
+        }
+
+    # ==========================================================================
+    # PHASE 5.0 — ADVANCED SECURITY REASONING & INTELLIGENCE OPTIMIZATION HOOKS
+    # ==========================================================================
+
+    def create_security_relationship_graph(self, authorized_scope: list[str] | None = None) -> Any:
+        """Create a Phase 5.0 provenance-enforced SecurityRelationshipGraph scoped to this project."""
+        from .phase5.security_relationship_graph import SecurityRelationshipGraph
+
+        if authorized_scope is not None:
+            raw_scope = list(authorized_scope)
+        else:
+            raw_scope = [
+                getattr(self.manifest, "primary_domain", ""),
+                *(getattr(self.manifest, "authorized_subdomains", []) or []),
+            ]
+        scope = list(dict.fromkeys(str(s).strip() for s in raw_scope if str(s).strip()))
+        return SecurityRelationshipGraph(
+            assessment_id=str(getattr(self, "project_id", "strix-session")),
+            authorized_scope=scope,
+        )
+
+    def get_or_create_security_relationship_graph(self) -> Any:
+        """Hydrate or create persistent SecurityRelationshipGraph active across runtime turns."""
+        if getattr(self, "_active_phase5_srg", None) is not None:
+            return self._active_phase5_srg
+        saved = self._load_run_ds("phase5_security_relationship_graph", None)
+        if isinstance(saved, dict) and (saved.get("nodes") or saved.get("edges")):
+            srg = self.create_security_relationship_graph(authorized_scope=saved.get("authorized_scope") or None)
+            for nd in (saved.get("nodes") or []):
+                if not isinstance(nd, dict):
+                    continue
+                nid = str(nd.get("node_id") or "")
+                if not nid:
+                    continue
+                try:
+                    gnode = srg.add_node(
+                        nid,
+                        str(nd.get("node_type") or "APPLICATION_COMPONENT"),
+                        str(nd.get("label") or nid),
+                        provenance=str(nd.get("provenance") or "restored"),
+                        confidence_class=str(nd.get("confidence_class") or "MEDIUM"),
+                        evidence_refs=list(nd.get("evidence_refs") or []),
+                        attributes=dict(nd.get("attributes") or {}),
+                    )
+                    if nd.get("created_at"):
+                        gnode.created_at = str(nd["created_at"])
+                except Exception:
+                    continue
+            for ed in (saved.get("edges") or []):
+                if not isinstance(ed, dict):
+                    continue
+                src = str(ed.get("source_id") or "")
+                dst = str(ed.get("target_id") or "")
+                if src in srg.nodes and dst in srg.nodes:
+                    try:
+                        gedge = srg.add_edge(
+                            src,
+                            str(ed.get("relation") or "RELATES_TO"),
+                            dst,
+                            relationship_nature=str(ed.get("relationship_nature") or "INFERRED"),
+                            provenance=str(ed.get("provenance") or "restored"),
+                            confidence_class=str(ed.get("confidence_class") or "MEDIUM"),
+                            evidence_refs=list(ed.get("evidence_refs") or []),
+                            rationale=str(ed.get("rationale") or ""),
+                        )
+                        if ed.get("created_at"):
+                            gedge.created_at = str(ed["created_at"])
+                    except Exception:
+                        continue
+            self._active_phase5_srg = srg
+        else:
+            self._active_phase5_srg = self.create_security_relationship_graph()
+        return self._active_phase5_srg
+
+    def create_epistemic_ledger(self) -> Any:
+        """Create a Phase 5.0 EpistemicReasoningLedger with skeptical review & belief revision."""
+        from .phase5.epistemic_reasoning import EpistemicReasoningLedger
+
+        return EpistemicReasoningLedger(
+            assessment_id=str(getattr(self, "project_id", "strix-session")),
+        )
+
+    def get_or_create_epistemic_ledger(self) -> Any:
+        """Hydrate or create SQLite-backed EpistemicReasoningLedger active across runtime turns."""
+        from .phase5.epistemic_reasoning import EpistemicReasoningLedger
+
+        if getattr(self, "_active_phase5_ledger", None) is not None:
+            return self._active_phase5_ledger
+        saved = self._load_run_ds("phase5_epistemic_ledger", None)
+        if isinstance(saved, dict) and (saved.get("entries") or saved.get("reviews") or saved.get("revisions")):
+            self._active_phase5_ledger = EpistemicReasoningLedger.from_dict(saved)
+        else:
+            self._active_phase5_ledger = self.create_epistemic_ledger()
+        return self._active_phase5_ledger
+
+    def retrieve_objective_scoped_knowledge(
+        self,
+        query: str,
+        *,
+        objective: str = "",
+        target_domain: str | None = None,
+        top_k: int = 5,
+        max_total_chars: int = 3200,
+        exclude_legacy: bool = True,
+        require_attribution: bool = True,
+        min_relevance_score: float = 0.0,
+        commercial_safe_only: bool = False,
+    ) -> dict[str, Any]:
+        """Objective-scoped, deduplicated, attribution-preserving KB retrieval (never dumps full KB)."""
+        from .phase5.kb_optimizer import ObjectiveScopedKBRetriever
+
+        try:
+            res = ObjectiveScopedKBRetriever().retrieve_scoped(
+                query,
+                objective=objective,
+                target_domain=target_domain,
+                top_k=top_k,
+                max_total_chars=max_total_chars,
+                exclude_legacy=exclude_legacy,
+                require_attribution=require_attribution,
+                min_relevance_score=min_relevance_score,
+                commercial_safe_only=commercial_safe_only,
+            )
+        except Exception as exc:
+            res = {
+                "results": [],
+                "total_chars": 0,
+                "budget_chars": max_total_chars,
+                "deduplicated_count": 0,
+                "error": str(exc)[:180],
+            }
+        try:
+            items = list(res.get("results") or [])
+            self._save_run_ds("phase5_scoped_kb_summary", {
+                "queried": True,
+                "query": str(query or "")[:160],
+                "objective": str(objective or "")[:160],
+                "target_domain": target_domain,
+                "results_count": len(items),
+                "total_chars": int(res.get("total_chars") or 0),
+                "knowledge_ids": [str(r.get("knowledge_id") or "") for r in items[:8] if r.get("knowledge_id")],
+                "sources": sorted({str(r.get("source_id") or "") for r in items if r.get("source_id")}),
+                "updated_at": utc_now(),
+            })
+        except Exception:
+            pass
+        return res
+
+    def _infer_phase5_methodology_context(self) -> tuple[set[str], set[str], set[str]]:
+        """Infer default target_types, authorized_modes, and executed_ids from manifest & run store."""
+        seed_low = str(getattr(self.manifest, "seed_url", "") or "").lower()
+        di = self._load_run_ds("nexus_domain_intelligence", {}) or {}
+        as_model = self._load_run_ds("unified_attack_surface_model", {}) or {}
+
+        t_types: set[str] = set()
+        if seed_low.startswith(("http://", "https://", "ws://", "wss://")):
+            t_types.add("remote_web")
+        if (
+            di.get("api_routes")
+            or (di.get("application_model") or {}).get("openapi_operations")
+            or (as_model.get("surface_taxonomy") or {}).get("api")
+            or "/api" in seed_low
+            or seed_low.startswith("api.")
+        ):
+            t_types.add("api")
+        if (seed_low and not seed_low.startswith(("http://", "https://", "ws://", "wss://")) and Path(seed_low).exists()) or as_model.get("source_code_routes_ingested"):
+            t_types.add("local_repo")
+        infra = as_model.get("infrastructure_intelligence") or {}
+        if infra.get("containers") or "dockerfile" in str(di).lower():
+            t_types.add("container_image")
+        if infra.get("iac"):
+            t_types.add("infra_source")
+        if not t_types:
+            t_types.add("remote_web")
+
+        if bool(getattr(self.manifest, "passive_only", False)) or self.mode == "research":
+            a_modes = {"passive"}
+        else:
+            a_modes = {"passive", "active"}
+
+        exec_states = (
+            self.store.get_run_methodology_states(self.run_id)
+            if (self.run_id and hasattr(self.store, "get_run_methodology_states"))
+            else (self.store.load_dataset("methodology_progress", {}) or {})
+        ) or {}
+        done_ids = {
+            str(mid)
+            for mid, rec in exec_states.items()
+            if str((rec or {}).get("status") or "").lower() in ("completed", "verified", "executed", "completed_with_evidence")
+        }
+        return t_types, a_modes, done_ids
+
+    def evaluate_phase5_methodology_dispositions(
+        self,
+        *,
+        target_types: set[str] | None = None,
+        authorized_modes: set[str] | None = None,
+        approved_restricted: bool = False,
+        executed_ids: set[str] | None = None,
+        satisfied_prerequisites: set[str] | None = None,
+    ) -> dict[str, Any]:
+        """Assign explicit applicability dispositions to all 180 registered methodologies."""
+        from .phase5.methodology_accountability import evaluate_methodology_dispositions
+
+        def_targets, def_modes, def_exec = self._infer_phase5_methodology_context()
+        eff_targets = set(target_types) if target_types is not None else def_targets
+        eff_modes = set(authorized_modes) if authorized_modes is not None else def_modes
+        eff_exec = set(executed_ids) if executed_ids is not None else def_exec
+
+        res = evaluate_methodology_dispositions(
+            target_types=eff_targets,
+            authorized_modes=eff_modes,
+            approved_restricted=approved_restricted,
+            executed_ids=eff_exec,
+            satisfied_prerequisites=satisfied_prerequisites,
+        )
+        try:
+            self._save_run_ds("phase5_methodology_dispositions", {
+                "evaluated_at": res.get("evaluated_at"),
+                "total_accounted": res.get("total_accounted"),
+                "silent_omissions": res.get("silent_omissions"),
+                "disposition_counts": dict(res.get("disposition_counts") or {}),
+                "applicable_total": res.get("applicable_total"),
+                "applicable_executed_pct": res.get("applicable_executed_pct"),
+                "target_types": sorted(eff_targets),
+                "authorized_modes": sorted(eff_modes),
+            })
+        except Exception:
+            pass
+        return res
+
+    def build_phase5_completion_payload(self) -> dict[str, Any]:
+        """Build a truthful 10-dimension Section 11 payload directly from run state (zero fabrication)."""
+        disp = self.evaluate_phase5_methodology_dispositions()
+        dispositions = list(disp.get("dispositions") or [])
+        applicable_m: list[str] = []
+        reviewed_m: list[str] = []
+        incomplete_m_reasons: dict[str, str] = {}
+
+        exec_states = (
+            self.store.get_run_methodology_states(self.run_id)
+            if (self.run_id and hasattr(self.store, "get_run_methodology_states"))
+            else (self.store.load_dataset("methodology_progress", {}) or {})
+        ) or {}
+        for d in dispositions:
+            mid = str(d.get("methodology_id") or "")
+            dp = str(d.get("disposition") or "")
+            if dp in ("APPLICABLE_EXECUTED", "APPLICABLE_PENDING"):
+                applicable_m.append(mid)
+                if dp == "APPLICABLE_EXECUTED":
+                    reviewed_m.append(mid)
+                else:
+                    rec = exec_states.get(mid) or {}
+                    st = str(rec.get("status") or "").lower()
+                    rsn = str(rec.get("reason") or rec.get("note") or rec.get("skip_reason") or "").strip()
+                    if st in ("skipped", "deferred", "blocked", "blocked_config", "blocked_scope", "not_applicable") and rsn:
+                        incomplete_m_reasons[mid] = rsn
+
+        tool_execs = (
+            self.store.get_dynamic_tool_executions(project_id=self.project_id, run_id=self.run_id, limit=250)
+            if hasattr(self.store, "get_dynamic_tool_executions")
+            else []
+        ) or []
+        tool_records: list[dict[str, Any]] = []
+        applicable_tools_set: set[str] = set()
+        for te in tool_execs:
+            tname = str(te.get("tool_name") or te.get("tool") or "").strip()
+            if not tname:
+                continue
+            applicable_tools_set.add(tname)
+            st_raw = str(te.get("execution_status") or te.get("status") or "").lower()
+            rc = te.get("exit_code")
+            is_ok = (rc == 0) and st_raw in ("completed", "ok", "success", "")
+            tool_records.append({
+                "tool_name": tname,
+                "status": "ok" if is_ok else (st_raw or "failed"),
+                "exec_id": te.get("exec_id") or "",
+            })
+
+        # Include any selected tools that never ran so unexecuted selections stay honestly accounted for
+        incomplete_t_reasons: dict[str, str] = {}
+        for ts in (self._load_run_ds("unified_tool_selections", []) or []):
+            if not isinstance(ts, dict):
+                continue
+            if ts.get("policy_blocked"):
+                continue
+            pt = str(ts.get("primary_tool") or "").strip()
+            if pt:
+                applicable_tools_set.add(pt)
+
+        tasks = (
+            self.store.get_tool_investigation_tasks(project_id=self.project_id, run_id=self.run_id, limit=200)
+            if hasattr(self.store, "get_tool_investigation_tasks")
+            else []
+        ) or []
+        agent_dispositions: dict[str, Any] = {}
+        for t in tasks:
+            sid = str(t.get("assigned_specialist_id") or t.get("agent") or "").strip()
+            if sid:
+                agent_dispositions[sid] = str(t.get("status") or "queued")
+
+        as_model = self._load_run_ds("unified_attack_surface_model", {}) or {}
+        auth_posture = dict(as_model.get("auth_posture_summary") or {})
+        sec_controls: dict[str, Any] = {str(k): v for k, v in auth_posture.items()}
+        for tb in (as_model.get("trust_boundaries") or [])[:12]:
+            if isinstance(tb, dict) and tb.get("name"):
+                sec_controls[str(tb["name"])] = tb.get("status") or "modeled"
+
+        ev_rows = (
+            self.store.get_evidence(run_id=self.run_id)
+            if hasattr(self.store, "get_evidence")
+            else []
+        ) or []
+        findings = (
+            self.store.get_run_findings(self.run_id)
+            if (self.run_id and hasattr(self.store, "get_run_findings"))
+            else []
+        ) or []
+        if hasattr(self.store, "get_verification_records"):
+            ver_rows = (
+                self.store.get_verification_records(
+                    project_id=self.project_id,
+                    run_id=self.run_id,
+                )
+                or []
+            )
+        elif hasattr(self.store, "get_verification_results"):
+            ver_rows = self.store.get_verification_results(run_id=self.run_id) or []
+        else:
+            ver_rows = []
+        ver_records: list[dict[str, Any]] = []
+        for vr in ver_rows:
+            fid = str(vr.get("target_id") or vr.get("finding_id") or "").strip()
+            if not fid:
+                continue
+            ver_agent = str(vr.get("verifier_agent") or "").strip()
+            orig_agent = str(vr.get("original_agent") or "").strip()
+            if not ver_agent or ver_agent == "MISSING_VERIFIER_IDENTITY":
+                continue
+            if orig_agent and orig_agent.lower() == ver_agent.lower():
+                continue
+            if not bool(vr.get("independent_verified")):
+                continue
+            v_str = str(vr.get("verdict") or "").upper()
+            r_str = str(vr.get("resulting_state") or "").upper()
+            if v_str == "ACCEPTED" and r_str == "CONFIRMED":
+                norm_v = "confirmed"
+            elif v_str == "REJECTED" and r_str in ("", "REJECTED", "FALSE_POSITIVE"):
+                norm_v = "rejected"
+            else:
+                continue
+            ver_records.append({
+                "finding_id": fid,
+                "verdict": norm_v,
+                "independent_verified": True,
+            })
+
+        limitations: list[str] = []
+        for t in tasks:
+            st_t = str(t.get("status") or "").lower()
+            if st_t in ("blocked", "failed", "cancelled", "timed_out", "interrupted"):
+                limitations.append(f"task:{t.get('task_id')}:{st_t}")
+        for nk in self.get_negative_knowledge():
+            limitations.append(f"neg:{nk.get('subject_id')}:{nk.get('kind')}")
+
+        return {
+            "applicable_methodologies": applicable_m,
+            "reviewed_methodologies": reviewed_m,
+            "incomplete_methodology_reasons": incomplete_m_reasons,
+            "applicable_tools": sorted(applicable_tools_set),
+            "tool_execution_records": tool_records,
+            "incomplete_tool_reasons": incomplete_t_reasons,
+            "agent_capability_dispositions": agent_dispositions,
+            "security_control_coverage": sec_controls,
+            "evidence_records": list(ev_rows),
+            "candidate_findings": list(findings),
+            "independent_verification_records": ver_records,
+            "unresolved_limitations": limitations[:50],
+        }
+
+    def reconcile_phase5_completion_coverage(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run Section 11 10-dimension pre-completion coverage reconciliation."""
+        from .phase5.completion_and_bounty_gate import CompletionCoverageReconciler
+
+        eff_payload = self.build_phase5_completion_payload() if payload is None else payload
+        res = CompletionCoverageReconciler().reconcile(eff_payload)
+        try:
+            self._save_run_ds("phase5_completion_coverage", res)
+        except Exception:
+            pass
+        return res
+
+    def classify_phase5_bounty_finding(
+        self,
+        finding: dict[str, Any],
+        *,
+        in_scope: bool = True,
+        program_exclusions: list[str] | None = None,
+        human_authorized_sensitive: bool = False,
+        existing_known_signatures: set[str] | None = None,
+    ) -> dict[str, Any]:
+        """Run Section 12 7-axis BugBountyQualityGate classification."""
+        from .phase5.completion_and_bounty_gate import BugBountyQualityGate
+
+        res = BugBountyQualityGate().classify(
+            finding,
+            in_scope=in_scope,
+            program_exclusions=program_exclusions,
+            human_authorized_sensitive=human_authorized_sensitive,
+            existing_known_signatures=existing_known_signatures,
+        )
+        try:
+            fid = str(res.get("finding_id") or (finding or {}).get("finding_id") or (finding or {}).get("id") or "").strip()
+            if fid:
+                bmap = dict(self._load_run_ds("phase5_bounty_classifications", {}) or {})
+                bmap[fid] = res
+                if len(bmap) > 100:
+                    keys = list(bmap.keys())[-100:]
+                    bmap = {k: bmap[k] for k in keys}
+                self._save_run_ds("phase5_bounty_classifications", bmap)
+        except Exception:
+            pass
+        return res
+
+    # ==========================================================================
+    # PHASE 6.1 — COHESIVE RUNTIME FACADE HELPERS FOR SWARM CALLERS
+    # ==========================================================================
+
+    def evaluate_and_record_finding_reasoning(
+        self,
+        case: dict[str, Any],
+        *,
+        finding_id: str = "",
+        agent_name: str = "UnifiedBrain:Reasoning",
+        record_decision: bool = True,
+    ) -> dict[str, Any]:
+        """Evaluate finding reasoning deterministically, persist summary & sync EpistemicReasoningLedger."""
+        res = self.evaluate_finding_reasoning(case)
+        fid = str(finding_id or case.get("finding_id") or case.get("id") or "claim:general").strip()
+        try:
+            re_hist = dict(self._load_run_ds("unified_reasoning_evaluations", {}) or {})
+            re_hist[fid] = {
+                "finding_id": fid,
+                "label": res.get("label"),
+                "confidence": res.get("confidence"),
+                "evidence_state": res.get("evidence_state"),
+                "contradiction_detected": bool(res.get("contradiction_detected")),
+                "missing_info_detected": bool(res.get("missing_info_detected")),
+                "evaluated_at": utc_now(),
+            }
+            self._save_run_ds("unified_reasoning_evaluations", re_hist)
+        except Exception:
+            pass
+        try:
+            ledger = self.get_or_create_epistemic_ledger()
+            ev_refs = [str(x).strip() for x in (case.get("evidence_refs") or []) if str(x).strip()]
+            lbl = str(res.get("label") or "")
+            if lbl == "contradiction" and ev_refs:
+                ledger.record(
+                    fid,
+                    "CONTRADICTORY_EVIDENCE",
+                    str(res.get("rationale") or "Contradiction detected"),
+                    provenance=agent_name,
+                    evidence_refs=ev_refs,
+                )
+            elif lbl == "needs_more_info":
+                ledger.record(
+                    fid,
+                    "MISSING_PREREQUISITE",
+                    str(res.get("rationale") or "Prerequisites or independent evidence missing"),
+                    provenance=agent_name,
+                    evidence_refs=ev_refs,
+                )
+            elif ev_refs:
+                ledger.record(
+                    fid,
+                    "OBSERVATION",
+                    str(case.get("claim") or res.get("rationale") or fid),
+                    provenance=agent_name,
+                    evidence_refs=ev_refs,
+                )
+            else:
+                ledger.record(
+                    fid,
+                    "HYPOTHESIS",
+                    str(case.get("claim") or res.get("rationale") or fid),
+                    provenance=agent_name,
+                )
+            self._save_run_ds("phase5_epistemic_ledger", ledger.to_dict())
+        except Exception:
+            pass
+        if record_decision:
+            res["decision_record"] = self.record_decision(
+                stage="FINDING_REASONING_EVALUATION",
+                question=f"Does available evidence support or refute '{str(case.get('claim') or fid)[:120]}'?",
+                known_facts=list(res.get("observed_facts") or [])[:4],
+                unknowns=list(res.get("unresolved_unknowns") or [])[:4],
+                hypotheses=[fid],
+                selected_action=f"Classify reasoning={res.get('label')} (conf={res.get('confidence')})",
+                reason_for_selection=str(res.get("rationale") or "Deterministic evidence claim evaluation"),
+                result=str(res.get("label") or "needs_more_info").upper(),
+                next_action=(
+                    "Escalate to independent AG-12 verification"
+                    if res.get("label") == "confirmed"
+                    else "Gather missing prerequisites or record counterevidence"
+                ),
+                agent_name=agent_name,
+            )
+        return res
+
+    def sync_attack_surface_to_relationship_graph(
+        self,
+        *,
+        as_model: dict[str, Any] | None = None,
+        findings: list[dict[str, Any]] | None = None,
+        save: bool = True,
+    ) -> dict[str, Any]:
+        """Project attack-surface assets/endpoints/boundaries & candidate findings into SecurityRelationshipGraph."""
+        srg = self.get_or_create_security_relationship_graph()
+        model = as_model if isinstance(as_model, dict) else (self._load_run_ds("unified_attack_surface_model", {}) or {})
+        dom = str(getattr(self.manifest, "primary_domain", "") or "target").strip() or "target"
+        asset_nid = f"asset:{dom}"
+        if asset_nid not in srg.nodes:
+            srg.add_node(
+                asset_nid,
+                "AUTHORIZED_ASSET",
+                dom,
+                provenance="scope",
+                confidence_class="HIGH",
+                attributes={"seed_url": getattr(self.manifest, "seed_url", "")},
+            )
+
+        for comp in (model.get("components") or [])[:16]:
+            if not isinstance(comp, dict):
+                continue
+            cname = str(comp.get("name") or comp.get("component") or "").strip()
+            if not cname:
+                continue
+            cnid = f"comp:{cname.lower()[:48]}"
+            if cnid not in srg.nodes:
+                srg.add_node(cnid, "APPLICATION_COMPONENT", cname, provenance="UnifiedBrain:AttackSurface", confidence_class="MEDIUM")
+                srg.add_edge(
+                    asset_nid,
+                    "HOSTS",
+                    cnid,
+                    relationship_nature="INFERRED",
+                    provenance="UnifiedBrain:AttackSurface",
+                    confidence_class="MEDIUM",
+                    rationale="Attack surface component model",
+                )
+
+        for tb in (model.get("trust_boundaries") or [])[:12]:
+            if not isinstance(tb, dict):
+                continue
+            tname = str(tb.get("name") or tb.get("boundary") or "").strip()
+            if not tname:
+                continue
+            tnid = f"tb:{tname.lower()[:48]}"
+            if tnid not in srg.nodes:
+                srg.add_node(tnid, "TRUST_BOUNDARY", tname, provenance="UnifiedBrain:AttackSurface", confidence_class="MEDIUM")
+                srg.add_edge(
+                    asset_nid,
+                    "CROSSES_TRUST_BOUNDARY",
+                    tnid,
+                    relationship_nature="INFERRED",
+                    provenance="UnifiedBrain:AttackSurface",
+                    confidence_class="MEDIUM",
+                    rationale="Modeled trust boundary",
+                )
+
+        for ep_group in list((model.get("workflows") or {}).values())[:8]:
+            if not isinstance(ep_group, list):
+                continue
+            for ep_item in ep_group[:6]:
+                ep_str = str(ep_item or "").strip()
+                if not ep_str:
+                    continue
+                anid = f"api:{ep_str[:80]}"
+                if anid not in srg.nodes:
+                    srg.add_node(
+                        anid,
+                        "API",
+                        ep_str,
+                        provenance="UnifiedBrain:AttackSurface",
+                        confidence_class="HIGH",
+                        evidence_refs=[f"endpoint:{ep_str}"],
+                    )
+                    srg.add_edge(
+                        asset_nid,
+                        "EXPOSES",
+                        anid,
+                        relationship_nature="OBSERVED",
+                        provenance="UnifiedBrain:AttackSurface",
+                        confidence_class="HIGH",
+                        evidence_refs=[f"endpoint:{ep_str}"],
+                    )
+
+        for f in (findings or [])[:30]:
+            if not isinstance(f, dict):
+                continue
+            fid = str(f.get("finding_id") or f.get("id") or "").strip()
+            if not fid:
+                continue
+            cand_nid = f"cand:{fid}"
+            ev_refs = [str(x).strip() for x in (f.get("evidence_refs") or f.get("evidence_references") or []) if str(x).strip()]
+            proposer = str(f.get("discovered_by_agent") or f.get("original_agent") or f.get("agent_name") or "AG-04").strip() or "AG-04"
+            if cand_nid not in srg.nodes:
+                srg.add_node(
+                    cand_nid,
+                    "VULNERABILITY_CANDIDATE",
+                    str(f.get("title") or fid)[:140],
+                    provenance=proposer,
+                    confidence_class="MEDIUM" if ev_refs else "LOW",
+                    evidence_refs=ev_refs,
+                )
+                srg.add_edge(
+                    asset_nid,
+                    "INDICATES_CANDIDATE",
+                    cand_nid,
+                    relationship_nature="OBSERVED" if ev_refs else "INFERRED",
+                    provenance=proposer,
+                    confidence_class="MEDIUM" if ev_refs else "LOW",
+                    evidence_refs=ev_refs,
+                    rationale="Candidate finding linked before AG-12 verification",
+                )
+
+        if save:
+            self._save_run_ds("phase5_security_relationship_graph", srg.to_dict())
+        return {
+            **self._summarize_phase5_srg(srg),
+            "integrity": srg.validate_integrity(),
+            "defensive_risk_paths": srg.analyze_defensive_risk_paths(),
+            "remediation_priority": srg.prioritize_remediations(),
+        }
+
+    def record_tool_execution_feedback(
+        self,
+        exec_rec: dict[str, Any],
+        *,
+        security_property: str = "",
+        probe_token: str = "",
+        endpoint: str = "/",
+        methodology_id: str = "",
+        hypothesis_id: str = "",
+        specialist_id: str = "",
+        record_decision: bool = True,
+    ) -> dict[str, Any]:
+        """Classify a tool/adapter execution, record decision/shared state, and sync epistemic ledger."""
+        enriched_rec = dict(exec_rec or {})
+        if endpoint and not enriched_rec.get("target"):
+            enriched_rec["target"] = endpoint
+        if specialist_id and not enriched_rec.get("agent"):
+            enriched_rec["agent"] = specialist_id
+        res = self.classify_tool_execution_outcome(
+            enriched_rec,
+            security_property=security_property,
+            probe_token=probe_token,
+            record_decision=record_decision,
+        )
+        claim_grp = str(hypothesis_id or enriched_rec.get("finding_id") or "").strip()
+        if claim_grp:
+            try:
+                ledger = self.get_or_create_epistemic_ledger()
+                tname = str(enriched_rec.get("tool_id") or enriched_rec.get("tool_name") or "tool")
+                ev_ref = str(enriched_rec.get("evidence_id") or enriched_rec.get("exec_id") or "")
+                ev_refs = [ev_ref] if ev_ref else []
+                canon = str(res.get("canonical_outcome") or "")
+                prov = str(specialist_id or enriched_rec.get("agent") or "UnifiedBrain:ToolFeedback")
+                if canon in ("PREREQUISITE_MISSING", "TARGET_UNAVAILABLE", "EXECUTION_FAILED", "OUT_OF_SCOPE"):
+                    ledger.record(claim_grp, "MISSING_PREREQUISITE", f"{tname} outcome={canon}: {res.get('detail', '')}", provenance=prov, evidence_refs=ev_refs)
+                elif ev_refs:
+                    ledger.record(claim_grp, "OBSERVATION", f"{tname} outcome={canon}: {res.get('detail', '')}", provenance=prov, evidence_refs=ev_refs)
+                self._save_run_ds("phase5_epistemic_ledger", ledger.to_dict())
+            except Exception:
+                pass
+        return res
+
+    @staticmethod
+    def _is_bare_host_token(token: str, *, is_local_existing: bool = False) -> bool:
+        """Return True when `token` looks like a bare hostname/IP rather than a relative file path."""
+        ep_str = str(token or "").strip()
+        if not ep_str or is_local_existing or ep_str.startswith("/"):
+            return False
+        ep_low = ep_str.lower()
+        if ep_low.startswith(("http://", "https://", "ws://", "wss://", "grpc://")):
+            return False
+        if "/" in ep_str or "." not in ep_str:
+            return False
+        _non_host_exts = (
+            ".json", ".js", ".mjs", ".map", ".html", ".htm", ".xml", ".txt",
+            ".yaml", ".yml", ".py", ".php", ".jsp", ".asp", ".aspx", ".css",
+            ".apk", ".ipa", ".aab", ".bin", ".zip", ".tar", ".gz",
+            ".wsdl", ".wadl", ".graphql", ".env", ".sql", ".log", ".md",
+            ".csv", ".pdf", ".svg", ".png", ".ico", ".wasm", ".toml", ".ini",
+            ".conf", ".cfg", ".bak", ".old",
+        )
+        return not ep_low.endswith(_non_host_exts)
+
+    def select_verified_adapter(
+        self,
+        methodology_id: str,
+        *,
+        target: str = "",
+        endpoint: str = "/",
+        specialist_id: str = "",
+        allow_intrusive: bool = False,
+        approved: bool = False,
+        max_tools: int = 3,
+        record_decision: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Select eligible typed adapters from all 54 `ADAPTER_SCHEMAS` respecting fail-closed
+        `ScopeManifest` validation, `requires_approval=True` gating, and adaptive tool priors.
+        """
+        from enterprise.safety import is_in_scope
+        from nexus.tool_registry import ADAPTER_SCHEMAS
+
+        eff_target = str(target or endpoint or getattr(self.manifest, "seed_url", "") or "/").strip()
+        base_sel = self.select_adaptive_tool(
+            methodology_id,
+            endpoint=eff_target if eff_target != "/" else endpoint,
+            specialist_id=specialist_id,
+            allow_intrusive=allow_intrusive,
+            max_tools=max_tools,
+            record_decision=record_decision,
+        )
+        if base_sel.get("policy_blocked"):
+            return {
+                **base_sel,
+                "eligible_adapters": [],
+                "approval_gated_adapters": [],
+                "total_adapter_schemas": len(ADAPTER_SCHEMAS),
+            }
+
+        mid_low = str(methodology_id or "").lower()
+        ep_low = eff_target.lower()
+        is_url = ep_low.startswith(("http://", "https://", "ws://", "wss://", "grpc://"))
+        is_local = (not is_url) and eff_target != "/" and Path(eff_target).exists()
+        is_usb_ref = (not is_url) and (not is_local) and (ep_low.startswith("usb") or "usb_device" in mid_low)
+        if not is_local and not is_usb_ref and eff_target != "/":
+            seed_u = str(getattr(self.manifest, "seed_url", "") or "").rstrip("/")
+            if is_url or self._is_bare_host_token(eff_target, is_local_existing=is_local):
+                full_u = eff_target
+            elif seed_u:
+                full_u = f"{seed_u}/{eff_target.lstrip('/')}"
+            else:
+                full_u = eff_target
+            ok_sc, sc_why = is_in_scope(full_u, self.manifest)
+            if not ok_sc:
+                return {
+                    **base_sel,
+                    "policy_blocked": True,
+                    "policy_decision": f"BLOCKED_BY_POLICY:out_of_scope:{sc_why}",
+                    "eligible_adapters": [],
+                    "approval_gated_adapters": [],
+                    "total_adapter_schemas": len(ADAPTER_SCHEMAS),
+                }
+
+        eligible_adapters: list[dict[str, Any]] = []
+        approval_gated: list[dict[str, Any]] = []
+        sel_names = {str(t.get("name") or "").lower() for t in (base_sel.get("selected_tools") or [])}
+
+        for aname, meta in sorted(ADAPTER_SCHEMAS.items()):
+            sm = str(meta.get("scope_mode") or "")
+            req_app = bool(meta.get("requires_approval"))
+            cat = str(meta.get("category") or "")
+            cat_low = cat.lower()
+            if sm == "usb_device" and not any(k in mid_low or k in ep_low for k in ("mobile", "apk", "ipa", "android", "ios", "frida", "masvs", "usb")):
+                continue
+            if sm == "local_dir" and not is_local and not any(k in mid_low for k in ("sast", "secret", "source", "iac", "container", "sbom", "sca", "apk", "ipa", "mobile", "binary", "firmware", "masvs")):
+                continue
+            if sm in ("host", "public_domain") and is_local:
+                continue
+            relevance = 0.0
+            if aname.lower() in sel_names or (aname == "httpx-toolkit" and "httpx" in sel_names):
+                relevance += 2.0
+            if any(tok in f"{aname.lower()} {cat_low}" for tok in re.findall(r"[a-z0-9]{3,}", mid_low)):
+                relevance += 1.5
+            if sm == "usb_device" and (is_usb_ref or any(k in mid_low for k in ("mobile", "apk", "ipa", "android", "ios", "masvs", "frida", "usb"))):
+                relevance += 1.25 if is_usb_ref else 0.75
+            if sm == "local_dir" and is_local:
+                relevance += 0.5
+            if sm == "url" and (is_url or eff_target == "/"):
+                relevance += 0.5
+            if relevance <= 0.0:
+                continue
+            item = {
+                "adapter_name": aname,
+                "scope_mode": sm,
+                "requires_approval": req_app,
+                "approved": bool(approved or not req_app),
+                "category": cat,
+                "relevance": round(relevance, 2),
+            }
+            if req_app and not approved:
+                approval_gated.append(item)
+            else:
+                eligible_adapters.append(item)
+
+        eligible_adapters.sort(key=lambda x: (-x["relevance"], x["adapter_name"]))
+        return {
+            **base_sel,
+            "eligible_adapters": eligible_adapters[:max(6, max_tools * 3)],
+            "approval_gated_adapters": approval_gated,
+            "total_adapter_schemas": len(ADAPTER_SCHEMAS),
+        }
+
+    def build_preflight_brief_context(
+        self,
+        *,
+        objective: str = "",
+        profile: str = "enterprise",
+        max_kb_chars: int = 1200,
+    ) -> dict[str, Any]:
+        """Compile compact pre-flight Phase 5 shared context, methodology dispositions & scoped KB."""
+        shared = self.build_shared_context(
+            objective=objective,
+            include_scoped_kb=bool(objective),
+            max_kb_chars=max_kb_chars,
+        )
+        dispositions = self.evaluate_phase5_methodology_dispositions()
+        return {
+            "project_id": self.project_id,
+            "run_id": self.run_id,
+            "profile": profile,
+            "shared_context": shared,
+            "methodology_dispositions_summary": {
+                "total_accounted": dispositions.get("total_accounted", 0),
+                "silent_omissions": dispositions.get("silent_omissions", 0),
+                "disposition_counts": dispositions.get("disposition_counts") or {},
+                "applicable_total": dispositions.get("applicable_total", 0),
+            },
+            "phase5_srg_summary": shared.get("phase5_relationship_graph_summary") or {},
+            "phase5_epistemic_ledger_summary": shared.get("phase5_epistemic_ledger_summary") or {},
+            "phase5_scoped_knowledge_summary": shared.get("phase5_scoped_knowledge_summary") or {},
         }

@@ -28,7 +28,6 @@ Every trace event conforms to the canonical schema:
   }
 """
 from __future__ import annotations
-import os
 
 import datetime
 import json
@@ -346,7 +345,7 @@ def build_and_write_execution_trace(
     agent_name_map: dict[str, str] = {}
     for ag in (native_agents or []):
         aid = str(ag.get("agent_id") or "")
-        pid_a = str(ag.get("parent_id") or "")
+        pid_a = str(ag.get("parent_agent_id") or ag.get("parent_id") or "")
         aname = str(ag.get("name") or aid)
         st = str(ag.get("status") or "unknown")
         agent_parent_map[aid] = pid_a
@@ -686,7 +685,7 @@ class CostPerformanceTracker:
                 cached_tokens=int(m.get("cached_tokens") or 0),
                 estimated_cost_usd=float(m.get("estimated_cost_usd") or 0.0),
                 is_verification=is_ver,
-                details={"model": m.get("model", ""), "llm_calls": m.get("llm_calls", 0)},
+                details={"model": m.get("model", ""), "llm_calls": int(m.get("api_calls") or m.get("llm_calls") or 0)},
             )
             added += 1
         if (http_requests or tool_exec_sec) and ("native_exec_summary", "_scan_") not in already:
@@ -863,7 +862,7 @@ class CostPerformanceTracker:
                 out_tok = int(cs.get("total_output_tokens") or 0)
                 cached_tok = int(cs.get("total_cached_tokens") or 0)
                 total_tok = in_tok + out_tok
-                total_cost = round(float(cs.get("total_estimated_cost_usd") or 0.0), 6)
+                total_cost = round(float(cs.get("estimated_total_cost_usd") or cs.get("total_estimated_cost_usd") or 0.0), 6)
 
         cost_per_agent: dict[str, dict[str, Any]] = {}
         cost_per_inv: dict[str, float] = {}

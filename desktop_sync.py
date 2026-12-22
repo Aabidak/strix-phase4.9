@@ -26,6 +26,326 @@ from pathlib import Path
 
 DESKTOP_BASE = Path.home() / "Desktop" / "Strix-Reports"
 
+REPORT_CATEGORY_WEB = "Web-Testing"
+REPORT_CATEGORY_CTF = "CTF-Findings"
+REPORT_CATEGORY_MOBILE = "Mobile-iOS-Testing"
+REPORT_CATEGORY_DIRS = (
+    REPORT_CATEGORY_WEB,
+    REPORT_CATEGORY_CTF,
+    REPORT_CATEGORY_MOBILE,
+)
+
+_MOBILE_EXTENSIONS = (
+    ".apk", ".aab", ".xapk", ".apks", ".ipa", ".dex", ".smali", ".mobileprovision",
+)
+_MOBILE_MARKERS = (
+    "androidmanifest.xml", "info.plist", "podfile", "pubspec.yaml",
+    "build.gradle", "build.gradle.kts", "gradlew", "xcode", ".xcodeproj", ".xcworkspace",
+)
+_MOBILE_KEYWORDS_RE = re.compile(
+    r"(?:^|[^a-z0-9])(mobile|android|ios|apk|ipa|aab|frida|objection|masvs|mastg|mobsf|jadx|apktool|app[_-]?testing|flutter|react[_-]?native|swift|iphone|ipad)(?:[^a-z0-9]|$)",
+    re.I,
+)
+_CTF_KEYWORDS_RE = re.compile(
+    r"(?:(?:^|[^a-z0-9])(ctf|playctf|picoctf|hackthebox|htb|tryhackme|overthewire|natas\d*|pwnable|pwn\.college|ctfd|wargame|root-me|vulnhub|cyberdefenders|cryptohack|capture.?the.?flag|flag\{)(?:[^a-z0-9]|$)|(?:^|[^a-z0-9])challenges\.)",
+    re.I,
+)
+
+
+def ensure_report_category_folders(base_dir: Path = DESKTOP_BASE) -> dict[str, Path]:
+    """Ensure the 3 canonical category folders exist inside ~/Desktop/Strix-Reports/."""
+    out: dict[str, Path] = {}
+    for cat in REPORT_CATEGORY_DIRS:
+        p = base_dir / cat
+        p.mkdir(parents=True, exist_ok=True)
+        out[cat] = p
+    return out
+
+
+def _path_has_mobile_artifacts(path_str: str) -> bool:
+    raw = str(path_str or "").strip()
+    if raw.startswith("file://"):
+        raw = raw[7:]
+    if not raw:
+        return False
+    low = raw.lower()
+    if any(low.endswith(ext) for ext in _MOBILE_EXTENSIONS):
+        return True
+    p = Path(raw).expanduser()
+    if not p.exists():
+        return False
+    if p.is_file():
+        nm = p.name.lower()
+        return any(nm.endswith(ext) for ext in _MOBILE_EXTENSIONS) or nm in _MOBILE_MARKERS
+    # Bounded fast scan (depth <= 2, max 120 entries) to detect APK/IPA/Android/iOS projects
+    try:
+        checked = 0
+        for child in p.iterdir():
+            checked += 1
+            if checked > 120:
+                break
+            nm = child.name.lower()
+            if any(nm.endswith(ext) for ext in _MOBILE_EXTENSIONS) or nm in _MOBILE_MARKERS or nm.endswith((".xcodeproj", ".xcworkspace")):
+                return True
+            if child.is_dir() and nm in ("payload", "app", "android", "ios", "apk", "ipa", "extracted", "decompiled", "smali"):
+                return True
+            if child.is_dir():
+                for sub in child.iterdir():
+                    checked += 1
+                    if checked > 120:
+                        break
+                    snm = sub.name.lower()
+                    if any(snm.endswith(ext) for ext in _MOBILE_EXTENSIONS) or snm in _MOBILE_MARKERS:
+                        return True
+    except Exception:
+        pass
+    return False
+
+
+def classify_report_category(
+    targets: list[str] | None = None,
+    *,
+    prompt: str = "",
+    domain: str = "",
+    run_dir: Path | None = None,
+    profile: str = "",
+    explicit_category: str = "",
+) -> str:
+    """Classify a STRIX assessment into Web-Testing, CTF-Findings, or Mobile-iOS-Testing."""
+    override = (explicit_category or os.environ.get("STRIX_REPORT_CATEGORY", "")).strip().lower()
+    if override:
+        if any(k in override for k in ("ctf", "flag", "challenge")):
+            return REPORT_CATEGORY_CTF
+        if any(k in override for k in ("mobile", "ios", "android", "apk", "ipa")):
+            return REPORT_CATEGORY_MOBILE
+        if any(k in override for k in ("web", "api", "bounty", "network")):
+            return REPORT_CATEGORY_WEB
+
+    t_list = [str(t or "").strip() for t in (targets or []) if str(t or "").strip()]
+    if run_dir is not None and run_dir.is_dir():
+        rj = run_dir / "run.json"
+        if rj.is_file():
+            try:
+                with rj.open("r", encoding="utf-8", errors="ignore") as fh:
+                    head = fh.read(4096)
+                for m in re.finditer(r'"(?:original|target_path|target_url)"\s*:\s*"([^"\\]{2,260})"', head):
+                    val = m.group(1).strip()
+                    if val and val not in t_list:
+                        t_list.append(val)
+            except Exception:
+                pass
+        # Explicit CTF state markers inside run_dir
+        try:
+            if any((run_dir / mk).exists() for mk in ("ctf_state.json", "ctf_flags.json", ".state/ctf_state.json")):
+                return REPORT_CATEGORY_CTF
+        except Exception:
+            pass
+
+    prof_low = str(profile or "").strip().lower()
+    blob_pre = " ".join([domain or "", prompt or "", prof_low, *t_list]).lower()
+    explicit_mobile_signal = (
+        any(_path_has_mobile_artifacts(t) for t in t_list)
+        or bool(_MOBILE_KEYWORDS_RE.search(blob_pre))
+        or any(tok in blob_pre for tok in ("--app", "--ios", "apktool", "smali", "--mobile"))
+    )
+    if explicit_mobile_signal and "ctf" not in prof_low and not _CTF_KEYWORDS_RE.search(blob_pre):
+        return REPORT_CATEGORY_MOBILE
+    if "ctf" in prof_low or os.environ.get("STRIX_CTF_MODE", "0") == "1":
+        if not explicit_mobile_signal:
+            return REPORT_CATEGORY_CTF
+
+    # 1. Concrete mobile/iOS artifact detection on disk (highest signal for local mobile targets)
+    if any(_path_has_mobile_artifacts(t) for t in t_list):
+        return REPORT_CATEGORY_MOBILE
+
+    blob = " ".join([domain or "", prompt or "", prof_low, *t_list])
+    if _CTF_KEYWORDS_RE.search(blob):
+        return REPORT_CATEGORY_CTF
+    if _MOBILE_KEYWORDS_RE.search(blob):
+        return REPORT_CATEGORY_MOBILE
+    return REPORT_CATEGORY_WEB
+
+
+_IOS_EXTENSIONS = (".ipa", ".mobileprovision")
+_IOS_MARKERS = ("info.plist", "podfile", ".xcodeproj", ".xcworkspace", "payload")
+_IOS_KEYWORDS_RE = re.compile(
+    r"(?:^|[^a-z0-9])(ios|ipa|iphone|ipad|swift|xcode|cocoapods|info\.plist|testflight|swiftui|objective-c)(?:[^a-z0-9]|$)",
+    re.I,
+)
+_REPORT_TYPE_SUFFIX_RE = re.compile(r"--(?:web|app|ios|ctf)$", re.I)
+
+
+def _path_has_ios_artifacts(path_str: str) -> bool:
+    raw = str(path_str or "").strip()
+    if raw.startswith("file://"):
+        raw = raw[7:]
+    if not raw:
+        return False
+    low = raw.lower()
+    if any(low.endswith(ext) for ext in _IOS_EXTENSIONS) or low.endswith((".xcodeproj", ".xcworkspace")):
+        return True
+    p = Path(raw).expanduser()
+    if not p.exists():
+        return False
+    if p.is_file():
+        nm = p.name.lower()
+        return any(nm.endswith(ext) for ext in _IOS_EXTENSIONS) or nm in _IOS_MARKERS
+    try:
+        checked = 0
+        for child in p.iterdir():
+            checked += 1
+            if checked > 120:
+                break
+            nm = child.name.lower()
+            if any(nm.endswith(ext) for ext in _IOS_EXTENSIONS) or nm in _IOS_MARKERS or nm.endswith((".xcodeproj", ".xcworkspace")):
+                return True
+            if child.is_dir():
+                for sub in child.iterdir():
+                    checked += 1
+                    if checked > 120:
+                        break
+                    snm = sub.name.lower()
+                    if any(snm.endswith(ext) for ext in _IOS_EXTENSIONS) or snm in ("info.plist", "podfile"):
+                        return True
+    except Exception:
+        pass
+    return False
+
+
+def classify_report_type(
+    targets: list[str] | None = None,
+    *,
+    prompt: str = "",
+    domain: str = "",
+    run_dir: Path | None = None,
+    profile: str = "",
+    explicit_category: str = "",
+) -> tuple[str, str]:
+    """Return `(category_folder, report_type_tag)` where tag is one of `web | app | ios | ctf`."""
+    override = (explicit_category or os.environ.get("STRIX_REPORT_CATEGORY", "")).strip().lower()
+    if override == "ios" or "ios" in override and "mobile" not in override:
+        return REPORT_CATEGORY_MOBILE, "ios"
+    cat = classify_report_category(
+        targets,
+        prompt=prompt,
+        domain=domain,
+        run_dir=run_dir,
+        profile=profile,
+        explicit_category=explicit_category,
+    )
+    if cat == REPORT_CATEGORY_CTF:
+        return cat, "ctf"
+    if cat == REPORT_CATEGORY_MOBILE:
+        t_list = [str(t or "").strip() for t in (targets or []) if str(t or "").strip()]
+        blob = " ".join([domain or "", prompt or "", profile or "", *t_list])
+        has_android = any(
+            str(t).lower().endswith((".apk", ".aab", ".xapk", ".dex"))
+            for t in t_list
+        )
+        if not has_android and (any(_path_has_ios_artifacts(t) for t in t_list) or _IOS_KEYWORDS_RE.search(blob)):
+            return cat, "ios"
+        return cat, "app"
+    return REPORT_CATEGORY_WEB, "web"
+
+
+def format_report_folder_name(site_name: str, report_type: str) -> str:
+    """Format canonical report folder name as `<testing_site_name>--<web|app|ios|ctf>` (idempotent)."""
+    raw = str(site_name or "").strip()
+    base = _REPORT_TYPE_SUFFIX_RE.sub("", raw).strip("._-") or "strix-target"
+    tag = str(report_type or "web").strip().lower()
+    if tag not in ("web", "app", "ios", "ctf"):
+        tag = "web"
+    return f"{base}--{tag}"
+
+
+def format_combined_pdf_filename(site_name: str, report_type: str = "web", *, ext: str = "pdf") -> str:
+    """Format canonical combined findings report filename as `<targetname>-<web|app|ios|ctf>.pdf`."""
+    raw = str(site_name or "").strip()
+    base = _REPORT_TYPE_SUFFIX_RE.sub("", raw)
+    base = re.sub(r"-(?:web|app|ios|ctf)$", "", base, flags=re.I)
+    base = re.sub(r"[^A-Za-z0-9._-]+", "_", base).strip("._-") or "strix-target"
+    tag = str(report_type or "web").strip().lower()
+    if tag not in ("web", "app", "ios", "ctf"):
+        tag = "web"
+    return f"{base}-{tag}.{ext.lstrip('.')}"
+
+
+def infer_combined_pdf_filename(dest_dir: Path, domain: str = "", run_dir: Path | None = None, *, ext: str = "pdf") -> str:
+    """Derive `<targetname>-<type>.pdf` cleanly from dest_dir/domain/run_dir."""
+    name_hint = dest_dir.name if dest_dir.name not in ("runs", "vulnerabilities", "reports") else (domain or dest_dir.parent.name)
+    m_suf = _REPORT_TYPE_SUFFIX_RE.search(name_hint)
+    if m_suf:
+        rtype = m_suf.group(0)[2:].lower()
+        return format_combined_pdf_filename(name_hint, rtype, ext=ext)
+    # Check parent if dest_dir is `runs/<stamp>_<slug>`
+    if dest_dir.parent.name == "runs":
+        m_par = _REPORT_TYPE_SUFFIX_RE.search(dest_dir.parent.parent.name)
+        if m_par:
+            return format_combined_pdf_filename(dest_dir.parent.parent.name, m_par.group(0)[2:].lower(), ext=ext)
+    cat_hint = dest_dir.parent.name if dest_dir.parent.name in REPORT_CATEGORY_DIRS else ""
+    _, rtype = classify_report_type([domain or name_hint], domain=domain or name_hint, run_dir=run_dir, explicit_category=cat_hint)
+    return format_combined_pdf_filename(domain or name_hint, rtype, ext=ext)
+
+
+def resolve_report_dir(
+    domain: str,
+    targets: list[str] | None = None,
+    *,
+    prompt: str = "",
+    run_dir: Path | None = None,
+    profile: str = "",
+    explicit_category: str = "",
+    base_dir: Path = DESKTOP_BASE,
+) -> Path:
+    """Resolve ~/Desktop/Strix-Reports/<Category>/<site_name>--<web|app|ios|ctf> and ensure category dirs exist."""
+    ensure_report_category_folders(base_dir)
+    cat, rtype = classify_report_type(
+        targets,
+        prompt=prompt,
+        domain=domain,
+        run_dir=run_dir,
+        profile=profile,
+        explicit_category=explicit_category,
+    )
+    formatted = format_report_folder_name(domain, rtype)
+    return base_dir / cat / formatted
+
+
+def find_existing_desktop_domain_dir(domain: str, base_dir: Path = DESKTOP_BASE) -> Path | None:
+    """Locate an existing domain report folder across the 3 category folders (formatted or legacy)."""
+    clean = str(domain or "").strip()
+    if not clean:
+        return None
+    base_clean = _REPORT_TYPE_SUFFIX_RE.sub("", clean)
+    for cat in REPORT_CATEGORY_DIRS:
+        for nm in (clean, f"{base_clean}--web", f"{base_clean}--app", f"{base_clean}--ios", f"{base_clean}--ctf", base_clean):
+            cand = base_dir / cat / nm
+            if cand.is_dir():
+                return cand
+    legacy = base_dir / clean
+    if legacy.is_dir():
+        return legacy
+    return None
+
+
+def _redact_sync_text(raw: Any) -> str:
+    txt = str(raw if raw is not None else "")
+    if not txt:
+        return txt
+    try:
+        if __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix") not in sys.path:
+            sys.path.insert(0, __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
+        from enterprise.safety import redact_sensitive
+        txt = redact_sensitive(txt)
+    except Exception:
+        pass
+    try:
+        from nexus.burp_ai_passive_intel import HttpPrivacyRedactor, PrivacyMode
+        txt = HttpPrivacyRedactor.apply(txt, PrivacyMode.BALANCED)["redacted_text"]
+    except Exception:
+        pass
+    return txt
+
 
 def sanitize_folder_name(name: str) -> str:
     s = name.strip().lower()
@@ -70,10 +390,25 @@ def extract_domain_folder(targets: list[str]) -> str:
     if low.startswith("postman://"):
         return sanitize_folder_name("postman_" + chosen[len("postman://"):].split("?")[0])
 
-    # Local path
-    p = Path(chosen).expanduser()
-    if p.exists() or chosen.startswith(("/", "./", "../", "~")):
-        name = p.resolve().name if p.exists() else p.name
+    # Local path (supports file:// URI, single APK/IPA file, or directory containing an APK/IPA)
+    local_raw = chosen[7:] if low.startswith("file://") else chosen
+    p = Path(local_raw).expanduser()
+    if low.startswith("file://") or p.exists() or local_raw.startswith(("/", "./", "../", "~")):
+        rp = p.resolve() if p.exists() else p
+        _generic_dirs = {"app_testing", "app-testing", "apps", "mobile", "apk", "apks", "ipa", "ipas", "downloads", "test", "testing", "target", "workspace"}
+        if rp.is_file() and rp.suffix.lower() in (".apk", ".aab", ".xapk", ".ipa"):
+            return sanitize_folder_name(rp.stem or "mobile-app")
+        if rp.is_dir() and rp.name.lower() in _generic_dirs:
+            try:
+                app_files = sorted(
+                    f for f in rp.iterdir()
+                    if f.is_file() and f.suffix.lower() in (".apk", ".aab", ".xapk", ".ipa")
+                )
+                if len(app_files) == 1:
+                    return sanitize_folder_name(app_files[0].stem)
+            except Exception:
+                pass
+        name = rp.stem if (rp.is_file() and rp.suffix.lower() in (".apk", ".aab", ".xapk", ".ipa")) else rp.name
         return sanitize_folder_name(name or "local-target")
 
     # Bare domain or IP (optionally with port or path)
@@ -128,7 +463,7 @@ def render_threat_models_md(state_dir: Path, out_path: Path) -> int:
     if not isinstance(data, dict) or not data:
         return 0
 
-    parts = ["# Strix Threat Models\n"]
+    parts = ["# Security Threat Models\n"]
     count = 0
     for key, entry in data.items():
         if not isinstance(entry, dict):
@@ -136,7 +471,7 @@ def render_threat_models_md(state_dir: Path, out_path: Path) -> int:
         count += 1
         target = entry.get("target") or key
         written_at = entry.get("written_at") or ""
-        written_by = entry.get("written_by") or "Strix"
+        written_by = entry.get("written_by") or "Assessment Engine"
         content = (entry.get("content") or "").strip()
         parts.append(
             f"---\n\n"
@@ -164,7 +499,7 @@ def render_notes_md(state_dir: Path, out_path: Path) -> int:
     items = [v for v in data.values() if isinstance(v, dict)]
     items.sort(key=lambda x: str(x.get("created_at") or ""))
 
-    lines = [f"# Strix Reconnaissance & Assessment Notes ({len(items)} total)\n"]
+    lines = [f"# Reconnaissance & Assessment Notes ({len(items)} total)\n"]
     for idx, n in enumerate(items, 1):
         title = n.get("title") or f"Note {idx}"
         cat = n.get("category") or "general"
@@ -196,7 +531,7 @@ def render_todos_md(state_dir: Path, out_path: Path) -> int:
     if not isinstance(data, dict) or not data:
         return 0
 
-    lines = ["# Strix Assessment Tasks & Coverage Checklist\n"]
+    lines = ["# Assessment Tasks & Coverage Checklist\n"]
     total = 0
     for agent_id, tasks in data.items():
         if not isinstance(tasks, dict):
@@ -268,7 +603,7 @@ def render_summary_md(
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     lines = [
-        f"# Strix Security Assessment — `{domain}`",
+        f"# Security Vulnerability Assessment & Findings — `{domain}`",
         "",
         f"- **Target(s):** {', '.join(f'`{t}`' for t in targets if t) or f'`{domain}`'}",
         f"- **Latest Run ID:** `{run_meta.get('run_name') or run_dir.name}`",
@@ -277,7 +612,7 @@ def render_summary_md(
         f"- **Ended:** `{run_meta.get('end_time') or 'in progress'}`",
         f"- **Last Synced to Desktop:** `{now_str}`",
         f"- **Run Snapshot:** `{archive_rel}`",
-        f"- **Source Strix Run:** `{run_dir}`",
+        f"- **Source Assessment Directory:** `{run_dir}`",
         "",
         "## Findings Overview",
         "",
@@ -288,18 +623,19 @@ def render_summary_md(
     ]
 
     if vulns:
-        lines.append("### Confirmed Vulnerabilities\n")
-        lines.append("| # | Severity | CVSS | Title | File |")
-        lines.append("| :--- | :--- | :---: | :--- | :--- |")
+        lines.append("### Discovered Vulnerability Candidates & Reports\n")
+        lines.append("| # | Severity | CVSS | Verification State | Title | File |")
+        lines.append("| :--- | :--- | :---: | :--- | :--- | :--- |")
         for idx, v in enumerate(vulns, 1):
             if not isinstance(v, dict):
                 continue
             vid = v.get("id") or f"vuln-{idx:04d}"
             sev = str(v.get("severity") or "").upper()
-            cvss = v.get("cvss") or v.get("cvss_score") or ""
-            title = str(v.get("title") or vid).replace("|", "\\|")
+            cvss = v.get("cvss_v31_score") or v.get("cvss") or v.get("cvss_score") or ""
+            vstate = str(v.get("validation_status") or v.get("classification") or v.get("verification_state") or "Awaiting AG-12 Review")
+            title = _redact_sync_text(str(v.get("title") or vid)).replace("|", "\\|")
             fpath = f"vulnerabilities/{vid}.md"
-            lines.append(f"| {idx} | **{sev}** | {cvss} | {title} | `{fpath}` |")
+            lines.append(f"| {idx} | **{sev}** | {cvss} | `{vstate}` | {title} | `{fpath}` |")
         lines.append("")
     elif vuln_md_files:
         lines.append("### Vulnerability Reports\n")
@@ -310,20 +646,21 @@ def render_summary_md(
     lines.extend([
         "## Included Artifacts",
         "",
-        f"- `ENTERPRISE_DASHBOARD.html` — Interactive offline CISO Executive Dashboard (Posture Grade `A+`–`F`, 4-Tier filters, expandable PoCs, Purple-Team ATT&CK/Blue-Team detection, Compliance tags, SLA roadmap & run-over-run delta)",
+        f"- `{infer_combined_pdf_filename(dest_dir, domain, run_dir)}` — All individual finding reports combined into one print-ready PDF preserving full CLI commands, scripts, HTTP traffic & confirmation proof ({len(vuln_md_files)} finding(s))",
+        f"- `ENTERPRISE_DASHBOARD.html` — Interactive offline Executive Security Dashboard (Posture Grade `A+`–`F`, 4-Tier filters, expandable PoCs, Purple-Team ATT&CK/Blue-Team detection, Compliance tags, SLA roadmap & run-over-run delta)",
         f"- `VULNERABILITIES_REPORT.xlsx` — Enterprise 5-Sheet Excel Workbook (`Executive Summary`, `Tier 1 - Confirmed`, `Tier 2-4 & FP Log`, `Purple Team & Compliance`, `Remediation SLA Plan`)",
         f"- `COMPLIANCE_AND_RISK_MATRIX.md` — Weighted Security Posture Grade + OWASP Top 10 / API Top 10 / ASVS v5 / SOC 2 / ISO 27001 / PCI-DSS v4.0 Traceability",
         f"- `PURPLE_TEAM_DEFENSE_AND_DETECTION.md` — Purple-Team Red+Blue Playbook (MITRE ATT&CK mapping, SIEM/Sigma detection logic, WAF virtual patches & CI/CD regression assertions)",
         f"- `ENTERPRISE_ASSESSMENT_SUMMARY.md` — Enterprise 4-Tier Executive Summary (`CONFIRMED` / `POSSIBLE` / `MAYBE` / `INFORMATIONAL`) & SLA Remediation Roadmap",
-        f"- `penetration_test_report.md` — Full Strix executive & technical report",
+        f"- `penetration_test_report.md` — Full executive & technical vulnerability report",
         f"- `THREAT_MODEL.md` — Rendered threat model ({tm_count} model(s))",
-        f"- `NOTES.md` — Reconnaissance, endpoints & agent notes ({notes_count} note(s))",
+        f"- `NOTES.md` — Reconnaissance, endpoints & specialist notes ({notes_count} note(s))",
         f"- `TODOS.md` — Assessment tasks & coverage checklist ({todos_count} task(s))",
-        f"- `vulnerabilities/` — Individual vulnerability PoCs & reports ({len(vuln_md_files)} file(s))",
+        f"- `vulnerabilities/` — Individual vulnerability PoCs, executed CLI commands, responses & verification reports ({len(vuln_md_files)} file(s))",
         f"- `vulnerabilities.json` & `vulnerabilities.csv` — Machine-readable findings",
         f"- `findings.sarif` — SARIF v2.1 security report",
         f"- `coverage.json`, `run.json`, `strix.log` — Telemetry, coverage & complete run logs",
-        f"- `raw_state/` — Complete raw Strix `.state/` database & JSON files",
+        f"- `raw_state/` — Complete raw `.state/` assessment database & JSON files",
         "",
     ])
 
@@ -459,12 +796,12 @@ def render_enterprise_summary_md(
     _ag12_rid = str(os.environ.get("STRIX_ACTIVE_RUN_ID") or run_meta.get("enterprise_run_id") or "").strip()
     try:
         import sys as _ds_sys
-        if os.environ.get("STRIX_HOME", str(Path.home() / ".strix-phase49")) not in _ds_sys.path:
-            _ds_sys.path.insert(0, os.environ.get("STRIX_HOME", str(Path.home() / ".strix-phase49")))
+        if __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix") not in _ds_sys.path:
+            _ds_sys.path.insert(0, __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
         from enterprise.state import AssessmentStateStore as _DsStore
         from nexus.finding_accuracy import enforce_confirmed_promotion_gate as _ds_gate
         from nexus.live_finding_lifecycle import _match_decision as _ds_match, load_verification_decisions as _ds_load_dec
-        _ep_root = Path(os.environ.get("STRIX_PROJECTS_ROOT") or str(Path(os.environ.get("STRIX_HOME") or Path.home() / ".strix-phase49") / "enterprise_projects"))
+        _ep_root = Path(os.environ.get("STRIX_PROJECTS_ROOT") or __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "ctf_projects"))
         _cand_pdir: Path | None = None
         if _ag12_pid and (_ep_root / _ag12_pid).is_dir():
             _cand_pdir = _ep_root / _ag12_pid
@@ -766,10 +1103,9 @@ def render_enterprise_summary_md(
         "",
     ])
 
-    (dest_dir / "ENTERPRISE_ASSESSMENT_SUMMARY.md").write_text("\n".join(lines), encoding="utf-8")
-
     # Compute run-over-run differential against the most recent prior snapshot in runs/ (if any)
     delta = _compute_run_delta(dest_dir, archive_rel, [v for v, _ in tier1_confirmed])
+    delta_md: list[str] = []
     if delta["prev_run"]:
         delta_md = [
             "",
@@ -790,9 +1126,9 @@ def render_enterprise_summary_md(
             delta_md.append("\n### Resolved Since Previous Scan")
             for t in delta["fixed"][:20]:
                 delta_md.append(f"- `[FIXED]` {t}")
-        (dest_dir / "ENTERPRISE_ASSESSMENT_SUMMARY.md").write_text(
-            "\n".join(lines + delta_md) + "\n", encoding="utf-8"
-        )
+    (dest_dir / "ENTERPRISE_ASSESSMENT_SUMMARY.md").write_text(
+        _redact_sync_text("\n".join(lines + delta_md) + "\n"), encoding="utf-8"
+    )
 
     _render_purple_team_defense_md(
         dest_dir=dest_dir,
@@ -1013,7 +1349,7 @@ def _render_purple_team_defense_md(
         "- [ ] Ensure structured JSON logging on API gateways and app servers captures `request_id`, `actor_user_id`, `actor_org_id`, `src_ip`, `method`, `path`, `status_code`, and `latency_ms`.",
         "- [ ] Emit explicit `401`/`403`/`404` JSON responses on `/api/*` routes (eliminating silent SPA `200 OK` HTML fallbacks that hide unauthorized probe telemetry).",
         "- [ ] Configure automated CSP `report-to` telemetry, `HttpOnly`/`Secure`/`SameSite` cookies, strict CORS allowlists, and `*.js.map` CDN blocking.",
-        "- [ ] Run `strix-gap-audit /workspace/recon` on every assessment to confirm 0 untested hosts, sourcemaps, or high-value endpoints.",
+        "- [ ] Run automated endpoint, mobile, and sourcemap coverage verification on every assessment to confirm 0 untested hosts, sourcemaps, or high-value endpoints.",
         "",
     ])
 
@@ -1155,14 +1491,15 @@ def _xlsx_safe(val, max_len: int = 32000):
     """Sanitize cell text for Excel (strip illegal control chars + neutralize formula injection CWE-1236)."""
     if val is None:
         return ""
-    if isinstance(val, (int, float)):
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
         return val
     s = str(val)
     # Strip illegal XML 1.0 control characters rejected by openpyxl
     s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
     if len(s) > max_len:
         s = s[: max_len - 16] + "\n...[truncated]"
-    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+    s_lstrip = s.lstrip()
+    if s and (s[0] in ("=", "+", "-", "@", "\t", "\r") or (s_lstrip and s_lstrip[0] in ("=", "+", "-", "@", "\t", "\r"))):
         s = "'" + s
     return s
 
@@ -1262,7 +1599,7 @@ def _render_vulnerabilities_xlsx(
     ws_sum.title = "Executive Summary"
     ws_sum.merge_cells("A1:D1")
     t_cell = ws_sum["A1"]
-    t_cell.value = _xlsx_safe(f"Strix Enterprise Security Assessment — {domain}")
+    t_cell.value = _xlsx_safe(f"Security Vulnerability Assessment & Findings — {domain}")
     t_cell.fill = navy_fill
     t_cell.font = title_font
     t_cell.alignment = Alignment(horizontal="left", vertical="center", indent=1)
@@ -1336,12 +1673,12 @@ def _render_vulnerabilities_xlsx(
             str(v.get("endpoint") or v.get("target") or domain),
             cwe_cls, badge, pt["technique"],
             cm["owasp_web"], cm["owasp_api"], cm["asvs"], cm["soc2"], cm["iso27001"], cm["pci_dss"],
-            str(v.get("description") or ""),
-            str(v.get("impact") or ""),
-            str(v.get("counterevidence") or ""),
-            str(v.get("poc_description") or ""),
-            str(v.get("poc_script_code") or ""),
-            str(v.get("remediation_steps") or ""),
+            _redact_sync_text(v.get("description") or ""),
+            _redact_sync_text(v.get("impact") or ""),
+            _redact_sync_text(v.get("counterevidence") or ""),
+            _redact_sync_text(v.get("poc_description") or ""),
+            _redact_sync_text(v.get("poc_script_code") or ""),
+            _redact_sync_text(v.get("remediation") or v.get("remediation_steps") or ""),
             pt["siem"], pt["waf"],
             f"vulnerabilities/{vid}.md", "Open",
         ]
@@ -1433,11 +1770,11 @@ def _render_vulnerabilities_xlsx(
 
     sla_rows = []
     for v in p0:
-        sla_rows.append(("P0", "24–72 Hours", str(v.get("severity") or "").upper(), str(v.get("id") or ""), str(v.get("title") or ""), str(v.get("endpoint") or domain), str(v.get("remediation_steps") or "Remediate root cause & apply WAF rule"), "Unassigned", "Open"))
+        sla_rows.append(("P0", "24–72 Hours", str(v.get("severity") or "").upper(), str(v.get("id") or ""), _redact_sync_text(v.get("title") or ""), str(v.get("endpoint") or domain), _redact_sync_text(v.get("remediation") or v.get("remediation_steps") or "Remediate root cause & apply WAF rule"), "Unassigned", "Open"))
     for v in p1:
-        sla_rows.append(("P1", "7–14 Days", "MEDIUM", str(v.get("id") or ""), str(v.get("title") or ""), str(v.get("endpoint") or domain), str(v.get("remediation_steps") or "Apply server-side fix & regression test"), "Unassigned", "Open"))
+        sla_rows.append(("P1", "7–14 Days", "MEDIUM", str(v.get("id") or ""), _redact_sync_text(v.get("title") or ""), str(v.get("endpoint") or domain), _redact_sync_text(v.get("remediation") or v.get("remediation_steps") or "Apply server-side fix & regression test"), "Unassigned", "Open"))
     for v in p2:
-        sla_rows.append(("P2", "30 Days", "LOW", str(v.get("id") or ""), str(v.get("title") or ""), str(v.get("endpoint") or domain), str(v.get("remediation_steps") or "Harden configuration"), "Unassigned", "Open"))
+        sla_rows.append(("P2", "30 Days", "LOW", str(v.get("id") or ""), _redact_sync_text(v.get("title") or ""), str(v.get("endpoint") or domain), _redact_sync_text(v.get("remediation") or v.get("remediation_steps") or "Harden configuration"), "Unassigned", "Open"))
     for item in tier2_possible[:15]:
         sla_rows.append(("P2", "30 Days", "TIER 2 - POSSIBLE", "VERIFY", item["title"], domain, f"Manual secondary verification: {item['detail']}", "Unassigned", "Verify"))
 
@@ -1499,12 +1836,14 @@ def _compute_run_delta(dest_dir: Path, archive_rel: str, curr_tier1: list[dict])
         return out
 
     prev_map = {
-        _norm_finding_key(v): str(v.get("title") or v.get("id") or "Finding")
+        _norm_finding_key(v): _redact_sync_text(v.get("title") or v.get("id") or "Finding")
         for v in prev_raw
-        if isinstance(v, dict) and str(v.get("severity") or "info").lower() != "info"
+        if isinstance(v, dict)
+        and str(v.get("severity") or "info").lower() != "info"
+        and str(v.get("validation_status") or v.get("classification") or "").strip().lower() not in ("false positive", "false_positive", "rejected", "unverified", "awaiting_verification")
     }
     curr_map = {
-        _norm_finding_key(v): str(v.get("title") or v.get("id") or "Finding")
+        _norm_finding_key(v): _redact_sync_text(v.get("title") or v.get("id") or "Finding")
         for v in curr_tier1
     }
     out["prev_run"] = prev_dir.name
@@ -1569,12 +1908,12 @@ def _render_enterprise_dashboard_html(
         sev = str(v.get("severity") or "info").lower()
         cvss = str(v.get("cvss") or v.get("cvss_score") or "—")
         ep = (str(v.get("method") or "") + " " + str(v.get("endpoint") or v.get("target") or domain)).strip()
-        title = str(v.get("title") or vid)
-        desc = str(v.get("description") or "")[:1800]
-        poc_desc = str(v.get("poc_description") or "")[:2400]
-        poc_code = str(v.get("poc_script_code") or "")[:2400]
-        counter = str(v.get("counterevidence") or "")[:800]
-        remed = str(v.get("remediation_steps") or "")[:1400]
+        title = _redact_sync_text(v.get("title") or vid)
+        desc = _redact_sync_text(v.get("description") or "")[:1800]
+        poc_desc = _redact_sync_text(v.get("poc_description") or "")[:2400]
+        poc_code = _redact_sync_text(v.get("poc_script_code") or "")[:2400]
+        counter = _redact_sync_text(v.get("counterevidence") or "")[:800]
+        remed = _redact_sync_text(v.get("remediation") or v.get("remediation_steps") or "")[:1400]
         rows_html.append(
             f'<div class="item" data-tier="tier1" data-sev="{e(sev)}">'
             f'<div class="item-head" onclick="this.parentElement.classList.toggle(\'open\')">'
@@ -1675,7 +2014,7 @@ def _render_enterprise_dashboard_html(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Strix Enterprise Security Dashboard — {e(domain)}</title>
+<title>Security Vulnerability Dashboard — {e(domain)}</title>
 <style>
 :root {{ --bg:#0b1020; --panel:#121933; --panel2:#182242; --border:#27345e; --text:#e6ecf8; --muted:#94a3b8; --accent:#38bdf8; }}
 * {{ box-sizing:border-box; }}
@@ -1728,8 +2067,8 @@ code {{ font-family:ui-monospace,monospace; font-size:12px; color:#93c5fd; }}
 <div class="wrap">
   <div class="hero">
     <div>
-      <h1>Strix Enterprise Security Assessment — <code>{e(domain)}</code></h1>
-      <div class="sub">Targets: {e(', '.join(t for t in targets if t) or domain)} &nbsp;|&nbsp; Run: <code>{e(str(run_meta.get('run_name') or run_dir.name))}</code> &nbsp;|&nbsp; Status: <b>{e(str(run_meta.get('status') or 'running'))}</b> &nbsp;|&nbsp; Synced: {e(now_str)}</div>
+      <h1>Security Vulnerability Assessment &amp; Findings — <code>{e(domain)}</code></h1>
+      <div class="sub">Targets: {e(', '.join(t for t in targets if t) or domain)} &nbsp;|&nbsp; Run: <code>{e(str(run_meta.get('run_name') or run_dir.name))}</code> &nbsp;|&nbsp; Status: <b>{e(str(run_meta.get('status') or 'running'))}</b> &nbsp;|&nbsp; Synced: {e(now_str)} &nbsp;|&nbsp; <a href="{e(infer_combined_pdf_filename(dest_dir, domain, run_dir))}" style="color:#38bdf8;font-weight:700;text-decoration:none;">&#128196; {e(infer_combined_pdf_filename(dest_dir, domain, run_dir))}</a></div>
     </div>
     <div class="risk-badge">GRADE: {e(grade)} ({score}/100) &nbsp;|&nbsp; RISK: {e(overall_risk)}</div>
   </div>
@@ -1786,18 +2125,186 @@ function applyFilter() {{
     (dest_dir / "ENTERPRISE_DASHBOARD.html").write_text(html_doc, encoding="utf-8")
 
 
-def sync_run_to_dest(run_dir: Path, dest_dir: Path, domain: str, archive_rel: str) -> None:
+def render_agent_communication_and_intelligence_md(run_dir: Path, dest_dir: Path) -> None:
+    """
+    Render `AGENT_COMMUNICATION_AND_INTELLIGENCE.md` summarizing live Root <-> Subagent
+    delegations, subagent `agent_finish` findings/recommendations/open items, loaded Skills,
+    invoked MCP tools, executed Methodologies, communicated TTPs, and Live Verification Queue status.
+    """
+    try:
+        if __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix") not in sys.path:
+            sys.path.insert(0, __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
+        from nexus.live_finding_lifecycle import _redact_live_evidence, find_project_and_run_for_native_dir
+        from nexus.visual_brain_telemetry import build_agents_view, build_mcp_view, build_methodologies_view
+    except Exception:
+        return
+
+    try:
+        pdir, rid = find_project_and_run_for_native_dir(run_dir)
+        pid = pdir.name if pdir else ""
+        ag_view = build_agents_view(pid)
+        mcp_view = build_mcp_view(pid)
+        meth_view = build_methodologies_view(pid)
+    except Exception:
+        return
+
+    comms = ag_view.get("communications") or []
+    handoffs = ag_view.get("subagent_handoffs") or []
+    skills_used = ag_view.get("skills_used_in_run") or []
+    ttps_comm = ag_view.get("ttps_communicated") or []
+    funnel = meth_view.get("funnel") or {}
+    mcp_tools_used = [
+        t for t in (mcp_view.get("tools") or [])
+        if (int(t.get("successful_calls") or 0) + int(t.get("active_calls") or 0) + int(t.get("failed_calls") or 0)) > 0
+    ]
+
+    q_path = dest_dir / "LIVE_VERIFICATION_QUEUE.json"
+    q_doc = {}
+    if q_path.is_file():
+        try:
+            q_doc = json.loads(q_path.read_text(encoding="utf-8", errors="ignore"))
+        except Exception:
+            q_doc = {}
+    q_counts = q_doc.get("counts") or {}
+
+    lines = [
+        "# Multi-Agent Investigation, Verification & Evidence Log",
+        "",
+        f"- **Project / Run:** `{pid or 'STANDALONE'}` / `{rid or run_dir.name}`",
+        f"- **Live Session Agents:** `{ag_view.get('live_session_agents_count', 0)}` spawned (`{ag_view.get('live_running_count', 0)}` currently executing)",
+        f"- **Inter-Agent Communications Recorded:** `{ag_view.get('communications_count', len(comms))}` (`create_agent` delegations, `send_message_to_agent`, `agent_finish` handoffs, MCP coordination)",
+        f"- **Structured Subagent Handoffs (`agent_finish`):** `{ag_view.get('subagent_handoffs_count', len(handoffs))}`",
+        f"- **Skills Active in Run (`{len(skills_used)}`):** " + (", ".join(f"`{s}`" for s in skills_used[:24]) if skills_used else "_None loaded yet_"),
+        f"- **Methodologies Funnel:** `{funnel.get('registered', 180)}` registered → `{funnel.get('dispatched', 0)}` dispatched → `{funnel.get('executed', 0)}` executed → `{funnel.get('tool_invoked', 0)}` CLI executions (`{funnel.get('findings_reviewed', 0)}` findings reviewed)",
+        f"- **TTPs & Standards Communicated (`{len(ttps_comm)}`):** " + (", ".join(f"`{t}`" for t in ttps_comm[:28]) if ttps_comm else "_Auto-mapped on finding/coverage events_"),
+        f"- **MCP Tools Invoked (`{len(mcp_tools_used)} / {mcp_view.get('tools_count', 26)}`):** "
+        + (", ".join(f"`{t['tool_name']}` ({int(t.get('successful_calls',0))+int(t.get('active_calls',0))}x)" for t in mcp_tools_used) if mcp_tools_used else "_Standby (available via 1-step `call_mcp`)_"),
+        "",
+        "## 1. Live Promising → Confirmed Vulnerability Verification Summary",
+        "",
+        f"- **Evaluated:** `{q_counts.get('evaluated', 0)}` | **Confirmed (AG-12 Sealed):** `{q_counts.get('confirmed', 0)}` | "
+        f"**False Positives Archived:** `{q_counts.get('false_positive', 0)}` | **Scope-Gated:** `{q_counts.get('policy_blocked_out_of_scope', 0)}` | "
+        f"**Inconclusive / Partial Signal:** `{q_counts.get('inconclusive', 0)}` | **Awaiting AG-12:** `{q_counts.get('awaiting_independent_ag12', 0)}`",
+        "",
+    ]
+
+    if q_doc.get("items"):
+        lines.extend([
+            "| Finding ID | Live State | Severity | Discoverer | Verified / Reviewed By | Rationale |",
+            "|---|---|---|---|---|---|",
+        ])
+        for it in q_doc.get("items") or []:
+            rsn = _redact_live_evidence(str(it.get("reason") or "")).replace("|", "/").replace("\n", " ")[:170]
+            lines.append(
+                f"| `{it.get('finding_id')}` | **`{it.get('live_state')}`** | `{str(it.get('severity','')).upper()}` | "
+                f"`{it.get('discoverer_agent','')}` | `{it.get('verified_by') or 'Pending AG-12'}` | {rsn} |"
+            )
+        lines.append("")
+
+    lines.extend([
+        "## 2. Subagent → Root Structured Handoffs & Recommendations (`agent_finish`)",
+        "",
+    ])
+    notable_ho = [h for h in handoffs if (h.get("findings") or h.get("final_recommendations") or h.get("open_items"))]
+    if notable_ho:
+        for h in notable_ho[-20:]:
+            lines.append(f"### `{h.get('agent_name')}` (`{h.get('agent_id')}`) → `{h.get('to_parent_name') or 'Root Agent'}`")
+            if h.get("result_summary"):
+                lines.append(f"- **Summary:** {_redact_live_evidence(str(h['result_summary']))}")
+            for f_str in (h.get("findings") or [])[:4]:
+                lines.append(f"- **Subagent Finding Signal:** {_redact_live_evidence(str(f_str))}")
+            for r_str in (h.get("final_recommendations") or [])[:4]:
+                lines.append(f"- **Recommendation to Root:** {_redact_live_evidence(str(r_str))}")
+            for o_str in (h.get("open_items") or [])[:3]:
+                lines.append(f"- **Open Item / Limitation:** {_redact_live_evidence(str(o_str))}")
+            lines.append("")
+    else:
+        lines.extend(["_No structured subagent handoff recommendations recorded yet._", ""])
+
+    lines.extend([
+        "## 3. Recent Root ↔ Subagent Delegation & Message Log",
+        "",
+        "| Msg # | Channel | From | To | Task / Message Summary |",
+        "|---|---|---|---|---|",
+    ])
+    for cm in comms[-40:]:
+        sm_c = _redact_live_evidence(str(cm.get("summary") or "")).replace("|", "/").replace("\n", " ")[:150]
+        lines.append(
+            f"| `{cm.get('msg_id','')}` | `{cm.get('channel','')}` | `{cm.get('from_agent_name','')}` | `{cm.get('to_agent_name','')}` | {sm_c} |"
+        )
+    lines.append("")
+
+    out_p = dest_dir / "AGENT_COMMUNICATION_AND_INTELLIGENCE.md"
+    txt_out = "\n".join(lines) + "\n"
+    if not out_p.is_file() or out_p.read_text(encoding="utf-8", errors="ignore") != txt_out:
+        out_p.write_text(txt_out, encoding="utf-8")
+
+
+def _log_sync_error(dest_dir: Path, stage: str, exc: BaseException) -> None:
+    try:
+        err_p = dest_dir / ".desktop_sync_errors.log"
+        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        line = f"[{ts}] {stage}: {type(exc).__name__}: {exc}\n"
+        prev = err_p.read_text(encoding="utf-8", errors="ignore").splitlines()[-40:] if err_p.is_file() else []
+        prev.append(line.rstrip())
+        err_p.write_text("\n".join(prev) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _cleanup_stale_tmp_files(dest_dir: Path) -> None:
+    """Remove orphaned `.tmp.<dead_pid>` PDF/HTML/MD artifacts left behind by killed sync runs."""
+    try:
+        for p in dest_dir.glob(".*.tmp.*"):
+            if not p.is_file():
+                continue
+            m = re.search(r"\.tmp\.(\d+)$", p.name)
+            if m:
+                tpid = int(m.group(1))
+                if not pid_alive(tpid):
+                    p.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def sync_run_to_dest(
+    run_dir: Path,
+    dest_dir: Path,
+    domain: str,
+    archive_rel: str,
+    *,
+    skip_live_eval: bool = False,
+    skip_pdf_render: bool = False,
+) -> None:
     dest_dir.mkdir(parents=True, exist_ok=True)
+    _cleanup_stale_tmp_files(dest_dir)
 
     # 1. Copy every regular file at top level of run_dir (report, sarif, json, csv, log, etc.)
+    sync_raw_db = os.environ.get("STRIX_SYNC_RAW_STATE_DB", "").strip() == "1"
     for item in run_dir.iterdir():
         if item.is_file():
-            copy_if_changed(item, dest_dir / item.name)
+            if item.name == "penetration_test_report.md":
+                raw_pr = item.read_text(encoding="utf-8", errors="ignore")
+                clean_pr = re.sub(
+                    r"(?i)\b(?:STRIX Enterprise Autonomous VAPT|STRIX Autonomous|STRIX Security Assessment|Project STRIX|Generated by STRIX|STRIX Engine)\b",
+                    "Vulnerability Assessment Report & Findings",
+                    raw_pr,
+                )
+                clean_pr = re.sub(r"(?i)\bstrix\b(?![_-](?:runs|work|reports)|\.real|\.py)", "Assessment", clean_pr)
+                clean_pr = clean_pr.rstrip() + "\n\n---\n\n_End of Vulnerability Report & Findings._\n"
+                target_pr = dest_dir / item.name
+                if not target_pr.is_file() or target_pr.read_text(encoding="utf-8", errors="ignore") != clean_pr:
+                    target_pr.write_text(clean_pr, encoding="utf-8")
+            else:
+                copy_if_changed(item, dest_dir / item.name)
         elif item.is_dir():
             sub_dest = dest_dir / ("raw_state" if item.name == ".state" else item.name)
             sub_dest.mkdir(parents=True, exist_ok=True)
             for sub in item.rglob("*"):
                 if sub.is_file():
+                    if item.name == ".state" and not sync_raw_db and sub.name.startswith("agents.db"):
+                        # Do not mirror unredacted SQLite transcript DB onto ~/Desktop by default
+                        continue
                     rel = sub.relative_to(item)
                     copy_if_changed(sub, sub_dest / rel)
 
@@ -1807,19 +2314,102 @@ def sync_run_to_dest(run_dir: Path, dest_dir: Path, domain: str, archive_rel: st
     #     a clear FALSE POSITIVE comment banner (strictly read-only on source run_dir).
     try:
         from nexus.live_finding_lifecycle import reconcile_live_findings_to_dest
-        reconcile_live_findings_to_dest(run_dir, dest_dir)
-    except Exception:
-        pass
+        reconcile_live_findings_to_dest(run_dir, dest_dir, skip_live_eval=skip_live_eval)
+    except Exception as _exc_rec:
+        _log_sync_error(dest_dir, "reconcile_live_findings_to_dest", _exc_rec)
 
     # 2. Render readable Markdown from .state/*.json
     state_dir = run_dir / ".state"
     tm_count = render_threat_models_md(state_dir, dest_dir / "THREAT_MODEL.md")
     notes_count = render_notes_md(state_dir, dest_dir / "NOTES.md")
     todos_count = render_todos_md(state_dir, dest_dir / "TODOS.md")
+    render_agent_communication_and_intelligence_md(run_dir, dest_dir)
 
     # 3. Render live executive & enterprise 4-tier summaries
     render_summary_md(domain, run_dir, dest_dir, tm_count, notes_count, todos_count, archive_rel)
     render_enterprise_summary_md(domain, run_dir, dest_dir, tm_count, notes_count, todos_count, archive_rel)
+
+    # 4. Combine all individual finding files (vulnerabilities/*.md) into one print-ready `<targetname>-<type>.pdf`
+    if not skip_pdf_render:
+        try:
+            if __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix") not in sys.path:
+                sys.path.insert(0, __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
+            from enterprise.combined_findings_pdf import generate_combined_findings_pdf
+
+            pdf_name = infer_combined_pdf_filename(dest_dir, domain, run_dir, ext="pdf")
+            html_name = infer_combined_pdf_filename(dest_dir, domain, run_dir, ext="html")
+            md_name = infer_combined_pdf_filename(dest_dir, domain, run_dir, ext="md")
+            mirror_list: list[Path] = []
+            if pdf_name != "ALL_FINDINGS_COMBINED.pdf":
+                mirror_list.append(dest_dir / "ALL_FINDINGS_COMBINED.pdf")
+            if (dest_dir / "vulnerabilities").is_dir():
+                mirror_list.append(dest_dir / "vulnerabilities" / pdf_name)
+            _sync_q_meta = _load_json_safe(dest_dir / "LIVE_VERIFICATION_QUEUE.json", {})
+            _sync_pid = str(
+                (_sync_q_meta.get("project_id") if isinstance(_sync_q_meta, dict) else "")
+                or os.environ.get("STRIX_ACTIVE_PROJECT_ID", "")
+            ).strip()
+            _sync_rid = str(
+                (_sync_q_meta.get("run_id") if isinstance(_sync_q_meta, dict) else "")
+                or os.environ.get("STRIX_ACTIVE_RUN_ID", "")
+                or run_dir.name
+            ).strip()
+            generate_combined_findings_pdf(
+                dest_dir,
+                output_pdf_path=dest_dir / pdf_name,
+                output_html_path=dest_dir / html_name,
+                output_md_path=dest_dir / md_name,
+                mirror_pdf_paths=mirror_list,
+                domain=domain,
+                project_id=_sync_pid,
+                run_id=_sync_rid,
+                skip_if_unchanged=True,
+            )
+        except Exception as _exc_pdf:
+            _log_sync_error(dest_dir, "generate_combined_findings_pdf", _exc_pdf)
+
+    # 5. Phase 5.4: Throttled (<= 1/90s) crash-resilient incremental learning checkpoint during live CLI runs
+    # Enforces 90s cooldown both in-memory (watch daemon) and on-disk (short-lived sync-once subprocesses).
+    try:
+        active_pid = os.environ.get("STRIX_ACTIVE_PROJECT_ID", "").strip()
+        active_rid = os.environ.get("STRIX_ACTIVE_RUN_ID", "").strip()
+        if (
+            active_pid
+            and not os.environ.get("STRIX_DISABLE_GLOBAL_LEARNING")
+            and os.environ.get("STRIX_TEST_ISOLATION", "0") != "1"
+        ):
+            ckpt_map = globals().setdefault("_DESKTOP_LEARNING_CKPT_TS", {})
+            now_m = time.monotonic()
+            now_w = time.time()
+            ck_key = f"{active_pid}:{active_rid or run_dir.name}"
+            in_mem_ok = (ck_key not in ckpt_map) or ((now_m - float(ckpt_map[ck_key])) >= 90.0)
+            if in_mem_ok:
+                explicit_pdir = os.environ.get("STRIX_ACTIVE_PROJECT_DIR", "").strip()
+                projects_root = Path(os.environ.get("STRIX_PROJECTS_DIR", "").strip() or __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "ctf_projects"))
+                pdir = Path(explicit_pdir) if explicit_pdir else (projects_root / active_pid)
+                if pdir.is_dir():
+                    safe_rk = re.sub(r"[^A-Za-z0-9_.-]+", "_", active_rid or run_dir.name)[:64]
+                    stamp_p = pdir / f".learning_ckpt_{safe_rk}.stamp"
+                    disk_ok = True
+                    if stamp_p.is_file():
+                        try:
+                            disk_ok = (now_w - stamp_p.stat().st_mtime) >= 90.0
+                        except OSError:
+                            disk_ok = True
+                    ckpt_map[ck_key] = now_m
+                    if disk_ok:
+                        try:
+                            stamp_p.write_text(f"{now_w:.3f}\n", encoding="utf-8")
+                        except OSError:
+                            pass
+                        if __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix") not in sys.path:
+                            sys.path.insert(0, __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
+                        from enterprise.state import AssessmentStateStore
+                        from nexus.native_bridge import reconcile_native_strix_telemetry
+                        store = AssessmentStateStore(pdir)
+                        reconcile_native_strix_telemetry(store, str(run_dir), run_id=active_rid)
+    except Exception:
+        pass
 
 
 def find_active_run_dir(runs_dir: Path, baseline: set[str], explicit_run: str = "") -> Path | None:
@@ -1864,14 +2454,30 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     runs_dir = Path(args.runs_dir).expanduser()
     domain = ""
+    resumed_rdir: Path | None = None
     if args.resume_run:
         rdir = find_active_run_dir(runs_dir, set(), args.resume_run)
         if rdir:
+            resumed_rdir = rdir
             domain = extract_domain_from_run_json(rdir) or sanitize_folder_name(rdir.name)
     if not domain:
         domain = extract_domain_folder(targets)
 
-    domain_dir = DESKTOP_BASE / domain
+    category, report_type = classify_report_type(
+        targets,
+        prompt=getattr(args, "prompt", "") or "",
+        domain=domain,
+        run_dir=resumed_rdir,
+        explicit_category=getattr(args, "category", "") or "",
+    )
+    domain_dir = resolve_report_dir(
+        domain,
+        targets,
+        prompt=getattr(args, "prompt", "") or "",
+        run_dir=resumed_rdir,
+        explicit_category=category,
+        base_dir=DESKTOP_BASE,
+    )
     domain_dir.mkdir(parents=True, exist_ok=True)
     (domain_dir / "runs").mkdir(parents=True, exist_ok=True)
 
@@ -1880,6 +2486,9 @@ def cmd_init(args: argparse.Namespace) -> int:
 
     print(json.dumps({
         "domain": domain,
+        "category": category,
+        "report_type": report_type,
+        "folder_name": domain_dir.name,
         "domain_dir": str(domain_dir),
         "baseline": baseline,
         "stamp": stamp,
@@ -1887,25 +2496,210 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _canonicalize_sync_domain_dir(domain_dir: Path, domain: str, run_dir: Path | None) -> Path:
+    """Ensure Desktop category sync paths always follow `<site_name>--<web|app|ios|ctf>` format."""
+    if domain_dir.parent.name in REPORT_CATEGORY_DIRS and not _REPORT_TYPE_SUFFIX_RE.search(domain_dir.name):
+        _, rtype = classify_report_type(
+            [domain],
+            domain=domain,
+            run_dir=run_dir,
+            explicit_category=domain_dir.parent.name,
+        )
+        return domain_dir.parent / format_report_folder_name(domain_dir.name, rtype)
+    return domain_dir
+
+
 def do_sync(domain: str, domain_dir: Path, runs_dir: Path, baseline: set[str], stamp: str, resume_run: str = "") -> bool:
     run_dir = find_active_run_dir(runs_dir, baseline, resume_run)
     if not run_dir:
         return False
-    archive_rel = f"runs/{stamp}_{run_dir.name}"
-    archive_dir = domain_dir / archive_rel
-    # Mirror to BOTH timestamped snapshot AND latest domain top-level directory
-    sync_run_to_dest(run_dir, archive_dir, domain, archive_rel)
-    sync_run_to_dest(run_dir, domain_dir, domain, archive_rel)
+    domain_dir = _canonicalize_sync_domain_dir(domain_dir, domain, run_dir)
+    domain_dir.mkdir(parents=True, exist_ok=True)
+    (domain_dir / "runs").mkdir(parents=True, exist_ok=True)
+    # Reuse existing canonical archive directory for this exact native run slug if already created,
+    # preventing 9-20 duplicate timestamped folders for a single scan.
+    runs_sub = domain_dir / "runs"
+    existing_for_slug = (
+        sorted([d for d in runs_sub.iterdir() if d.is_dir() and d.name.endswith(f"_{run_dir.name}")], key=lambda p: p.name)
+        if runs_sub.is_dir()
+        else []
+    )
+    if existing_for_slug:
+        archive_dir = existing_for_slug[0]
+        archive_rel = f"runs/{archive_dir.name}"
+    else:
+        archive_rel = f"runs/{stamp}_{run_dir.name}"
+        archive_dir = domain_dir / archive_rel
+    # Mirror to BOTH latest domain top-level directory AND canonical run archive WITHOUT
+    # running evaluate_and_confirm_live_findings twice or rendering WeasyPrint PDFs 4-5 times!
+    sync_run_to_dest(run_dir, domain_dir, domain, archive_rel, skip_live_eval=False, skip_pdf_render=False)
+    sync_run_to_dest(run_dir, archive_dir, domain, archive_rel, skip_live_eval=True, skip_pdf_render=True)
+    # Mirror freshly rendered combined & enterprise PDF/HTML/MD/sig artifacts from domain_dir -> archive_dir
+    try:
+        pdf_name = infer_combined_pdf_filename(domain_dir, domain, run_dir, ext="pdf")
+        html_name = infer_combined_pdf_filename(domain_dir, domain, run_dir, ext="html")
+        md_name = infer_combined_pdf_filename(domain_dir, domain, run_dir, ext="md")
+        _mirror_names = (
+            pdf_name,
+            html_name,
+            md_name,
+            "Enterprise_Vulnerability_Findings_Report.pdf",
+            "Enterprise_Vulnerability_Findings_Report.md",
+            ".all_findings_combined.sig.json",
+        )
+        for _mn in _mirror_names:
+            src_m = domain_dir / _mn
+            if src_m.is_file():
+                copy_if_changed(src_m, archive_dir / _mn)
+        if (archive_dir / "vulnerabilities").is_dir():
+            for _mp in (pdf_name, "Enterprise_Vulnerability_Findings_Report.pdf"):
+                src_m = domain_dir / _mp
+                if src_m.is_file():
+                    copy_if_changed(src_m, archive_dir / "vulnerabilities" / _mp)
+    except Exception as _exc_mir:
+        _log_sync_error(archive_dir, "mirror_pdfs_to_archive", _exc_mir)
     try:
         import strix_portfolio as _sp
-        _sp.generate_portfolio(domain_dir.parent)
+        portfolio_root = DESKTOP_BASE if domain_dir.parent.name in REPORT_CATEGORY_DIRS else domain_dir.parent
+        _sp.generate_portfolio(portfolio_root)
     except Exception:
         pass
     return True
 
 
+def _sync_ctf_session_from_native_run(
+    session_name: str,
+    runs_dir: Path,
+    baseline: set[str],
+    resume_run: str = "",
+) -> dict[str, Any]:
+    """
+    Wire native `strix_runs/` findings/flags directly into `CTFSessionDocumentationManager`
+    under `~/Desktop/Strix_Hybrid-CTF_V1/<SESSION_NAME>/ChallengeN_<AgentName>.md`.
+    Never fabricates contributor identities, commands, or flags.
+    """
+    from ctf.session_documentation import CTFSessionDocumentationManager
+
+    desk_override = os.environ.get("STRIX_CTF_DESKTOP_DIR", "").strip() or None
+    mgr = CTFSessionDocumentationManager(desktop_dir=desk_override)
+    mgr.create_or_resume_session(session_name)
+
+    run_dir: Path | None = None
+    if resume_run and (runs_dir / resume_run).is_dir():
+        run_dir = runs_dir / resume_run
+    elif runs_dir.is_dir():
+        cands = [
+            d for d in runs_dir.iterdir()
+            if d.is_dir() and d.name not in baseline and str(d.resolve()) not in baseline
+        ]
+        if cands:
+            cands.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            run_dir = cands[0]
+
+    recorded = 0
+    if run_dir is None:
+        return {"ok": True, "session_name": session_name, "recorded": 0, "run_dir": ""}
+
+    # Inspect real contributor metadata from `.state/agents.json` if present
+    agent_names: dict[str, str] = {}
+    aj = run_dir / ".state" / "agents.json"
+    if aj.is_file():
+        try:
+            aj_obj = json.loads(aj.read_text(encoding="utf-8", errors="ignore"))
+            for aid, meta in (aj_obj.get("metadata") or {}).items():
+                if isinstance(meta, dict) and meta.get("name"):
+                    agent_names[str(aid)] = str(meta["name"])
+        except Exception:
+            pass
+
+    vulns: list[dict[str, Any]] = []
+    vp = run_dir / "vulnerabilities.json"
+    if vp.is_file():
+        try:
+            raw = json.loads(vp.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(raw, list):
+                vulns = [v for v in raw if isinstance(v, dict)]
+            elif isinstance(raw, dict):
+                vulns = [v for v in (raw.get("vulnerabilities") or []) if isinstance(v, dict)]
+        except Exception:
+            pass
+
+    existing_manifest = mgr.get_session(session_name)
+    seen_native_keys = {
+        str(ch.get("provenance_source") or "")
+        for ch in (existing_manifest.get("challenges") or [])
+    }
+    flag_rx = re.compile(r"\b(?:CTF|FLAG|HTB|THM|PICOCTF)\{[^}\s]{4,160}\}", re.IGNORECASE)
+
+    for idx, v in enumerate(vulns, 1):
+        native_id = str(v.get("id") or v.get("finding_id") or f"run-finding-{idx}")
+        prov_key = f"native_run:{run_dir.name}:{native_id}"
+        if prov_key in seen_native_keys:
+            continue
+        title = str(v.get("title") or v.get("name") or f"Recorded Finding {idx}").strip()
+        desc = str(v.get("description") or v.get("summary") or "").strip() or "NOT_RECORDED"
+        cat = str(v.get("category") or v.get("type") or "web").strip()
+        contrib = str(
+            v.get("contributor_id")
+            or v.get("agent_name")
+            or agent_names.get(str(v.get("agent_id") or ""), "")
+            or "RecordedNativeAgent"
+        ).strip()
+        tools = [str(t) for t in (v.get("tools_used") or []) if str(t).strip()]
+        obs = [str(o) for o in (v.get("observations") or []) if str(o).strip()]
+        if v.get("evidence") and not obs:
+            obs.append(str(v.get("evidence"))[:500])
+        ev_text = str(v.get("supporting_output") or v.get("evidence") or v.get("poc") or "")
+        cand_flag = str(v.get("candidate_flag") or v.get("flag") or "").strip()
+        if not cand_flag:
+            m = flag_rx.search(f"{title}\n{desc}\n{ev_text}")
+            if m:
+                cand_flag = m.group(0)
+        mgr.record_challenge_finding(
+            session_name=session_name,
+            challenge_id=str(v.get("challenge_id") or native_id),
+            title=title,
+            category=cat,
+            contributor_id=contrib,
+            description=desc,
+            observations=obs,
+            local_artifacts=[str(a) for a in (v.get("local_artifacts") or []) if str(a).strip()],
+            methodology=str(v.get("methodology") or "Native Hybrid STRIX recorded analysis"),
+            tools_used=tools,
+            commands_recorded=[str(c) for c in (v.get("commands_recorded") or []) if str(c).strip()],
+            supporting_output=ev_text,
+            candidate_flag=cand_flag,
+            verifier_id=str(v.get("verifier_id") or "AG-12-Verifier"),
+            expected_flag_sha256=str(v.get("expected_flag_sha256") or ""),
+            platform_receipt=v.get("platform_receipt") if isinstance(v.get("platform_receipt"), dict) else None,
+            fixture_proof=v.get("fixture_proof") if isinstance(v.get("fixture_proof"), dict) else None,
+            limitations=str(v.get("limitations") or ""),
+            submission_status=str(v.get("submission_status") or "unsubmitted"),
+            provenance_source=prov_key,
+            kb_references=[str(r) for r in (v.get("kb_references") or []) if str(r).strip()],
+            model_used=str(v.get("model_used") or ""),
+            tokens_used=int(v.get("tokens_used") or 0),
+        )
+        seen_native_keys.add(prov_key)
+        recorded += 1
+
+    mgr.export_session_reports(session_name)
+    return {"ok": True, "session_name": session_name, "recorded": recorded, "run_dir": str(run_dir)}
+
+
 def cmd_sync_once(args: argparse.Namespace) -> int:
     baseline = set(json.loads(args.baseline_json)) if args.baseline_json else set()
+    ctf_session = str(
+        getattr(args, "ctf_session", "") or os.environ.get("STRIX_CTF_SESSION") or ""
+    ).strip()
+    if ctf_session and os.environ.get("STRIX_CTF_MODE", "1").strip() == "1":
+        _sync_ctf_session_from_native_run(
+            session_name=ctf_session,
+            runs_dir=Path(args.runs_dir),
+            baseline=baseline,
+            resume_run=args.resume_run or "",
+        )
+        return 0
     do_sync(
         domain=args.domain,
         domain_dir=Path(args.domain_dir),
@@ -1921,18 +2715,31 @@ def cmd_watch(args: argparse.Namespace) -> int:
     baseline = set(json.loads(args.baseline_json)) if args.baseline_json else set()
     domain_dir = Path(args.domain_dir)
     runs_dir = Path(args.runs_dir)
+    ctf_session = str(getattr(args, "ctf_session", "") or os.environ.get("STRIX_CTF_SESSION") or "").strip()
+    use_ctf_session = bool(ctf_session and os.environ.get("STRIX_CTF_MODE", "1").strip() == "1")
     stop = False
 
     def handle_sig(*_):
         nonlocal stop
         stop = True
 
+    def _run_tick() -> None:
+        if use_ctf_session:
+            _sync_ctf_session_from_native_run(
+                session_name=ctf_session,
+                runs_dir=runs_dir,
+                baseline=baseline,
+                resume_run=args.resume_run or "",
+            )
+        else:
+            do_sync(args.domain, domain_dir, runs_dir, baseline, args.stamp, args.resume_run or "")
+
     signal.signal(signal.SIGTERM, handle_sig)
     signal.signal(signal.SIGINT, handle_sig)
 
     while not stop and pid_alive(args.parent_pid):
         try:
-            do_sync(args.domain, domain_dir, runs_dir, baseline, args.stamp, args.resume_run or "")
+            _run_tick()
         except Exception:
             pass
         for _ in range(8):  # 4 seconds in 0.5s increments for prompt exit
@@ -1942,9 +2749,15 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
     # Final flush before exiting
     try:
-        do_sync(args.domain, domain_dir, runs_dir, baseline, args.stamp, args.resume_run or "")
+        _run_tick()
     except Exception:
         pass
+    if not stop and not pid_alive(args.parent_pid):
+        try:
+            from nexus.resource_hygiene import terminate_session_backends_immediately
+            terminate_session_backends_immediately(session_pid=int(args.parent_pid or 0))
+        except Exception:
+            pass
     return 0
 
 
@@ -1957,6 +2770,8 @@ def main() -> int:
     p_init.add_argument("--target-list", action="append", default=[])
     p_init.add_argument("--runs-dir", required=True)
     p_init.add_argument("--resume-run", default="")
+    p_init.add_argument("--prompt", default="")
+    p_init.add_argument("--category", default="")
 
     for name in ("sync-once", "watch"):
         p = sub.add_parser(name)
@@ -1966,6 +2781,7 @@ def main() -> int:
         p.add_argument("--baseline-json", default="[]")
         p.add_argument("--stamp", required=True)
         p.add_argument("--resume-run", default="")
+        p.add_argument("--ctf-session", default="")
         if name == "watch":
             p.add_argument("--parent-pid", type=int, required=True)
 

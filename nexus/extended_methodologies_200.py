@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 STRIX Extended Online-Analyzed Security Methodology Catalog (+200 Methodologies).
-Path: $STRIX_HOME/nexus/extended_methodologies_200.py
+Path: $STRIX_CTF_HOME/nexus/extended_methodologies_200.py
 
 Additive extension alongside frozen core `METHODOLOGY_CATALOG` (180), `PHASE49` (24),
 `MOBILE_MASVS` (36), and `CLOUD_AND_SAST` (12):
@@ -13,7 +13,6 @@ Additive extension alongside frozen core `METHODOLOGY_CATALOG` (180), `PHASE49` 
     20 Ecosystem MCP tools, CLI binaries, and 500 Enriched Skills.
 """
 from __future__ import annotations
-import os
 
 import hashlib
 import json
@@ -21,7 +20,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent)
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 EXTENDED_DB_PATH = STRIX_HOME / "external_knowledge" / "extended_200_methods_ttps.db"
 
 # Tuple format per methodology spec:
@@ -376,7 +375,7 @@ _RAW_METHOD_SPECS: tuple[tuple[str, str, str, str, str, tuple[str, ...], tuple[s
      "Audit AI decision outputs and generated security/medical/legal reports to ensure claims cite verified sources rather than hallucinated URLs or fabricated results.",
      ("CWE-754",), ("AML.T0048",), ("AG-12", "AG-15", "AG-15-A"), ("python3",), ("strix_eco_mcp_security_audit", "strix_eco_knowledge_navigator"),
      "offline_static", "Cross-check generated references against persisted runtime evidence ledger hashes.",
-     "python3 $STRIX_HOME/nexus/ecosystem_security_auditor.py --level 2", ("ai_reporting_pipeline",)),
+     "python3 $STRIX_CTF_HOME/nexus/ecosystem_security_auditor.py --level 2", ("ai_reporting_pipeline",)),
     ("EXTM-068", "ai_llm_mcp_2025", "OWASP-LLM10:2025/CWE-770", "Unbounded LLM/Agent Consumption, Recursive Loops & Token Budget Caps",
      "Inspect agent loops, MCP retries, max_tokens, context windows, and cost/rate limiters to verify bounded halting on infinite/adversarial loops.",
      ("CWE-770", "CWE-400"), ("AML.T0029", "T1499"), ("AG-01", "AG-09-C", "AG-10"), ("semgrep",), ("strix_eco_semgrep_scan",),
@@ -391,17 +390,17 @@ _RAW_METHOD_SPECS: tuple[tuple[str, str, str, str, str, tuple[str, ...], tuple[s
      "Hash registered MCP `tools/list` JSON schemas (`name + description + inputSchema`) and verify runtime parity to detect silent post-approval mutation.",
      ("CWE-345", "CWE-494"), ("AML.T0054", "T1195.002"), ("AG-12", "AG-15", "AG-16"), ("python3",), ("strix_eco_mcp_security_audit",),
      "offline_static", "Compare pinned baseline SHA-256 of MCP tool definitions against live `tools/list` output.",
-     "python3 $STRIX_HOME/nexus/ecosystem_security_auditor.py --level 2", ("mcp_servers_present",)),
+     "python3 $STRIX_CTF_HOME/nexus/ecosystem_security_auditor.py --level 2", ("mcp_servers_present",)),
     ("EXTM-071", "ai_llm_mcp_2025", "MCP-SEC-03/CWE-78", "MCP Server Argument Validation, Command Injection & Path Traversal Audit",
      "Audit all MCP tool Python/Node handlers for raw `shell=True`, unsanitized `eval`, unpinned `npx -y`, arbitrary path reads, and missing type/range checks.",
      ("CWE-78", "CWE-22", "CWE-20"), ("AML.T0054", "T1059"), ("AG-11-B", "AG-04-B", "AG-12"), ("bandit", "semgrep"), ("strix_eco_mcp_security_audit", "strix_eco_bandit_sast"),
      "offline_static", "Fuzz malformed int/bool/list inputs and verify clean validation errors without stack traces or shell execution.",
-     "bandit -r $STRIX_HOME/mcp_ecosystem -f json", ("mcp_server_code",)),
+     "bandit -r $STRIX_CTF_HOME/mcp_ecosystem -f json", ("mcp_server_code",)),
     ("EXTM-072", "ai_llm_mcp_2025", "MCP-SEC-04/CWE-306", "MCP Transport Security — Cleartext SSE/HTTP Exposure & Missing Auth Token",
      "Check `.mcp.json` / `mcp-config.json` / `mcp-servers.json` for `http://` cleartext remote transports, `0.0.0.0` binding, or unauthenticated SSE listeners.",
      ("CWE-306", "CWE-319"), ("T1557", "T1190"), ("AG-03", "AG-10", "AG-15"), ("python3",), ("strix_eco_mcp_security_audit",),
      "offline_static", "Local stdio subprocesses (`command` + `args`) and loopback `127.0.0.1` read-only dashboards are distinct from unauthenticated public listeners.",
-     "python3 $STRIX_HOME/nexus/ecosystem_security_auditor.py --level 2", ("mcp_config_present",)),
+     "python3 $STRIX_CTF_HOME/nexus/ecosystem_security_auditor.py --level 2", ("mcp_config_present",)),
     ("EXTM-073", "ai_llm_mcp_2025", "AI-GUARD-01/CWE-693", "Multimodal & Indirect Evasion Resistance Check (Unicode / Base64 / Split-Token)",
      "Evaluate guardrail filters against zero-width joiners, homoglyphs, Base64/ROT13 payloads, and multi-turn gradual escalation patterns.",
      ("CWE-172", "CWE-693"), ("AML.T0051.001", "AML.T0054"), ("AG-11", "AG-15", "AG-12"), ("python3",), ("strix_eco_mcp_security_audit",),
@@ -411,7 +410,7 @@ _RAW_METHOD_SPECS: tuple[tuple[str, str, str, str, str, tuple[str, ...], tuple[s
      "Ensure persistent vector/SQLite memory anonymizes client URLs/IPs/credentials and treats recalled notes as untrusted historical context.",
      ("CWE-284", "CWE-532"), ("AML.T0051", "AML.T0048"), ("AG-08-C", "AG-16", "AG-15"), ("python3", "bandit"), ("strix_eco_mcp_security_audit",),
      "offline_static", "Check memory write path triggers secret & target scrubbing prior to cross-project storage.",
-     "bandit -r $STRIX_HOME/nexus -f json", ("agent_memory_module",)),
+     "bandit -r $STRIX_CTF_HOME/nexus -f json", ("agent_memory_module",)),
     ("EXTM-075", "ai_llm_mcp_2025", "AI-SANDBOX-01/CWE-265", "Code-Execution Agent Sandbox Containment (Network/FS/Process Caps)",
      "Inspect agent code-runner / browser subagent sandboxes for disabled host FS mounts, dropped Linux capabilities, non-root UID, and egress filters.",
      ("CWE-265", "CWE-250"), ("AML.T0054", "T1611"), ("AG-10", "AG-10-A", "AG-15"), ("trivy", "kubesec"), ("strix_eco_trivy_vuln_scan", "strix_eco_kubesec_manifest"),
@@ -668,7 +667,7 @@ _RAW_METHOD_SPECS: tuple[tuple[str, str, str, str, str, tuple[str, ...], tuple[s
      "Audit Python `pyproject.toml`, `requirements.txt`, and live virtualenvs cleanly offline or via OSV/PyPA advisory DBs.",
      ("CWE-1104",), ("T1195.001",), ("AG-10-B", "AG-14-A", "AG-15"), ("osv-scanner", "trivy"), ("strix_eco_osv_sca_scan",),
      "offline_static", "Cross-verify installed version against patched minor release before proposing upgrade.",
-     str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "tools-venv/bin/pip-audit -r <REQUIREMENTS_TXT> -f json"), ("python_project",)),
+     __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "tools-venv/bin/pip-audit -r <REQUIREMENTS_TXT> -f json"), ("python_project",)),
     ("EXTM-124", "supply_chain_slsa", "JS-POSTINSTALL-01/CWE-829", "NPM `preinstall`/`postinstall` Lifecycle Hook & `--ignore-scripts` Audit",
      "Inspect `node_modules` and `package.json` for suspicious `install`/`postinstall` curl/eval downloaders and missing `--ignore-scripts` CI hardening.",
      ("CWE-829", "CWE-94"), ("T1195.001", "T1059"), ("AG-10-B", "AG-11-B", "AG-15"), ("semgrep", "osv-scanner"), ("strix_eco_semgrep_scan",),
@@ -693,7 +692,7 @@ _RAW_METHOD_SPECS: tuple[tuple[str, str, str, str, str, tuple[str, ...], tuple[s
      "Audit AI IDE/agent `.mcp.json` / `mcp-config.json` definitions for unpinned remote package auto-install (`npx -y @org/pkg` without version or SHA lock).",
      ("CWE-829", "CWE-494"), ("AML.T0010", "T1195.001"), ("AG-10-B", "AG-01", "AG-15"), ("python3",), ("strix_eco_mcp_security_audit",),
      "offline_static", "Explicit local file paths and pinned exact versions eliminate transient npm registry hijack risk.",
-     "python3 $STRIX_HOME/nexus/ecosystem_security_auditor.py --level 2", ("mcp_config_present",)),
+     "python3 $STRIX_CTF_HOME/nexus/ecosystem_security_auditor.py --level 2", ("mcp_config_present",)),
 
     # =========================================================================
     # 8. Active Directory, Identity Federation & Network (EXTM-129 .. EXTM-144)
@@ -875,7 +874,7 @@ _RAW_METHOD_SPECS: tuple[tuple[str, str, str, str, str, tuple[str, ...], tuple[s
      "Run Bandit AST security checks across Python services (`tools-venv/bin/bandit`) and triage true reachable defects from test fixtures.",
      ("CWE-78", "CWE-94", "CWE-502"), ("T1059.006",), ("AG-11-B", "AG-15", "AG-16"), ("bandit",), ("strix_eco_bandit_sast",),
      "offline_static", "Exclude unit-test mock asserts (`B101` assert_used) and benchmark fixtures via scope path filters.",
-     str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "tools-venv/bin/bandit -r <LOCAL_PY_DIR> -x tests -f json"), ("python_codebase",)),
+     __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "tools-venv/bin/bandit -r <LOCAL_PY_DIR> -x tests -f json"), ("python_codebase",)),
     ("EXTM-163", "sast_binary_firmware", "SAST-XXE-01/CWE-611", "XML Parser External Entity (XXE) & `defusedxml` Hardening Check",
      "Audit XML, SOAP, SVG, DOCX/XLSX upload parsers for `resolve_entities=True`, external DTD loading, or legacy `xml.etree`/`lxml` defaults.",
      ("CWE-611",), ("T1190",), ("AG-11-B", "AG-04-B", "AG-12"), ("semgrep", "bandit"), ("strix_eco_semgrep_scan", "strix_eco_bandit_sast"),
@@ -1033,7 +1032,7 @@ _RAW_METHOD_SPECS: tuple[tuple[str, str, str, str, str, tuple[str, ...], tuple[s
      "Require a separate verifier agent (`AG-12` vs proposer) to reproduce differential security impact before any Critical/High finding becomes verified.",
      ("CWE-754",), ("T1190",), ("AG-12", "AG-12-A", "AG-15-A"), ("python3",), ("strix_eco_sarif_correlate",),
      "offline_static", "Self-confirmation by the proposing agent MUST remain `AWAITING_VERIFICATION` / `SUSPECTED`.",
-     "python3 $STRIX_HOME/nexus/ecosystem_security_auditor.py --level 3", ("candidate_finding",)),
+     "python3 $STRIX_CTF_HOME/nexus/ecosystem_security_auditor.py --level 3", ("candidate_finding",)),
     ("EXTM-193", "verification_forensics_qa", "AG12-VERIF-03/SCOPE", "Target-Domain Hallucination & Fake-URL Guard (Filename/Package Sanity Check)",
      "Reject fabricated non-HTTP pseudo-URLs constructed from local filenames (`https://strings.xml/`, `com.app.pkg/`) or unrelated unprobed service ports (`:21/ftp`).",
      ("CWE-20",), ("T1592",), ("AG-12-B", "AG-15-A", "AG-16"), ("python3",), ("strix_eco_sarif_correlate",),
@@ -1043,7 +1042,7 @@ _RAW_METHOD_SPECS: tuple[tuple[str, str, str, str, str, tuple[str, ...], tuple[s
      "Verify saved HTTP transcripts, CLI commands, and final PDF/Markdown/HTML reports redact all live JWTs, Bearer tokens, Cookies, and API keys while preserving copy-paste step structure.",
      ("CWE-532", "CWE-200"), ("T1552",), ("AG-16", "AG-16-A", "AG-15"), ("gitleaks", "python3"), ("strix_eco_gitleaks_audit",),
      "offline_static", "Fail QA check immediately if any unredacted `Bearer eyJ...`, `AKIA...`, or `-----BEGIN PRIVATE KEY-----` reaches generated report outputs.",
-     "gitleaks detect --no-git --source $STRIX_HOME/reports --redact", ("generated_reports",)),
+     "gitleaks detect --no-git --source $STRIX_CTF_HOME/reports --redact", ("generated_reports",)),
     ("EXTM-195", "verification_forensics_qa", "AG12-VERIF-05/STATE-MUTATION", "Controlled Baseline-vs-Probe Differential Proof for Write/State Defects",
      "Verify BOLA/BOPLA/Workflow-bypass reproducibility with exact Pre-State -> Benign Probe -> Observed Post-State -> Cleanup order within authorized test accounts.",
      ("CWE-284", "CWE-639"), ("T1078",), ("AG-12", "AG-12-C", "AG-09"), ("curl",), ("strix_eco_httpx_fingerprint",),
@@ -1063,12 +1062,12 @@ _RAW_METHOD_SPECS: tuple[tuple[str, str, str, str, str, tuple[str, ...], tuple[s
      "Correlate tool execution logs, agent transitions, DB evidence hashes, and process trees without cross-project data leakage.",
      ("CWE-778",), ("T1070",), ("AG-16", "AG-15", "AG-01"), ("python3",), ("strix_eco_sarif_correlate",),
      "offline_static", "Strictly enforce `project_id` isolation across all telemetry queries.",
-     "python3 $STRIX_HOME/nexus/ecosystem_security_auditor.py --level 3", ("project_state_db",)),
+     "python3 $STRIX_CTF_HOME/nexus/ecosystem_security_auditor.py --level 3", ("project_state_db",)),
     ("EXTM-199", "verification_forensics_qa", "AUDIT-COMPLETENESS-01/GAP", "Coverage Matrix Honesty Check — Unassessed vs Negative Verified Accounting",
      "Verify coverage dashboards distinguish `NOT_ASSESSED` and `BLOCKED_MISSING_AUTH` from `VERIFIED_SECURE` so 0 findings never falsely claims 100% tested.",
      ("CWE-754",), ("T1592",), ("AG-15", "AG-01", "AG-16"), ("python3",), ("strix_eco_knowledge_navigator",),
      "offline_static", "Audit coverage denominator against applicable technologies detected in target profile.",
-     "python3 $STRIX_HOME/nexus/ecosystem_security_auditor.py --level 1", ("project_state_db",)),
+     "python3 $STRIX_CTF_HOME/nexus/ecosystem_security_auditor.py --level 1", ("project_state_db",)),
     ("EXTM-200", "verification_forensics_qa", "REPORT-CLIENT-CLEAN-01/DELIVERABLE", "Client-Ready Multi-Format PoC & Beginner-Reproducible Evidence Verification",
      "Verify every published finding in PDF/HTML/Markdown/XLSX embeds its actual winning reproduction command/script, genuine tool output response, beginner step-by-step guide, and zero engine branding.",
      ("CWE-532",), ("T1552",), ("AG-16", "AG-16-A", "AG-15-A"), ("python3",), ("strix_eco_sarif_correlate",),

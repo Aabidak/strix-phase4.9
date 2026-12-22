@@ -2,7 +2,7 @@
 """
 STRIX — Deep Recursive Investigation, Subdomain History & Finding Correlation Engine.
 
-Extends the existing Native-First STRIX architecture (`$STRIX_HOME/bin/strix.real`)
+Extends the existing Native-First STRIX architecture (`$STRIX_CTF_HOME/bin/strix.real`)
 so every authorized discovery becomes the starting point for bounded, scope-enforced,
 multi-stage defensive investigation, independent validation, and graph correlation.
 
@@ -353,9 +353,23 @@ def _task_dedup_key(task_type: str, target_url: str, methodology_id: str) -> str
 
 
 def _extract_host_subdomain(url_or_host: str, primary_domain: str) -> tuple[str, str]:
-    parsed = urllib.parse.urlparse(url_or_host if "://" in url_or_host else f"http://{url_or_host}")
-    host = (parsed.hostname or primary_domain or "").lower()
-    return primary_domain.lower(), host
+    from nexus.subdomain_assessment import extract_valid_hosts_from_text
+
+    raw = str(url_or_host or "").strip()
+    hosts = extract_valid_hosts_from_text(raw)
+    if hosts:
+        pdom_low = (primary_domain or "").strip().lower().rstrip(".")
+        if pdom_low:
+            for h in hosts:
+                if h == pdom_low or h.endswith("." + pdom_low):
+                    return pdom_low, h
+        return pdom_low, hosts[0]
+    try:
+        parsed = urllib.parse.urlparse(raw if "://" in raw else f"http://{raw}")
+        host = (parsed.hostname or primary_domain or "").lower().rstrip(".")
+    except ValueError:
+        host = (primary_domain or "").lower().rstrip(".")
+    return (primary_domain or "").lower().rstrip("."), host
 
 
 def _inspect_jwt_read_only(tok: str, ep_path: str) -> list[dict[str, Any]]:
@@ -1073,23 +1087,28 @@ class DeepInvestigationEngine:
     # ------------------------------------------------------------------
     def investigate_subdomains(self, subdomains: list[str] | None = None) -> dict[str, dict[str, Any]]:
         """Verify scope for every discovered subdomain and maintain isolated per-subdomain history."""
+        from nexus.subdomain_assessment import extract_valid_hosts_from_text
+
         p02 = self.store.load_dataset("p02_recon", {}) or {}
         candidates: list[str] = []
-        primary_h = (urllib.parse.urlparse(self.manifest.seed_url).hostname or self.manifest.primary_domain).lower()
+        primary_h = (urllib.parse.urlparse(self.manifest.seed_url).hostname or self.manifest.primary_domain).lower().rstrip(".")
         if primary_h:
             candidates.append(primary_h)
         for item in (p02.get("subdomain_inventory") or []):
-            h = str(item.get("hostname") or item.get("domain") or "").strip().lower()
-            if h and h not in candidates:
-                candidates.append(h)
+            raw_h = str(item.get("hostname") or item.get("domain") or "").strip()
+            for h in extract_valid_hosts_from_text(raw_h):
+                if h and h not in candidates:
+                    candidates.append(h)
         for h in (self.manifest.authorized_subdomains or []):
             hc = str(h).strip().lower()
-            if hc and not hc.startswith("*.") and hc not in candidates:
-                candidates.append(hc)
+            if hc and not hc.startswith("*."):
+                for clean_h in extract_valid_hosts_from_text(hc):
+                    if clean_h and clean_h not in candidates:
+                        candidates.append(clean_h)
         for h in (subdomains or []):
-            hc = str(h).strip().lower()
-            if hc and hc not in candidates:
-                candidates.append(hc)
+            for clean_h in extract_valid_hosts_from_text(str(h)):
+                if clean_h and clean_h not in candidates:
+                    candidates.append(clean_h)
 
         scheme = urllib.parse.urlparse(self.manifest.seed_url).scheme or "https"
         port = urllib.parse.urlparse(self.manifest.seed_url).port
@@ -1238,7 +1257,20 @@ class DeepInvestigationEngine:
                 pid = str(parent.get("id") or "")
                 pb_key = classify_finding_playbook(parent)
                 pb = INVESTIGATION_PLAYBOOKS.get(pb_key) or INVESTIGATION_PLAYBOOKS["native_active_candidate"]
-                f_target = str(parent.get("target") or self.manifest.seed_url)
+                raw_f_target = str(parent.get("target") or self.manifest.seed_url).strip()
+                if "://" in raw_f_target and " " not in raw_f_target and "(" not in raw_f_target:
+                    f_target = raw_f_target
+                else:
+                    _, clean_sub = _extract_host_subdomain(raw_f_target, self.manifest.primary_domain)
+                    seed_parsed = urllib.parse.urlparse(self.manifest.seed_url or f"https://{self.manifest.primary_domain}")
+                    seed_scheme = seed_parsed.scheme or "https"
+                    seed_host = (seed_parsed.hostname or self.manifest.primary_domain or "").lower().rstrip(".")
+                    if clean_sub and clean_sub == seed_host and self.manifest.seed_url:
+                        f_target = self.manifest.seed_url
+                    elif clean_sub:
+                        f_target = f"{seed_scheme}://{clean_sub}" + (f":{seed_parsed.port}" if (seed_parsed.port and clean_sub in ("127.0.0.1", "localhost")) else "")
+                    else:
+                        f_target = raw_f_target
                 f_ep = str(parent.get("endpoint") or "/")
 
                 # Enforce strict scope before queuing any follow-up for this finding
@@ -1389,7 +1421,15 @@ class DeepInvestigationEngine:
         self.store.save_dataset("p08_validated_findings", p08)
 
         if run_live_validation and all_findings and not check_emergency_stop(self.store.project_dir):
+            _di_live_rid = str(
+                getattr(self, "run_id", "")
+                or getattr(self.manifest, "run_id", "")
+                or (self.store.get_active_run_id() if hasattr(self.store, "get_active_run_id") else "")
+                or ""
+            ).strip()
             core = StrixNexusCore(self.store)
+            if _di_live_rid and getattr(core, "bus", None) is not None:
+                core.bus.active_run_id = _di_live_rid
             sctx: dict[str, Any] = {
                 "agent_matrix": {},
                 "p02": self.store.load_dataset("p02_recon", {}) or {},
@@ -2001,6 +2041,57 @@ def get_deep_investigation_snapshot(store: AssessmentStateStore | None) -> dict[
         out = dict(doc)
         out["available"] = True
         out["config"] = di_cfg
+        raw_sh = out.get("subdomain_histories")
+        if isinstance(raw_sh, dict) and raw_sh:
+            from nexus.subdomain_assessment import extract_valid_hosts_from_text
+
+            manifest_d = proj.get("manifest") if isinstance(proj.get("manifest"), dict) else {}
+            manifest_obj = ScopeManifest.from_dict(manifest_d) if manifest_d else None
+            seed_u = str((manifest_d or {}).get("seed_url") or proj.get("seed_url") or "")
+            seed_p = urllib.parse.urlparse(seed_u) if seed_u else None
+            seed_h = (seed_p.hostname if seed_p else "") or str(proj.get("primary_domain") or "")
+            seed_h = seed_h.lower().rstrip(".")
+            seed_scheme = (seed_p.scheme if (seed_p and seed_p.scheme) else "https")
+            clean_sh: dict[str, dict[str, Any]] = {}
+            # First copy already-clean RFC-1123 / IP entries
+            for raw_k, sh_val in raw_sh.items():
+                if not isinstance(sh_val, dict):
+                    continue
+                valid_hs = extract_valid_hosts_from_text(str(raw_k))
+                if len(valid_hs) == 1 and valid_hs[0] == str(raw_k).strip().lower().rstrip("."):
+                    clean_sh[valid_hs[0]] = dict(sh_val)
+            # Then fold or re-classify any historical prose-polluted subdomain keys cleanly
+            for raw_k, sh_val in raw_sh.items():
+                if not isinstance(sh_val, dict):
+                    continue
+                valid_hs = extract_valid_hosts_from_text(str(raw_k))
+                if len(valid_hs) == 1 and valid_hs[0] == str(raw_k).strip().lower().rstrip("."):
+                    continue
+                for vh in valid_hs:
+                    if vh in clean_sh:
+                        existing_entry = clean_sh[vh]
+                        for list_k in ("initial_findings", "followup_tasks", "new_findings", "confirmed_findings", "methodologies_run", "endpoints"):
+                            merged = list(dict.fromkeys(list(existing_entry.get(list_k) or []) + list(sh_val.get(list_k) or [])))
+                            existing_entry[list_k] = merged
+                        continue
+                    vh_url = seed_u if (vh == seed_h and seed_u) else f"{seed_scheme}://{vh}"
+                    if manifest_obj is not None:
+                        in_sc_v, why_v = is_in_scope(vh_url, manifest_obj)
+                        is_3p_v = is_third_party_host(vh, manifest_obj.primary_domain)
+                        sc_stat = "OUT_OF_SCOPE_BLOCKED" if (not in_sc_v or is_3p_v) else "IN_SCOPE_AUTHORIZED"
+                        sc_rsn = (f"third_party:{vh}" if is_3p_v else why_v) if sc_stat == "OUT_OF_SCOPE_BLOCKED" else why_v
+                    else:
+                        sc_stat = str(sh_val.get("scope_status") or "IN_SCOPE_AUTHORIZED")
+                        sc_rsn = str(sh_val.get("scope_reason") or "normalized_host")
+                    clean_sh[vh] = {
+                        **sh_val,
+                        "subdomain": vh,
+                        "url": vh_url,
+                        "scope_status": sc_stat,
+                        "scope_reason": sc_rsn,
+                        "live_status": "passive_host_extracted" if "control characters" in str(sh_val.get("live_status") or "") else str(sh_val.get("live_status") or "not_probed"),
+                    }
+            out["subdomain_histories"] = clean_sh
 
     stopped_reasons: dict[str, int] = {}
     for s in sessions:

@@ -25,6 +25,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sqlite3
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,76 @@ VERIFICATION_LIFECYCLE_STATES = (
     "interrupted",
     "blocked",
 )
+
+# Phase 6.1 Canonical 8-State Verification Lifecycle Contract (backward-compatible extension)
+CANONICAL_VERIFICATION_STATES_8 = (
+    "pending_review",
+    "review_in_progress",
+    "verified",
+    "not_verified",
+    "inconclusive",
+    "false_positive",
+    "review_interrupted",
+    "review_error",
+)
+
+CANONICAL_VERIFICATION_STATE_LABELS_8: dict[str, str] = {
+    "pending_review": "Pending Review",
+    "review_in_progress": "Review In Progress",
+    "verified": "Verified",
+    "not_verified": "Not Verified",
+    "inconclusive": "Inconclusive",
+    "false_positive": "False Positive",
+    "review_interrupted": "Review Interrupted",
+    "review_error": "Review Error",
+}
+
+_ERROR_REASON_PREFIXES = (
+    "verification_record_failed",
+    "verification_record_missing",
+    "cross_run_or_project",
+    "proposer_or_unauthorized",
+    "review_error",
+    "review_execution_error",
+)
+
+
+def map_to_canonical_verification_state_8(
+    lifecycle_state: str = "",
+    *,
+    reason_code: str = "",
+    verdict: str = "",
+    resulting_state: str = "",
+    seal_valid: bool | None = None,
+    review_error: str = "",
+) -> str:
+    """Map legacy/Phase-4.8 verification states into the canonical Phase 6.1 8-state contract."""
+    v_up = str(verdict or "").strip().upper()
+    rs_up = str(resulting_state or "").strip().upper()
+    rc_low = str(reason_code or "").strip().lower()
+    st_low = str(lifecycle_state or "").strip().lower()
+    if (
+        review_error
+        or v_up in ("ERROR", "REVIEW_ERROR")
+        or rs_up in ("REVIEW_ERROR", "ERROR")
+        or seal_valid is False
+        or any(rc_low.startswith(pref) for pref in _ERROR_REASON_PREFIXES)
+        or st_low == "review_error"
+    ):
+        return "review_error"
+    if st_low in ("independently_accepted", "verified", "confirmed"):
+        return "verified"
+    if st_low in ("independently_rejected", "false_positive", "rejected"):
+        return "false_positive"
+    if st_low == "inconclusive":
+        return "inconclusive"
+    if st_low in ("verification_in_progress", "review_in_progress"):
+        return "review_in_progress"
+    if st_low in ("awaiting_verification", "pending_review"):
+        return "pending_review"
+    if st_low in ("interrupted", "review_interrupted", "blocked"):
+        return "review_interrupted"
+    return "not_verified"
 
 PHASE47_VERIFICATION_VERDICTS = (
     "CONFIRMED",
@@ -151,7 +222,8 @@ def _norm_endpoint_path(ep: str) -> str:
 
 
 def _canon_compat_ep(ep: str) -> str:
-    s = _norm_endpoint_path(ep)
+    s = re.sub(r"^/*(?:get|post|put|patch|delete|head|options|trace)\s+", "", str(ep or "").strip(), flags=re.I)
+    s = _norm_endpoint_path(s)
     s = re.sub(r"/(?:\./)+", "/", s)
     while s.endswith("/.") and len(s) > 2:
         s = s[:-2]
@@ -208,7 +280,11 @@ def _parse_seal_meta(notes: str) -> dict[str, str]:
     for pair in m.group(1).split(";"):
         if "=" in pair:
             k, v = pair.split("=", 1)
-            out[k.strip()] = v.strip()
+            k_s = k.strip()
+            v_s = v.strip()
+            if k_s == "ep" and "%3B" in v_s.upper():
+                v_s = urllib.parse.unquote(v_s)
+            out[k_s] = v_s
     return out
 
 
@@ -284,6 +360,16 @@ def _canonical_specialist_identity(agent_name: str) -> tuple[str, str, bool]:
         cid, lead = _SPECIALIST_LOOKUP_CACHE[s_low]
         return cid, lead, (lead == "AG-12")
 
+    if any(
+        bad in s_low
+        for bad in (
+            "missing_verifier", "missing-verifier", "missing verifier", "unverified", "not_verified",
+            "ai_advisory", "ai-advisory", "unknown", "placeholder", "proposer", "fake", "self_verif",
+            "auto_llm", "llm_verif",
+        )
+    ) or s_low in ("none", "null", "n/a", ""):
+        return s_low, "", False
+
     m_ag = re.match(r"^(ag-\d{2})(?:-([a-z0-9]+))?(?:\b|[_:])", s_low)
     if m_ag:
         lead = m_ag.group(1).upper()
@@ -291,11 +377,11 @@ def _canonical_specialist_identity(agent_name: str) -> tuple[str, str, bool]:
         cid = f"{lead}-{sub}" if (sub and len(sub) <= 3) else lead
         return cid, lead, (lead == "AG-12")
 
-    is_ver = (
-        s_low in ("verification-team-lead", "independent-verifier", "ag12", "ag-12")
-        or "verification-team" in s_low
-        or "independent_verifier" in s_low
-        or ("verif" in s_low and not re.search(r"\bag-(?!12\b)\d{2}\b", s_low))
+    is_ver = bool(
+        re.match(
+            r"^(?:ag-?12|verification[-_\s]?team(?:[-_\s]?lead)?|independent[-_\s]?verifier|exhaustive[-_\s]?verifier)(?:$|\b|[-_:\s])",
+            s_low,
+        )
     )
     if is_ver:
         return "AG-12", "AG-12", True
@@ -321,6 +407,34 @@ def _agents_conflict_or_unauthorized_verifier(original_agent: str, verifier_agen
     elif o_lead and v_lead and o_lead == v_lead:
         same = True
         reasons.append(f"same_specialist_team_verification_blocked:{o_raw}/{v_raw}({v_lead})")
+
+    # Inspect ALL parenthetical/bracketed/slash delegate segments (blocks wrapped peer agents even if proposer differs)
+    delegate_tokens: list[str] = []
+    for m_wrap in re.finditer(r"[\(\[]([^\(\)\[\]]+)[\)\]]", v_raw):
+        delegate_tokens.append(m_wrap.group(1).split(":", 1)[0].strip())
+    if "/" in v_raw:
+        for seg in v_raw.split("/")[1:]:
+            seg_c = seg.split(":", 1)[0].strip()
+            if seg_c:
+                delegate_tokens.append(seg_c)
+    for inner_raw in delegate_tokens:
+        if not inner_raw:
+            continue
+        in_cid, in_lead, in_auth = _canonical_specialist_identity(inner_raw)
+        if (
+            (o_raw and o_raw.lower() == inner_raw.lower())
+            or (o_cid and in_cid and o_cid == in_cid)
+            or (o_lead and in_lead and o_lead == in_lead)
+        ):
+            same = True
+            v_auth = False
+            reasons.append(f"wrapped_peer_self_verification_blocked:{o_raw}=={inner_raw}")
+        elif any(
+            bad in inner_raw.lower()
+            for bad in ("missing_verifier", "unverified", "ai_advisory", "fake", "proposer")
+        ):
+            v_auth = False
+            reasons.append(f"wrapped_non_ag12_delegate_blocked:{inner_raw}")
     if not v_auth:
         reasons.append(f"unauthorized_verifier_role:{v_raw}")
     return same, v_auth, reasons
@@ -341,11 +455,16 @@ def deserialize_verification_record_row(raw_rec: dict[str, Any]) -> dict[str, An
     if ind_ev is None and "independent_evidence_refs_json" in d:
         ind_ev = d.get("independent_evidence_refs_json")
     if isinstance(ind_ev, str):
+        raw_ev_s = ind_ev.strip()
         try:
             parsed = json.loads(ind_ev)
             ind_ev = parsed if isinstance(parsed, list) else ([str(parsed)] if str(parsed).strip() else [])
         except Exception:
-            ind_ev = [s.strip() for s in ind_ev.split(",") if s.strip()] if ind_ev.strip() and not ind_ev.strip().startswith("[") else []
+            if raw_ev_s.startswith(("[", "{")):
+                d["_malformed_evidence_refs_json"] = True
+                ind_ev = []
+            else:
+                ind_ev = [s.strip() for s in ind_ev.split(",") if s.strip()] if raw_ev_s else []
     elif not isinstance(ind_ev, list):
         ind_ev = list(ind_ev) if isinstance(ind_ev, (tuple, set)) else []
     d["independent_evidence_refs"] = [str(x).strip() for x in ind_ev if str(x).strip()]
@@ -386,7 +505,25 @@ def validate_verification_record_integrity(
         if _ir not in reasons:
             reasons.append(_ir)
 
-    verdict = str(rec.get("verdict") or "").upper()
+    verdict = str(rec.get("verdict") or "").strip().upper()
+    res_state_chk = str(rec.get("resulting_state") or "").strip().upper()
+    _valid_verdicts = {"ACCEPTED", "STRONG_EVIDENCE", "POTENTIAL", "INCONCLUSIVE", "REJECTED", "NOT_TESTED", "ERROR", "REVIEW_ERROR"}
+    _compat_states: dict[str, set[str]] = {
+        "ACCEPTED": {"", "CONFIRMED", "STRONG_EVIDENCE", "INCONCLUSIVE"},
+        "STRONG_EVIDENCE": {"", "STRONG_EVIDENCE", "CONFIRMED"},
+        "POTENTIAL": {"", "POTENTIAL", "INCONCLUSIVE"},
+        "INCONCLUSIVE": {"", "INCONCLUSIVE"},
+        "REJECTED": {"", "REJECTED"},
+        "NOT_TESTED": {"", "NOT_TESTED"},
+        "ERROR": {"", "ERROR", "REVIEW_ERROR"},
+        "REVIEW_ERROR": {"", "ERROR", "REVIEW_ERROR"},
+    }
+    if not verdict or verdict not in _valid_verdicts:
+        reasons.append(f"malformed_or_invalid_verdict_enum:{verdict or 'EMPTY'}")
+    elif res_state_chk and res_state_chk not in _compat_states.get(verdict, set()):
+        reasons.append(f"contradictory_verdict_state_pair:{verdict}/{res_state_chk}")
+    if rec.get("_malformed_evidence_refs_json"):
+        reasons.append("malformed_independent_evidence_refs_json")
     ind_ev_list = list(rec.get("independent_evidence_refs") or [])
     notes_str = str(rec.get("notes") or "")
     if verdict in ("ACCEPTED", "STRONG_EVIDENCE", "REJECTED") and not ind_ev_list:
@@ -445,6 +582,43 @@ def validate_verification_record_integrity(
     if rec_ep and rec_ep != "/" and eff_exp_ep and eff_exp_ep != "/":
         if not _endpoints_compatible(rec_ep, eff_exp_ep):
             reasons.append(f"unrelated_endpoint:{rec_ep}!={eff_exp_ep}")
+
+    # Verify explicit embedded finding-ID / vulnerability-class tags in verifier_agent match the finding
+    if finding is not None and str(rec.get("target_type") or "finding") == "finding":
+        _ver_ag_raw = str(rec.get("verifier_agent") or "").strip()
+        _fid_norm = str(finding.get("finding_id") or finding.get("id") or "").strip()
+        _merged_norm = {str(x).strip().lower() for x in (finding.get("merged_finding_ids") or []) if str(x).strip()}
+        if _fid_norm:
+            _merged_norm.add(_fid_norm.lower())
+        _emb_vids = {
+            f"vuln-{int(m.group(1)):04d}"
+            for m in re.finditer(r"(?:verify[_-]?|_)vuln[_-]?(\d{1,5})\b", _ver_ag_raw.lower())
+        }
+        if _emb_vids and _fid_norm.lower().startswith("vuln-") and not (_emb_vids & _merged_norm):
+            reasons.append(f"cross_finding_verifier_mismatch:{','.join(sorted(_emb_vids))}!={_fid_norm}")
+        _v_cls_map: dict[str, re.Pattern[str]] = {
+            "cors": re.compile(r"\bcors\b|cwe-942|access-control-allow-origin", re.I),
+            "tls_cipher": re.compile(r"\bcipher|\brc4\b|\b3des\b|cwe-327|deprecated[-_ ]?tls|tls[-_ ]?1\.[01]|tls[-_ ]?protocol", re.I),
+            "trust_all_tls": re.compile(r"trust[-_ ]?all[-_ ]?tls|trustmanager|pinning|cwe-295", re.I),
+            "cookie_flag": re.compile(r"httponly|samesite|secure[-_ ]?flag|missing[-_ ]?(?:secure|httponly)|cookie[-_ ]?(?:flag|flags|attribute|attributes|security|missing)|cwe-614|cwe-1004", re.I),
+            "clickjacking": re.compile(r"clickjack|x-frame|frame-ancestors|cwe-1021", re.I),
+            "brute_force": re.compile(r"brute[-_ ]?force|rate[-_ ]?limit|cwe-307", re.I),
+            "jwt": re.compile(r"\bjwt\b|jwks|cwe-347", re.I),
+            "idor": re.compile(r"\bidor\b|\bbola\b|cwe-639", re.I),
+            "sqli": re.compile(r"\bsqli\b|sql[-_ ]?inj|cwe-89", re.I),
+            "xss": re.compile(r"\bxss\b|cwe-79", re.I),
+            "ssrf": re.compile(r"\bssrf\b|cwe-918", re.I),
+            "smb": re.compile(r"\bsmb|smbv1", re.I),
+            "stack_trace": re.compile(r"stack[-_ ]?trace|verbose[-_ ]?error|cwe-209", re.I),
+            "hardcoded_secret": re.compile(r"\bhardcoded\b|google_api_key|api[-_ ]?key[-_ ]?(?:leak|disclos|exposed|hardcoded)|cwe-798", re.I),
+            "info_disclosure": re.compile(r"info[-_ ]?disclos|information[-_ ]?disclos|directory[-_ ]?listing|backup[-_ ]?file|sensitive[-_ ]?file", re.I),
+            "security_header": re.compile(r"security[-_ ]?header|cwe-693|hsts|strict-transport-security|referrer-policy|permissions-policy", re.I),
+        }
+        _v_cls_tags = {k for k, rx in _v_cls_map.items() if rx.search(_ver_ag_raw)}
+        _f_hay = f"{finding.get('title') or ''} {finding.get('cwe') or ''} {finding.get('endpoint') or ''}"
+        _f_cls_tags = {k for k, rx in _v_cls_map.items() if rx.search(_f_hay)}
+        if _v_cls_tags and _f_cls_tags and not (_v_cls_tags & _f_cls_tags):
+            reasons.append(f"cross_class_verifier_mismatch:{','.join(sorted(_v_cls_tags))}!={','.join(sorted(_f_cls_tags))}")
 
     # Verify record is not stale relative to finding version or finding updated_at
     if finding is not None:
@@ -639,12 +813,14 @@ def select_authoritative_verification_record(
     known_evidence_ids: set[str] | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """
-    Deterministically resolve duplicate `verification_records` for the same target finding:
-      - Valid (`chk['valid'] == True`) records ALWAYS take precedence over invalid / empty-evidence guard-failure records
-        (preventing an unverified/empty-evidence duplicate from overwriting a valid sealed verdict).
-      - Among valid records, the newest by `(created_at, verification_id)` wins.
-      - If ALL candidate records are invalid, returns the newest invalid record and its integrity result so fail-closed
-        diagnostics accurately report the rejection reasons.
+    Deterministically resolve multiple `verification_records` for the same target finding/cluster:
+      - Valid (`chk['valid'] == True`) records ALWAYS take precedence over invalid / empty-evidence guard-failure records.
+      - Strictly newer (`ts_new > ts_old`) valid `REJECTED` from a superseding re-probe overrides earlier `ACCEPTED`.
+      - Conflicting valid verdicts (`ACCEPTED`/`STRONG_EVIDENCE` vs `REJECTED`, or positive vs `INCONCLUSIVE`
+        without a clean strictly newer resolution — e.g. equal/missing timestamps, differing verifier identities,
+        or split verdicts across merged duplicate aliases) are flagged via `chk['conflicting_verdicts'] = True`
+        so callers fail closed to `INCONCLUSIVE` rather than silently promoting contradictory evidence to `verified`.
+      - If ALL candidate records are invalid, returns the newest invalid record and its integrity result.
     """
     if not records:
         return None, None
@@ -658,7 +834,7 @@ def select_authoritative_verification_record(
             historical_evidence_ids=historical_evidence_ids,
             known_evidence_ids=known_evidence_ids,
         )
-        ts = str(r.get("created_at") or "")
+        ts = str(r.get("created_at") or "").strip()
         if chk["valid"]:
             valid_pairs.append((ts, idx, r, chk))
         else:
@@ -666,6 +842,43 @@ def select_authoritative_verification_record(
     if valid_pairs:
         valid_pairs.sort(key=lambda x: (x[0], x[1]))
         _, _, best_r, best_chk = valid_pairs[-1]
+        pos_items = [(ts, r) for ts, _, r, _ in valid_pairs if str(r.get("verdict") or "").upper() in ("ACCEPTED", "STRONG_EVIDENCE")]
+        rej_items = [(ts, r) for ts, _, r, _ in valid_pairs if str(r.get("verdict") or "").upper() == "REJECTED"]
+        inc_items = [(ts, r) for ts, _, r, _ in valid_pairs if str(r.get("verdict") or "").upper() in ("INCONCLUSIVE", "POTENTIAL")]
+
+        conflicting = False
+        conflict_detail = ""
+        if pos_items and rej_items:
+            max_pos_ts = max(ts for ts, _ in pos_items)
+            max_rej_ts = max(ts for ts, _ in rej_items)
+            pos_vers = {str(r.get("verifier_agent") or "").strip().lower() for _, r in pos_items}
+            rej_vers = {str(r.get("verifier_agent") or "").strip().lower() for _, r in rej_items}
+            pos_tids = {str(r.get("target_id") or "").strip() for _, r in pos_items}
+            rej_tids = {str(r.get("target_id") or "").strip() for _, r in rej_items}
+            # Allow strictly newer same-verifier superseding REJECTED (Phase 4.8.4 test_09 Subcase B);
+            # fail closed on equal/missing timestamps, differing verifiers, cross-alias split, or ACCEPTED-after-REJECTED.
+            clean_superseding_rej = (
+                bool(max_pos_ts and max_rej_ts and max_rej_ts > max_pos_ts)
+                and pos_vers == rej_vers
+                and (pos_tids == rej_tids or len(pos_tids | rej_tids) <= 1)
+            )
+            if not clean_superseding_rej:
+                conflicting = True
+                conflict_detail = "Contradictory valid ACCEPTED and REJECTED independent verification verdicts exist."
+        elif pos_items and inc_items:
+            max_pos_ts = max(ts for ts, _ in pos_items)
+            max_inc_ts = max(ts for ts, _ in inc_items)
+            if not max_pos_ts or not max_inc_ts or max_inc_ts >= max_pos_ts:
+                conflicting = True
+                conflict_detail = "Positive verification verdict conflicts with equal-or-newer INCONCLUSIVE review."
+
+        if conflicting:
+            best_chk = {
+                **best_chk,
+                "conflicting_verdicts": True,
+                "conflict_verdicts": sorted({str(r.get("verdict") or "").upper() for _, _, r, _ in valid_pairs}),
+                "conflict_detail": conflict_detail,
+            }
         return best_r, best_chk
     invalid_pairs.sort(key=lambda x: (x[0], x[1]))
     _, _, best_inv_r, best_inv_chk = invalid_pairs[-1]
@@ -945,6 +1158,7 @@ def enforce_confirmed_promotion_gate(
     manifest: Any | None = None,
     historical_record: bool = False,
     historical_evidence_ids: list[str] | None = None,
+    prefetched_evidence_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     Phase 4.7 GAP-03 — Single Authoritative Centralized AG-12 Finding Promotion Gate.
@@ -992,7 +1206,13 @@ def enforce_confirmed_promotion_gate(
     eff_pid = str(project_id or finding.get("project_id") or (getattr(manifest, "project_id", "") if manifest else "") or "").strip()
     eff_rid = str(run_id or finding.get("run_id") or "").strip()
     hist_ev_ids: list[str] = list(historical_evidence_ids or [])
-    if store is not None and fid and not hist_ev_ids and hasattr(store, "db_path") and Path(store.db_path).is_file():
+    if prefetched_evidence_rows is not None and not hist_ev_ids:
+        hist_ev_ids = [
+            str(r.get("evidence_id") or "").strip()
+            for r in prefetched_evidence_rows
+            if isinstance(r, dict) and str(r.get("evidence_id") or "").strip() and (not fid or str(r.get("finding_id") or "").strip() == fid)
+        ]
+    elif store is not None and fid and not hist_ev_ids and hasattr(store, "db_path") and Path(store.db_path).is_file():
         try:
             _econ = sqlite3.connect(f"file:{store.db_path}?mode=ro", uri=True, timeout=1.5)
             try:
@@ -1021,11 +1241,13 @@ def enforce_confirmed_promotion_gate(
                 cand for cand in (recs or [])
                 if str(cand.get("target_type") or "finding") == "finding" and str(cand.get("target_id") or "").strip() == fid
             ]
-            vrec, _ = select_authoritative_verification_record(
+            vrec, sel_chk = select_authoritative_verification_record(
                 cand_recs,
                 finding=finding,
                 historical_evidence_ids=hist_ev_ids or None,
             )
+            if sel_chk and sel_chk.get("conflicting_verdicts"):
+                reasons.append("conflicting_verification_verdicts")
         except Exception:
             vrec = None
 
@@ -1140,15 +1362,28 @@ def enforce_confirmed_promotion_gate(
         else:
             observed_disk_hashes.add(actual_sha)
 
-    # Query authoritative AssessmentStateStore.get_evidence() (with fallback to get_evidence_records for custom mocks)
+    # Query authoritative AssessmentStateStore.get_evidence() (using prefetched/indexed SQL lookup on real stores; preserves mocks)
     if store is not None and fid:
         try:
-            ev_rows: list[dict[str, Any]] = []
-            if hasattr(store, "get_evidence"):
-                ev_rows = list(store.get_evidence(run_id=eff_rid) or [])
-            elif hasattr(store, "get_evidence_records"):
-                ev_rows = list(store.get_evidence_records(project_id=eff_pid, run_id=eff_rid) or [])
             ref_ids = set(ev_refs) | set(ind_ev_list)
+            ev_rows: list[dict[str, Any]] = []
+            if prefetched_evidence_rows is not None:
+                ev_rows = list(prefetched_evidence_rows)
+            else:
+                _use_indexed_sql = False
+                if hasattr(store, "get_evidence_for_refs"):
+                    try:
+                        from enterprise.state import AssessmentStateStore as _RealStateStore
+                        if type(store).get_evidence is _RealStateStore.get_evidence:
+                            _use_indexed_sql = True
+                    except Exception:
+                        _use_indexed_sql = False
+                if _use_indexed_sql:
+                    ev_rows = list(store.get_evidence_for_refs(finding_id=fid, ref_ids=ref_ids, run_id=eff_rid) or [])
+                elif hasattr(store, "get_evidence"):
+                    ev_rows = list(store.get_evidence(run_id=eff_rid) or [])
+                elif hasattr(store, "get_evidence_records"):
+                    ev_rows = list(store.get_evidence_records(project_id=eff_pid, run_id=eff_rid) or [])
             for er in ev_rows:
                 if not isinstance(er, dict):
                     continue
@@ -1185,9 +1420,23 @@ def enforce_confirmed_promotion_gate(
     _vmeta = _parse_seal_meta(str(vrec.get("notes") or ""))
     _sv_num = int(_vmeta.get("sv") or 1) if str(_vmeta.get("sv") or "").isdigit() else 1
     _sealed_evh = [h.strip().lower() for h in str(_vmeta.get("evh") or "").split(",") if h.strip()]
+
+    def _is_local_evidence_filepath(ref: str) -> bool:
+        s = str(ref or "").strip()
+        if not s or "\n" in s or "\r" in s or " " in s or "\t" in s:
+            return False
+        if re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", s):
+            return False
+        if s.startswith(("/", "./", "../", "evidence/", "phases/", "runs/", "reports/", "artifacts/")):
+            # Reject bare URL paths like "/rest/user/login" unless they have a real file extension or exist under project_dir
+            if s.startswith("/") and not s.startswith(("/home/", "/tmp/", "/var/", "/opt/", "/etc/", "/usr/")) and not s.endswith((".txt", ".json", ".log", ".md", ".html", ".xml", ".raw", ".png", ".pdf", ".har", ".mitm")):
+                return False
+            return True
+        return s.endswith((".txt", ".json", ".log", ".md", ".html", ".xml", ".raw", ".png", ".pdf", ".har", ".mitm"))
+
     _file_like_refs = [
         _r for _r in list(dict.fromkeys(list(ind_ev_list) + list(ev_refs)))
-        if "/" in _r or _r.endswith((".txt", ".json", ".log", ".md", ".html", ".xml", ".raw"))
+        if _is_local_evidence_filepath(_r)
     ]
     if not historical_record:
         if _sv_num < 2 or not _vmeta.get("rec_sha"):
@@ -1214,7 +1463,7 @@ def enforce_confirmed_promotion_gate(
         if "evidence_file_missing_since_verification" not in reasons and "evidence_file_tampered_since_verification" not in reasons:
             if observed_disk_hashes and not set(_sealed_evh).issubset(observed_disk_hashes):
                 reasons.append("evidence_file_tampered_since_verification")
-            elif not observed_disk_hashes and checked_paths:
+            elif not observed_disk_hashes:
                 reasons.append("evidence_file_missing_since_verification")
 
     allowed = len(reasons) == 0
@@ -1285,6 +1534,7 @@ def audit_historical_unsealed_findings(projects_root: Path) -> dict[str, Any]:
 
     for db in sorted(root.glob("*/state.db")):
         summary["projects_scanned"] += 1
+        con = None
         try:
             # Open strictly immutable when no live WAL sidecar exists so SQLite never creates
             # temporary -shm/-wal files or updates historical project directory mtimes.
@@ -1295,7 +1545,6 @@ def audit_historical_unsealed_findings(projects_root: Path) -> dict[str, Any]:
             con.row_factory = sqlite3.Row
             tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
             if "run_findings" not in tables:
-                con.close()
                 continue
             rows = [
                 dict(r)
@@ -1304,14 +1553,13 @@ def audit_historical_unsealed_findings(projects_root: Path) -> dict[str, Any]:
                 ).fetchall()
             ]
             if not rows:
-                con.close()
                 continue
             summary["projects_with_confirmed_rows"] += 1
-            ver_by_run_tid: dict[tuple[str, str], dict[str, Any]] = {}
-            ver_by_empty_run_tid: dict[str, dict[str, Any]] = {}
+            ver_by_run_tid: dict[tuple[str, str], list[dict[str, Any]]] = {}
+            ver_by_empty_run_tid: dict[str, list[dict[str, Any]]] = {}
             for _vtn in ("verification_records", "independent_verifications"):
                 if _vtn in tables:
-                    for vr in con.execute(f"SELECT * FROM {_vtn} ORDER BY rowid DESC").fetchall():
+                    for vr in con.execute(f"SELECT * FROM {_vtn} ORDER BY rowid ASC").fetchall():
                         vd = dict(vr)
                         if str(vd.get("target_type") or "finding") != "finding":
                             continue
@@ -1323,27 +1571,55 @@ def audit_historical_unsealed_findings(projects_root: Path) -> dict[str, Any]:
                         tid = str(vd.get("target_id") or "")
                         v_rid = str(vd.get("run_id") or "")
                         if tid:
-                            if v_rid and (v_rid, tid) not in ver_by_run_tid:
-                                ver_by_run_tid[(v_rid, tid)] = vd
-                            elif not v_rid and tid not in ver_by_empty_run_tid:
-                                ver_by_empty_run_tid[tid] = vd
+                            if v_rid:
+                                ver_by_run_tid.setdefault((v_rid, tid), []).append(vd)
+                            else:
+                                ver_by_empty_run_tid.setdefault(tid, []).append(vd)
             con.close()
+            con = None
 
+            class _ReadOnlyProjectDirRef:
+                def __init__(self, pdir: Path) -> None:
+                    self.project_dir = pdir
+
+            _ro_store_ref = _ReadOnlyProjectDirRef(db.parent)
             unsealed_items = []
             sealed_cnt = 0
             for rf in rows:
                 fid = str(rf.get("finding_id") or "")
                 rf_rid = str(rf.get("run_id") or "")
-                matched_vr = ver_by_run_tid.get((rf_rid, fid)) if rf_rid else None
-                if matched_vr is None:
-                    matched_vr = ver_by_empty_run_tid.get(fid)
+                vr_cands = list(ver_by_run_tid.get((rf_rid, fid), [])) if rf_rid else []
+                if not vr_cands:
+                    vr_cands = list(ver_by_empty_run_tid.get(fid, []))
+                matched_vr = None
+                _conflict_flag = False
+                if vr_cands:
+                    matched_vr, _auth_chk = select_authoritative_verification_record(
+                        vr_cands,
+                        finding={**rf, "project_id": db.parent.name, "run_id": rf_rid},
+                    )
+                    _conflict_flag = bool(_auth_chk.get("conflicting_verdicts"))
+                    if not _conflict_flag and len(vr_cands) > 1:
+                        _raw_verdicts = {
+                            str(v.get("verdict") or "").strip().upper()
+                            for v in vr_cands
+                            if str(v.get("verdict") or "").strip()
+                        }
+                        if "ACCEPTED" in _raw_verdicts and "REJECTED" in _raw_verdicts:
+                            _conflict_flag = True
                 gate = enforce_confirmed_promotion_gate(
                     rf,
                     verification_record=matched_vr,
+                    store=_ro_store_ref,
                     project_id=db.parent.name,
                     run_id=rf_rid,
                     historical_record=True,
                 )
+                if _conflict_flag:
+                    gate["allowed_confirmed"] = False
+                    gate["authoritative_state"] = "Inconclusive"
+                    if "conflicting_ag12_verdicts" not in gate["rejection_reasons"]:
+                        gate["rejection_reasons"].append("conflicting_ag12_verdicts")
                 if gate["allowed_confirmed"]:
                     sealed_cnt += 1
                 else:
@@ -1620,8 +1896,14 @@ def calibrate_finding_triage_and_remediation(finding: dict[str, Any]) -> dict[st
         reasons.append("empty_well_known_autoindex_calibrated_to_info")
 
     # Rule C: Standalone missing HttpOnly cookie without demonstrated live XSS execution
+    # Exclude primary Session Fixation (CWE-384) findings that merely mention HttpOnly as defense-in-depth counterevidence/remediation.
     elif (
-        "httponly" in full_blob
+        cwe != "CWE-384"
+        and not any(
+            sfk in f"{title}\n{desc}".lower()
+            for sfk in ("session fixation", "session_regenerate_id", "not regenerated", "identical before and after", "session id reused")
+        )
+        and "httponly" in full_blob
         and any(hk in full_blob for hk in ("lacks httponly", "without httponly", "missing httponly", "no httponly"))
         and (any(xk in full_blob for xk in ("assumes an xss", "achieves xss", "who achieves xss", "if an attacker achieves xss")) or "alert(" not in ev.lower())
     ):
@@ -1786,23 +2068,85 @@ class FindingAccuracyEngine:
     def deduplicate_findings(self, findings: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
         from nexus.attack_chain_engine import normalize_endpoint_identity
 
+        sev_rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
         seen: dict[str, dict[str, Any]] = {}
+        # Auxiliary indices to catch HTTP-verb omissions (`POST /x` vs `/x`), implicit query params on bare paths,
+        # and duplicate reports where one omits CWE while sharing endpoint + parameter + normalized title.
+        by_path_cwe: dict[tuple[str, str, str], str] = {}
+        by_path_param_title: dict[tuple[str, str, str], str] = {}
+        by_basepath_cwe: dict[tuple[str, str], list[tuple[str, str, str]]] = {}
         dup_count = 0
+
+        def _title_tokens(t: str) -> set[str]:
+            return {w for w in re.findall(r"[a-z0-9]{3,}", t.lower()) if w not in ("dup", "duplicate", "candidate", "finding", "the", "and", "via", "for")}
+
         for raw in findings:
             f = self.evaluate_finding(raw)
             raw_ep = re.sub(r"\s+endpoints?$", "", str(f.get("affected_endpoint") or "/"), flags=re.IGNORECASE).strip() or "/"
+            raw_ep = re.sub(r"^/+((?:get|post|put|patch|delete|head|options|trace)\s+)", r"\1", raw_ep, flags=re.IGNORECASE)
             ep_id = normalize_endpoint_identity(raw_ep)
             if ep_id.startswith("GET "):
                 ep_id = ep_id[4:]
             ep_norm = ep_id.lower() or "/"
+            has_explicit_verb = bool(re.match(r"^(?:post|put|delete|patch|options|head)\s+", ep_norm))
+            ep_no_verb = re.sub(r"^(?:post|put|delete|patch|options|head)\s+", "", ep_norm).strip() or "/"
+            ep_base_no_q = ep_no_verb.split("?", 1)[0] or "/"
             param_norm = str(f.get("parameter") or "").strip().lower()
-            cwe_norm = str(f.get("cwe") or "").upper().strip()
+            cwe_raw = str(f.get("cwe") or "").upper().strip()
+            cwe_norm = re.sub(r"\s+", "", cwe_raw)
+            if cwe_norm and cwe_norm != cwe_raw:
+                f["cwe"] = cwe_norm
             title_norm = re.sub(r"[^a-z0-9]+", " ", str(f.get("title") or "").lower()).strip()[:60]
+            t_toks = _title_tokens(title_norm)
             if ep_norm == "/" and not param_norm:
                 sig = f"{ep_norm}::{param_norm}::{cwe_norm}::{title_norm}"
             else:
                 sig = f"{ep_norm}::{param_norm}::{cwe_norm or title_norm}"
+
             cur_fid = str(f.get("finding_id") or "").strip()
+            match_sig: str | None = sig if sig in seen else None
+            if match_sig is None and not (ep_base_no_q == "/" and not param_norm):
+                # 1. Same path + parameter + matching title when one record omitted CWE (`cwe=""`)
+                cand_t = by_path_param_title.get((ep_no_verb, param_norm, title_norm))
+                if cand_t and cand_t in seen:
+                    ex_ep_l = str(seen[cand_t].get("ep_norm_key") or "")
+                    ex_has_verb = bool(re.match(r"^(?:post|put|delete|patch|options|head)\s+", ex_ep_l))
+                    same_verb_family = (not has_explicit_verb and not ex_has_verb) or (has_explicit_verb and ex_has_verb and ex_ep_l.split()[0] == ep_norm.split()[0])
+                    ex_cwe = str(seen[cand_t].get("cwe") or "").strip().upper()
+                    if same_verb_family and (not cwe_norm or not ex_cwe or cwe_norm == ex_cwe):
+                        match_sig = cand_t
+                # 2. Same base path + CWE where one side left parameter blank (`""` vs extracted param / `?k=v`)
+                # Preserves explicit non-GET verb boundaries (`POST /x` vs `/x`) and never collapses distinct non-empty params (`?id=` vs `?role=`).
+                if match_sig is None and cwe_norm:
+                    for b_sig, b_param, b_title in by_basepath_cwe.get((ep_base_no_q, cwe_norm), []):
+                        if b_sig not in seen:
+                            continue
+                        ex_ep_l = str(seen[b_sig].get("ep_norm_key") or "")
+                        ex_no_verb = str(seen[b_sig].get("ep_no_verb_key") or "")
+                        ex_has_verb_b = bool(re.match(r"^(?:post|put|delete|patch|options|head)\s+", ex_ep_l))
+                        if has_explicit_verb != ex_has_verb_b:
+                            continue
+                        if has_explicit_verb and ex_ep_l.split()[0] != ep_norm.split()[0]:
+                            continue
+                        same_exact_path = (ep_no_verb == ex_no_verb)
+                        empty_vs_query = ("?" in ep_no_verb) != ("?" in ex_no_verb)
+                        if (bool(param_norm) != bool(b_param)) and (same_exact_path or empty_vs_query):
+                            bt_toks = _title_tokens(b_title)
+                            is_cov_pair = cur_fid.startswith("COV-CAND-") or str(seen[b_sig].get("finding_id") or "").startswith("COV-CAND-")
+                            cur_w2 = title_norm.split()[:2]
+                            b_w2 = b_title.split()[:2]
+                            same_lead_prefix = bool(len(cur_w2) >= 2 and cur_w2 == b_w2)
+                            title_match = (
+                                title_norm == b_title
+                                or title_norm in b_title
+                                or b_title in title_norm
+                                or (t_toks and bt_toks and (t_toks <= bt_toks or bt_toks <= t_toks))
+                                or (same_lead_prefix and len(t_toks & bt_toks) >= 2)
+                            )
+                            if is_cov_pair or not t_toks or not bt_toks or title_match:
+                                match_sig = b_sig
+                                break
+
             raw_sub_d = raw.get("raw") if isinstance(raw.get("raw"), dict) else (raw if isinstance(raw, dict) else {})
             imm_aliases = [
                 str(a).strip()
@@ -1815,32 +2159,60 @@ class FindingAccuracyEngine:
                 if str(a or "").strip() and str(a or "").strip() != cur_fid
             ]
             cur_ids_list = list(dict.fromkeys(([cur_fid] if cur_fid else []) + imm_aliases))
-            if sig in seen:
+            f["ep_norm_key"] = ep_norm
+            f["ep_no_verb_key"] = ep_no_verb
+            if match_sig is not None:
                 dup_count += 1
-                existing = seen[sig]
+                existing = seen[match_sig]
                 ex_merged = list(existing.get("merged_finding_ids") or ([str(existing.get("finding_id"))] if existing.get("finding_id") else []))
                 for _cid_a in cur_ids_list:
                     if _cid_a and _cid_a not in ex_merged:
                         ex_merged.append(_cid_a)
-                # If a concrete vuln-* merges with an earlier COV-CAND-* coverage candidate, retain vuln-* as primary
-                if str(existing.get("finding_id") or "").startswith("COV-CAND-") and not cur_fid.startswith("COV-CAND-"):
+                # Preserve highest severity & non-empty CWE when duplicates merge
+                ex_sev = str(existing.get("severity") or "medium").lower()
+                cur_sev = str(f.get("severity") or "medium").lower()
+                best_sev = cur_sev if sev_rank.get(cur_sev, 2) > sev_rank.get(ex_sev, 2) else ex_sev
+                best_cwe = str(existing.get("cwe") or "") or cwe_norm
+                # Keep concrete `vuln-*` / non-COV-CAND finding primary over `COV-CAND-*` when `COV-CAND-*` arrived first
+                ex_fid_s = str(existing.get("finding_id") or "")
+                prefer_incoming = (
+                    (ex_fid_s.startswith("COV-CAND-") and not cur_fid.startswith("COV-CAND-"))
+                    or (not str(existing.get("cwe") or "").strip() and bool(cwe_norm) and not cur_fid.startswith("COV-CAND-"))
+                )
+                if prefer_incoming:
                     f["evidence_references"] = list(dict.fromkeys(
                         list(f.get("evidence_references") or []) + list(existing.get("evidence_references") or [])
                     ))
                     f["duplicate_count"] = int(existing.get("duplicate_count") or 0) + 1
                     f["merged_finding_ids"] = list(dict.fromkeys(cur_ids_list + ex_merged))
-                    seen[sig] = f
+                    f["severity"] = best_sev
+                    if best_cwe and not f.get("cwe"):
+                        f["cwe"] = best_cwe
+                    seen[match_sig] = f
                 else:
                     existing["evidence_references"] = list(dict.fromkeys(
                         list(existing.get("evidence_references") or []) + list(f.get("evidence_references") or [])
                     ))
                     existing["duplicate_count"] = int(existing.get("duplicate_count") or 0) + 1
                     existing["merged_finding_ids"] = ex_merged
+                    existing["severity"] = best_sev
+                    if best_cwe and not existing.get("cwe"):
+                        existing["cwe"] = best_cwe
             else:
                 f["duplicate_count"] = 0
                 f["merged_finding_ids"] = cur_ids_list
                 seen[sig] = f
-        return list(seen.values()), dup_count
+                if not (ep_base_no_q == "/" and not param_norm):
+                    if cwe_norm:
+                        by_path_cwe.setdefault((ep_no_verb, param_norm, cwe_norm), sig)
+                        by_basepath_cwe.setdefault((ep_base_no_q, cwe_norm), []).append((sig, param_norm, title_norm))
+                    by_path_param_title.setdefault((ep_no_verb, param_norm, title_norm), sig)
+
+        res_list = list(seen.values())
+        for item in res_list:
+            item.pop("ep_norm_key", None)
+            item.pop("ep_no_verb_key", None)
+        return res_list, dup_count
 
     def group_by_root_cause(self, findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Group normalized findings by systemic root cause for remediation and deduplicated analysis."""
@@ -1921,7 +2293,9 @@ class IndependentVerificationGuard:
         limitations: list[str] | None = None,
     ) -> dict[str, Any]:
         orig_norm = str(original_agent or "").strip().lower()
-        ver_norm = str(verifier_agent or "Verification-Team-Lead").strip().lower()
+        raw_verifier_str = str(verifier_agent or "").strip()
+        eff_verifier_agent = raw_verifier_str if raw_verifier_str else "MISSING_VERIFIER_IDENTITY"
+        ver_norm = eff_verifier_agent.lower()
         orig_ev = {str(x).strip() for x in (original_evidence_refs or []) if str(x).strip()}
         ind_ev = [str(x).strip() for x in (independent_evidence_refs or []) if str(x).strip()]
         distinct_ind_ev = [e for e in ind_ev if e not in orig_ev] if orig_ev else ind_ev
@@ -1930,9 +2304,13 @@ class IndependentVerificationGuard:
         independence_ok = True
         guard_notes: list[str] = []
 
+        if not raw_verifier_str:
+            independence_ok = False
+            guard_notes.append("missing_verifier_identity")
+
         _same_id, _ver_auth, _id_reasons = _agents_conflict_or_unauthorized_verifier(
             original_agent,
-            verifier_agent or "Verification-Team-Lead",
+            eff_verifier_agent,
         )
         if _same_id:
             independence_ok = False
@@ -2046,7 +2424,7 @@ class IndependentVerificationGuard:
                     if not isinstance(_er, dict):
                         continue
                     if (
-                        str(_er.get("finding_id") or "").strip() == finding_id
+                        (bool(finding_id) and str(_er.get("finding_id") or "").strip() == finding_id)
                         or str(_er.get("evidence_id") or "").strip() in _ref_set
                         or str(_er.get("file_path") or "").strip() in _ref_set
                     ):
@@ -2075,14 +2453,14 @@ class IndependentVerificationGuard:
             "verification_state": resulting_state,
             "evidence_references": all_ev_refs,
             "evidence_content_hashes": sorted_evh,
-            "verified_by": verifier_agent,
+            "verified_by": eff_verifier_agent,
         }
         seal = compute_finding_seal(finding_obj)
         rec_payload_for_hash = {
             "target_type": "finding",
             "target_id": finding_id,
             "original_agent": original_agent,
-            "verifier_agent": verifier_agent,
+            "verifier_agent": eff_verifier_agent,
             "verdict": verdict,
             "resulting_state": resulting_state,
             "reproduced": bool(reproduced),
@@ -2095,17 +2473,21 @@ class IndependentVerificationGuard:
             finding_version=finding_version,
         )
         ep_clean = _norm_endpoint_path(endpoint)
+        ep_meta_safe = ep_clean.replace(";", "%3B")
         sep_enc = urllib.parse.quote(str(endpoint or ""), safe="/:{}-_.")
         oev_enc = urllib.parse.quote(json.dumps(sorted(orig_ev)), safe="") if orig_ev else ""
         meta_tag = (
             f"[seal_meta:sv=2;pid={pid_seal};rid={rid_seal};"
-            f"ep={ep_clean};sep={sep_enc};oev={oev_enc};cwe={str(cwe or '').strip()};sev={str(severity or 'medium').lower()};"
+            f"ep={ep_meta_safe};sep={sep_enc};oev={oev_enc};cwe={str(cwe or '').strip()};sev={str(severity or 'medium').lower()};"
             f"ver={str(finding_version or '').strip()};evh={','.join(sorted_evh)};rec_sha={rec_sha}]"
         )
         base_notes = " | ".join(x for x in [notes.strip(), "; ".join(guard_notes)] if x)
+        max_base_len = max(0, 4000 - len(meta_tag) - 1)
+        if len(base_notes) > max_base_len:
+            base_notes = base_notes[:max_base_len].rstrip()
         full_notes = f"{base_notes} {meta_tag}".strip() if base_notes else meta_tag
 
-        # Phase 4.7 structured 9-field evidence dossier
+        # Phase 4.7 structured 9-field evidence dossier (never fabricate unobserved reproduction steps)
         default_conf_map = {
             "CONFIRMED": 0.95,
             "STRONG_EVIDENCE": 0.80,
@@ -2115,13 +2497,19 @@ class IndependentVerificationGuard:
             "NOT_TESTED": 0.0,
         }
         eff_conf = float(confidence) if confidence is not None else default_conf_map.get(resulting_state, 0.5)
+        recorded_proc = str(test_procedure or "").strip()
+        recorded_repro = str(reproduction_instructions or "").strip()
         evidence_dossier = {
             "finding_id": finding_id,
             "verdict": resulting_state,
-            "test_procedure": str(test_procedure or f"Independent AG-12 verification against {endpoint}"),
+            "test_procedure": recorded_proc,
+            "recorded_executed_procedure": recorded_proc,
+            "proposed_retest_guidance": (
+                "" if recorded_repro else f"Pending human/AG-12 bounded test design for {endpoint} (NOT YET EXECUTED)."
+            ),
             "execution_metadata": dict(execution_metadata or {
                 "original_agent": original_agent,
-                "verifier_agent": verifier_agent,
+                "verifier_agent": eff_verifier_agent,
                 "endpoint": endpoint,
                 "tested": bool(tested),
                 "reproduced": bool(reproduced),
@@ -2130,11 +2518,11 @@ class IndependentVerificationGuard:
             "request_response_evidence": dict(request_response_evidence or {}),
             "observed_behavior": str(observed_behavior or ""),
             "expected_behavior": str(expected_secure_behavior or ""),
-            "reproduction_instructions": str(reproduction_instructions or f"Replay bounded test procedure on {endpoint} and verify differential response."),
+            "reproduction_instructions": recorded_repro,
             "security_impact": str(security_impact or f"Evaluated security impact for {cwe or 'finding'} at {endpoint} (severity={severity})."),
             "evidence_provenance": dict(evidence_provenance or {
                 "original_agent": original_agent,
-                "verifier_agent": verifier_agent,
+                "verifier_agent": eff_verifier_agent,
                 "original_evidence_refs": sorted(orig_ev),
                 "independent_evidence_refs": distinct_ind_ev or ind_ev,
                 "verification_seal_sha256": seal,
@@ -2152,7 +2540,7 @@ class IndependentVerificationGuard:
             "target_type": "finding",
             "target_id": finding_id,
             "original_agent": original_agent,
-            "verifier_agent": verifier_agent,
+            "verifier_agent": eff_verifier_agent,
             "verifier_specialist_id": "AG-12",
             "independent_verified": independence_ok,
             "reproduced": bool(reproduced),
@@ -2296,27 +2684,75 @@ class IndependentVerificationGuard:
         known_ev_ids: set[str] | None = None
         hist_ev_by_fid: dict[str, list[str]] = {}
         known_chain_ids: set[str] = set()
+        hist_events_by_fid: dict[str, list[dict[str, Any]]] = {}
+        hist_tasks_by_fid: dict[str, list[dict[str, Any]]] = {}
+        run_ended_at_db = ""
         if hasattr(self.store, "_conn"):
             try:
                 with self.store._conn() as _ec:
                     _tabs = {r[0] for r in _ec.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                     if "evidence_records" in _tabs:
-                        _er_rows = _ec.execute("SELECT evidence_id, run_id, finding_id FROM evidence_records").fetchall()
-                        if _er_rows:
-                            known_ev_ids = set()
-                            for _eid, _erid, _efid in _er_rows:
-                                _eid_s = str(_eid or "").strip()
-                                if _eid_s:
-                                    known_ev_ids.add(_eid_s)
-                                if _eid_s and _efid and (not self.run_id or not _erid or str(_erid) == str(self.run_id)):
-                                    hist_ev_by_fid.setdefault(str(_efid), []).append(_eid_s)
+                        try:
+                            _er_rows = _ec.execute("SELECT evidence_id, run_id, finding_id FROM evidence_records").fetchall()
+                            if _er_rows:
+                                known_ev_ids = set()
+                                for _eid, _erid, _efid in _er_rows:
+                                    _eid_s = str(_eid or "").strip()
+                                    if _eid_s:
+                                        known_ev_ids.add(_eid_s)
+                                    if _eid_s and _efid and (not self.run_id or not _erid or str(_erid) == str(self.run_id)):
+                                        hist_ev_by_fid.setdefault(str(_efid), []).append(_eid_s)
+                        except Exception:
+                            known_ev_ids = None
                     if "attack_chains" in _tabs:
-                        if self.run_id:
-                            known_chain_ids = {str(r[0]) for r in _ec.execute("SELECT chain_id FROM attack_chains WHERE run_id=?", (self.run_id,)).fetchall() if r[0]}
-                        else:
-                            known_chain_ids = {str(r[0]) for r in _ec.execute("SELECT chain_id FROM attack_chains").fetchall() if r[0]}
+                        try:
+                            if self.run_id:
+                                known_chain_ids = {str(r[0]) for r in _ec.execute("SELECT chain_id FROM attack_chains WHERE run_id=?", (self.run_id,)).fetchall() if r[0]}
+                            else:
+                                known_chain_ids = {str(r[0]) for r in _ec.execute("SELECT chain_id FROM attack_chains").fetchall() if r[0]}
+                        except Exception:
+                            known_chain_ids = set()
+                    if "finding_events" in _tabs:
+                        try:
+                            _fe_q = "SELECT finding_id, event_type, source_agent, created_at FROM finding_events" + (" WHERE run_id=?" if self.run_id else "")
+                            _fe_args = (self.run_id,) if self.run_id else ()
+                            for _fe_fid, _fe_et, _fe_sa, _fe_ts in _ec.execute(_fe_q, _fe_args).fetchall():
+                                if _fe_fid:
+                                    hist_events_by_fid.setdefault(str(_fe_fid), []).append({
+                                        "kind": "finding_event",
+                                        "event_type": str(_fe_et or ""),
+                                        "actor": str(_fe_sa or ""),
+                                        "timestamp": str(_fe_ts or ""),
+                                    })
+                        except Exception:
+                            pass
+                    if "tool_investigation_tasks" in _tabs:
+                        try:
+                            _tt_q = "SELECT parent_finding_id, task_id, task_type, status, agent, assigned_specialist_id, outcome, created_at, completed_at FROM tool_investigation_tasks" + (" WHERE run_id=?" if self.run_id else "")
+                            _tt_args = (self.run_id,) if self.run_id else ()
+                            for _tt_pf, _tt_id, _tt_tp, _tt_st, _tt_ag, _tt_sp, _tt_out, _tt_cr, _tt_co in _ec.execute(_tt_q, _tt_args).fetchall():
+                                if _tt_pf:
+                                    hist_tasks_by_fid.setdefault(str(_tt_pf), []).append({
+                                        "kind": "investigation_task",
+                                        "task_id": str(_tt_id or ""),
+                                        "task_type": str(_tt_tp or ""),
+                                        "status": str(_tt_st or ""),
+                                        "actor": str(_tt_ag or ""),
+                                        "assigned_specialist_id": str(_tt_sp or ""),
+                                        "summary": str(_tt_out or "")[:180],
+                                        "timestamp": str(_tt_co or _tt_cr or ""),
+                                    })
+                        except Exception:
+                            pass
+                    if "assessment_runs" in _tabs and self.run_id:
+                        try:
+                            _ar_r = _ec.execute("SELECT ended_at FROM assessment_runs WHERE run_id=? LIMIT 1", (self.run_id,)).fetchone()
+                            if _ar_r and _ar_r[0]:
+                                run_ended_at_db = str(_ar_r[0])
+                        except Exception:
+                            pass
             except Exception:
-                known_ev_ids = None
+                pass
 
         # Stream verification_records in bounded 500-row batches, collecting all records per target_id for duplicate-safe resolution
         ver_lists_by_target: dict[str, list[dict[str, Any]]] = {}
@@ -2463,6 +2899,11 @@ class IndependentVerificationGuard:
 
         integrity_rejected_count = 0
         lifecycle_counts = {s: 0 for s in VERIFICATION_LIFECYCLE_STATES}
+        verification_states_8_counts = {s: 0 for s in CANONICAL_VERIFICATION_STATES_8}
+        review_error_count = 0
+        latest_review_at = ""
+        from datetime import datetime as _dt_cls, timezone as _tz_mod
+        snapshot_generated_at = _dt_cls.now(_tz_mod.utc).isoformat()
         review_states_10 = {
             "not_independently_reviewed": 0,
             "awaiting_review": 0,
@@ -2524,6 +2965,7 @@ class IndependentVerificationGuard:
             r_state_10 = "not_verified" if is_run_closed else "not_independently_reviewed"
             reason_code = ""
             reason_detail = ""
+            review_err_msg = ""
 
             if v is not None and chk is not None:
                 verdict_up = str(v.get("verdict") or "").strip().upper()
@@ -2535,7 +2977,24 @@ class IndependentVerificationGuard:
                     f["verified_by"] = v["verifier_agent"]
                     if v.get("false_positive_reason"):
                         f.setdefault("false_positive_reasons", []).append(v["false_positive_reason"])
-                    if verdict_up == "ACCEPTED" and bool(v.get("independent_verified")) and res_st_up == "CONFIRMED":
+                    if chk.get("conflicting_verdicts"):
+                        f["independent_verified"] = False
+                        f["conflicting_verdicts"] = True
+                        inconclusive_verdicts_cnt += 1
+                        f["verification_state"] = "INCONCLUSIVE"
+                        v_lifecycle = "inconclusive"
+                        r_state_10 = "inconclusive"
+                        reason_code = "conflicting_verification_verdicts"
+                        reason_detail = str(chk.get("conflict_detail") or "Contradictory independent verification verdicts exist; fail-closed to inconclusive.")
+                    elif verdict_up in ("ERROR", "REVIEW_ERROR") or res_st_up in ("REVIEW_ERROR", "ERROR"):
+                        f["independent_verified"] = False
+                        f["verification_state"] = "NOT_VERIFIED" if is_run_closed else "AWAITING_VERIFICATION"
+                        v_lifecycle = "not_verified" if is_run_closed else "awaiting_verification"
+                        r_state_10 = "unknown_or_missing_review_info"
+                        reason_code = "review_execution_error"
+                        review_err_msg = str(v.get("observed_behavior") or v.get("notes") or "Independent review reported execution error.")[:400]
+                        reason_detail = review_err_msg
+                    elif verdict_up == "ACCEPTED" and bool(v.get("independent_verified")) and res_st_up == "CONFIRMED":
                         f["independent_verified"] = True
                         v_lifecycle = "independently_accepted"
                         r_state_10 = "independently_verified"
@@ -2548,14 +3007,22 @@ class IndependentVerificationGuard:
                         r_state_10 = "independently_rejected"
                         reason_code = "independently_rejected_false_positive"
                         reason_detail = f"Independently rejected by {v.get('verifier_agent')} ({v.get('verification_id')})."
-                    else:
+                    elif verdict_up in ("INCONCLUSIVE", "POTENTIAL", "NOT_TESTED"):
                         f["independent_verified"] = False
                         inconclusive_verdicts_cnt += 1
                         f["verification_state"] = "INCONCLUSIVE"
                         v_lifecycle = "inconclusive"
                         r_state_10 = "inconclusive"
                         reason_code = "independent_review_inconclusive"
-                        reason_detail = f"Independent review ({v.get('verification_id')}) returned INCONCLUSIVE verdict."
+                        reason_detail = f"Independent review ({v.get('verification_id')}) returned {verdict_up} verdict."
+                    else:
+                        f["independent_verified"] = False
+                        f["verification_state"] = "NOT_VERIFIED" if is_run_closed else "AWAITING_VERIFICATION"
+                        v_lifecycle = "not_verified" if is_run_closed else "awaiting_verification"
+                        r_state_10 = "unknown_or_missing_review_info"
+                        reason_code = "review_error_unknown_verdict"
+                        review_err_msg = f"Unrecognized verification verdict '{verdict_up or 'EMPTY'}' on record {v.get('verification_id')}."
+                        reason_detail = review_err_msg
                 else:
                     # Fail closed: invalid/tampered/self-verified/empty-evidence/mismatched verification record NEVER establishes a valid verdict!
                     integrity_rejected_count += 1
@@ -2571,6 +3038,7 @@ class IndependentVerificationGuard:
                     else:
                         reason_code = "verification_record_failed_integrity"
                     reason_detail = f"Verification record {v.get('verification_id')} rejected by integrity gate: {rsn_joined}."
+                    review_err_msg = reason_detail
                     if is_run_closed:
                         if term_kind == "blocked":
                             f["verification_state"] = "BLOCKED"
@@ -2619,12 +3087,28 @@ class IndependentVerificationGuard:
                     )
                     reason_detail = "Recorded as Inconclusive due to partial/insufficient evidence without independent AG-12 reproduction."
                 elif is_run_closed:
+                    has_interrupted_ver_task = any(
+                        str(ht.get("status") or "").strip().lower() in ("interrupted", "timed_out", "timeout", "aborted", "cancelled", "failed")
+                        and (
+                            str(ht.get("task_type") or "").strip().lower() == "verification"
+                            or str(ht.get("assigned_specialist_id") or "").strip().upper().startswith("AG-12")
+                            or _canonical_specialist_identity(str(ht.get("actor") or ""))[2]
+                        )
+                        for m_id_t in merged_ids
+                        for ht in (hist_tasks_by_fid.get(m_id_t) or [])
+                    )
                     if term_kind == "interrupted" or raw_cls_up == "INTERRUPTED" or raw_vst_up == "INTERRUPTED":
                         f["verification_state"] = "INTERRUPTED"
                         v_lifecycle = "interrupted"
                         r_state_10 = "interrupted"
                         reason_code = "run_interrupted_before_independent_review"
                         reason_detail = "Run terminated/interrupted before any independent AG-12 verification occurred."
+                    elif has_interrupted_ver_task:
+                        f["verification_state"] = "INTERRUPTED"
+                        v_lifecycle = "interrupted"
+                        r_state_10 = "interrupted"
+                        reason_code = "verification_task_interrupted"
+                        reason_detail = "Per-finding AG-12 verification task was interrupted/timed out before producing a verdict."
                     else:
                         f["verification_state"] = "NOT_VERIFIED"
                         v_lifecycle = "not_verified"
@@ -2663,10 +3147,106 @@ class IndependentVerificationGuard:
             f["review_state_10"] = r_state_10
             f["unverified_reason_code"] = reason_code
             f["unverified_reason_detail"] = reason_detail
+            canon_8 = map_to_canonical_verification_state_8(
+                v_lifecycle,
+                reason_code=reason_code,
+                verdict=str(v.get("verdict") or "") if v is not None else "",
+                resulting_state=str(v.get("resulting_state") or "") if v is not None else "",
+                seal_valid=f.get("seal_valid"),
+                review_error=review_err_msg,
+            )
+            f["verification_state_8"] = canon_8
+            f["verification_state_label"] = CANONICAL_VERIFICATION_STATE_LABELS_8.get(canon_8, canon_8)
+            rev_ts = str(v.get("created_at") or "") if v is not None else ""
+            if rev_ts and rev_ts > latest_review_at:
+                latest_review_at = rev_ts
+            f["review_timestamp"] = rev_ts
+            f["reviewer_attribution"] = str(v.get("verifier_agent") or "") if (v is not None and (chk["valid"] if chk else False)) else (str(v.get("verifier_agent") or "") if v is not None else "")
+            raw_sub_f = f.get("raw") if isinstance(f.get("raw"), dict) else {}
+            if v is not None and chk is not None and not chk["valid"]:
+                ev_avail = "integrity_error"
+            elif v is not None and chk is not None and chk["valid"] and bool(v.get("independent_evidence_refs")):
+                ev_avail = "sealed"
+            elif bool(f.get("evidence_references")) or bool(raw_sub_f.get("evidence")) or bool(raw_sub_f.get("proof")):
+                ev_avail = "proposer_only"
+            else:
+                ev_avail = "none"
+            f["evidence_availability"] = ev_avail
+            f["review_error"] = review_err_msg
+
+            # Chronological traceable review history (verification records + investigation tasks + events)
+            rev_hist: list[dict[str, Any]] = []
+            for _cv_h in cand_vrecs:
+                rev_hist.append({
+                    "kind": "verification_record",
+                    "verification_id": str(_cv_h.get("verification_id") or ""),
+                    "target_id": str(_cv_h.get("target_id") or ""),
+                    "verdict": str(_cv_h.get("verdict") or ""),
+                    "resulting_state": str(_cv_h.get("resulting_state") or ""),
+                    "actor": str(_cv_h.get("verifier_agent") or ""),
+                    "original_agent": str(_cv_h.get("original_agent") or ""),
+                    "timestamp": str(_cv_h.get("created_at") or ""),
+                    "seal_sha256": str(_cv_h.get("seal_sha256") or "")[:24],
+                    "summary": str(_cv_h.get("observed_behavior") or _cv_h.get("notes") or "")[:200],
+                })
+            for m_id_h in merged_ids:
+                rev_hist.extend(hist_tasks_by_fid.get(m_id_h) or [])
+                rev_hist.extend(hist_events_by_fid.get(m_id_h) or [])
+            rev_hist.sort(key=lambda x: str(x.get("timestamp") or ""))
+            f["review_history"] = rev_hist[-12:]
+
+            verification_states_8_counts[canon_8] = verification_states_8_counts.get(canon_8, 0) + 1
+            if canon_8 == "review_error":
+                review_error_count += 1
             lifecycle_counts[v_lifecycle] = lifecycle_counts.get(v_lifecycle, 0) + 1
             review_states_10[r_state_10] = review_states_10.get(r_state_10, 0) + 1
             if v_lifecycle not in ("independently_accepted", "independently_rejected"):
                 unverified_reasons_summary[reason_code] = unverified_reasons_summary.get(reason_code, 0) + 1
+
+        # Non-destructive duplicate/related-cluster analysis (never merges or inflates production records)
+        _cluster_members: dict[str, list[dict[str, Any]]] = {}
+        for f in deduped:
+            _cwe_f = str(f.get("cwe") or "").upper().strip()
+            _t_low_f = str(f.get("title") or "").lower()
+            _fam = ""
+            if _cwe_f == "CWE-384" or "session fixation" in _t_low_f or "phpsessid" in _t_low_f:
+                _fam = "CWE-384:session_fixation"
+            elif _cwe_f and _cwe_f != "UNSPECIFIED":
+                _fam = _cwe_f
+            f["_tmp_cluster_key"] = _fam
+            if _fam:
+                _cluster_members.setdefault(_fam, []).append(f)
+
+        freshness_meta = {
+            "snapshot_generated_at": snapshot_generated_at,
+            "run_ended_at": run_ended_at_db,
+            "latest_review_at": latest_review_at,
+            "is_run_live": is_run_live,
+            "run_status": str(run_ctx.get("status", "unknown")),
+        }
+        for f in deduped:
+            _fam_k = str(f.pop("_tmp_cluster_key", "") or "")
+            _fid_c = str(f.get("finding_id") or "")
+            _merged_c = list(f.get("merged_finding_ids") or ([_fid_c] if _fid_c else []))
+            _peers = [p for p in (_cluster_members.get(_fam_k) or []) if str(p.get("finding_id") or "") != _fid_c]
+            _peer_ids = [str(p.get("finding_id") or "") for p in _peers if p.get("finding_id")]
+            _sevs = {str(f.get("severity") or "").upper()} | {str(p.get("severity") or "").upper() for p in _peers}
+            _sev_div = len({s for s in _sevs if s}) > 1 and bool(_peer_ids)
+            f["duplicate_indicator"] = {
+                "is_merged_duplicate": len(_merged_c) > 1,
+                "merged_count": max(0, len(_merged_c) - 1),
+                "merged_finding_ids": _merged_c,
+                "related_cluster_key": _fam_k,
+                "potential_related_ids": _peer_ids[:8],
+                "severity_divergence_detected": _sev_div,
+                "note": (
+                    f"Merged {len(_merged_c) - 1} duplicate(s)"
+                    + (f"; {len(_peer_ids)} related unmerged record(s) in {_fam_k}" if _peer_ids else "")
+                    if len(_merged_c) > 1
+                    else (f"Related unmerged {_fam_k} record(s): {', '.join(_peer_ids[:4])}" if _peer_ids else "")
+                ),
+            }
+            f["data_freshness"] = freshness_meta
 
         state_counts = {s: 0 for s in FINDING_STATES}
         for f in deduped:
@@ -2738,6 +3318,9 @@ class IndependentVerificationGuard:
             "duplicate_verification_records": duplicate_ver_records_count,
             "state_counts": state_counts,
             "verification_lifecycle_counts": lifecycle_counts,
+            "verification_states_8_counts": verification_states_8_counts,
+            "review_error_count": review_error_count,
+            "data_freshness": freshness_meta,
             "review_states_10": review_states_10,
             "verification_diagnostics_11": verification_diagnostics_11,
             "review_completeness_summary": review_completeness_summary,
@@ -2909,6 +3492,51 @@ def reconcile_native_ag12_verifications(
             idx = cmd_low.find(tok, idx + 1)
         return False
 
+    _rec_cls_map: dict[str, re.Pattern[str]] = {
+        "cors": re.compile(r"\bcors\b|cross[-_ ]origin|cwe-942|access-control-allow-origin", re.I),
+        "tls_cipher": re.compile(r"\bcipher|\brc4\b|\b3des\b|cwe-327|deprecated[-_ ]?tls|tls[-_ ]?1\.[01]|tls[-_ ]?protocol|sweet32", re.I),
+        "trust_all_tls": re.compile(r"trust[-_ ]?all[-_ ]?tls|trustmanager|pinning|ssl.*bypass|cwe-295", re.I),
+        "cookie_flag": re.compile(r"httponly|samesite|secure[-_ ]?flag|missing[-_ ]?(?:secure|httponly)|cookie[-_ ]?(?:flag|flags|attribute|attributes|security|missing)|cwe-614|cwe-1004", re.I),
+        "clickjacking": re.compile(r"clickjack|x-frame|frame-ancestors|cwe-1021", re.I),
+        "brute_force": re.compile(r"brute[-_ ]?force|rate[-_ ]?limit|lockout|cwe-307", re.I),
+        "jwt": re.compile(r"\bjwt\b|json[-_ ]web[-_ ]token|jwks|alg=none|cwe-347", re.I),
+        "idor": re.compile(r"\bidor\b|\bbola\b|broken[-_ ]object|cwe-639", re.I),
+        "sqli": re.compile(r"\bsqli\b|sql[-_ ]?inj|cwe-89", re.I),
+        "xss": re.compile(r"\bxss\b|cwe-79", re.I),
+        "ssrf": re.compile(r"\bssrf\b|cwe-918", re.I),
+        "stack_trace": re.compile(r"stack[-_ ]?trace|verbose[-_ ]?error|cwe-209", re.I),
+        "hardcoded_secret": re.compile(r"\bhardcoded\b|google_api_key|api[-_ ]?key[-_ ]?(?:leak|disclos|exposed|hardcoded)|cwe-798", re.I),
+        "info_disclosure": re.compile(r"info[-_ ]?disclos|information[-_ ]?disclos|directory[-_ ]?listing|backup[-_ ]?file|sensitive[-_ ]?file", re.I),
+        "security_header": re.compile(r"security[-_ ]?header|cwe-693|hsts|strict-transport-security|referrer-policy|permissions-policy", re.I),
+    }
+
+    def _probe_matches_finding(f_item: dict[str, Any], p_item: dict[str, Any]) -> bool:
+        fid_l = str(f_item.get("id") or f_item.get("finding_id") or "").strip().lower()
+        cand = f"{p_item.get('agent_name') or ''}\n{p_item.get('cmd') or ''}"
+        emb = {
+            f"vuln-{int(m.group(1)):04d}"
+            for m in re.finditer(r"(?:verify[_-]?|ag12[-_]verify[-_]?|_)v(?:uln)?[_-]?(\d{2,5})\b", cand.lower())
+        }
+        if emb and fid_l.startswith("vuln-") and fid_l not in emb:
+            return False
+        f_txt = f"{f_item.get('title') or ''} {f_item.get('cwe') or ''} {f_item.get('endpoint') or ''}"
+        f_cls = {k for k, rx in _rec_cls_map.items() if rx.search(f_txt)}
+        c_cls = {k for k, rx in _rec_cls_map.items() if rx.search(cand)}
+        if f_cls and c_cls and not (f_cls & c_cls):
+            return False
+        return True
+
+    def _is_cli_help_or_failed(cmd_s: str, out_l: str) -> bool:
+        if any(m in out_l for m in ("traceback (most recent call last)", "syntaxerror:", "command not found", "no such file or directory", "unrecognized option", "unrecognized arguments:", "unknown option", "invalid option")):
+            return True
+        has_help = any(
+            hm in out_l
+            for hm in ("options requiring a value", "tuning / connect options", "<uri> always needs to be the last parameter", "where <option> is mostly standalone", "--show-each", "optional arguments:")
+        ) or ("usage:" in out_l and sum(1 for ln in out_l.splitlines()[:40] if ln.lstrip().startswith("-")) >= 3)
+        if has_help and not any(rm in out_l for rm in ("http/1.1 ", "http/2 ", "offered (not ok)", "access-control-allow-origin:", "confirmed:")):
+            return True
+        return False
+
     for f in (findings or []):
         fid = str(f.get("id") or f.get("finding_id") or "")
         ep = str(f.get("endpoint") or f.get("affected_endpoint") or "").strip()
@@ -2922,16 +3550,20 @@ def reconcile_native_ag12_verifications(
             p for p in ag12_probes
             if any(_cmd_targets_endpoint(p["cmd"].lower(), tok) for tok in ep_toks)
             and (p.get("output") or "").strip()
+            and _probe_matches_finding(f, p)
+            and not _is_cli_help_or_failed(p["cmd"], (p.get("output") or "").lower())
         ]
         if not matched_p:
             continue
         title_low = str(f.get("title") or "").lower()
-        is_cors = "cors" in title_low or "origin" in title_low
+        cwe_low = str(f.get("cwe") or "").lower()
+        f_cls_tags = {k for k, rx in _rec_cls_map.items() if rx.search(f"{title_low} {cwe_low}")}
+        is_cors = "cors" in f_cls_tags
         probe_class = "cors" if is_cors else "access"
         if is_cors:
             cors_probes = [p for p in matched_p if "origin" in p["cmd"].lower()]
             if not cors_probes:
-                continue
+                cors_probes = matched_p
             p0 = cors_probes[0]
         else:
             # Prefer non-CORS, non-OPTIONS probes so a CORS preflight never contaminates access verification
@@ -2949,27 +3581,75 @@ def reconcile_native_ag12_verifications(
         if not out_low:
             continue
 
+        is_negative_disproof = bool(
+            re.search(
+                r"(?<!not\s)(?<!not a\s)\b(not reproducible|could not reproduce|unable to reproduce|cannot reproduce|"
+                r"is a false positive|marked as false positive|false positive|not vulnerable|is not vulnerable|"
+                r"cannot confirm|unable to confirm|remediated|properly enforced|0 vulnerable)\b",
+                out_low,
+            )
+        )
         is_unreachable = bool(
             re.search(r"(http/[12](?:\.\d)?\s+50[234]|status[\s:=]+50[234]|\b503\s+service\b|connection refused|timed out|could not connect)", out_low)
         )
-        if is_cors:
-            repro = (
-                "access-control-allow-credentials" in out_low
-                and "true" in out_low
-                and "access-control-allow-origin" in out_low
+        ev_strength = ""
+        if is_negative_disproof:
+            repro = True
+            precond_ok = False
+            ev_strength = "inconclusive"
+        elif is_cors:
+            cmd_low = str(p0.get("cmd") or "").lower()
+            sent_origin_probe = ("origin:" in cmd_low) or ("access-control-request" in cmd_low)
+            has_cors_allow = bool(
+                "access-control-allow-origin" in out_low
+                and ("access-control-allow-credentials: true" in out_low or "evil" in out_low or "*" in out_low)
             )
-            precond_ok = repro
+            has_live_http = bool(
+                re.search(r"(?:http/[12](?:\.\d)?\s+[1-5]\d\d\b|status[\s:=]+[1-5]\d\d\b|\b200\s+ok\b)", out_low)
+            )
+            if has_cors_allow:
+                repro = True
+                precond_ok = True
+            elif sent_origin_probe and has_live_http and not is_unreachable:
+                repro = False
+                precond_ok = False
+                ev_strength = "rejected"
+            else:
+                repro = True
+                precond_ok = False
+                ev_strength = "inconclusive"
         elif is_unreachable and not re.search(r"(http/[12](?:\.\d)?\s+200|status[\s:=]+200|\b200\s+ok\b)", out_low):
             # Unreachable endpoint MUST become INCONCLUSIVE, NEVER CONFIRMED!
             repro = True
             precond_ok = False
+            ev_strength = "inconclusive"
+        elif "brute_force" in f_cls_tags:
+            has_429 = bool(re.search(r"http/[12](?:\.\d)?\s+429|rate limit enforced|too many requests|lockout", out_low))
+            has_multi = bool(len(re.findall(r"(?:http/[12](?:\.\d)?\s+200|status[\s:=]+200)", out_low)) >= 3 and not has_429)
+            repro = has_multi
+            precond_ok = has_multi
+            if not has_multi:
+                ev_strength = "inconclusive"
+        elif "tls_cipher" in f_cls_tags:
+            has_tls = any(m in out_low for m in ("tlsv1.0", "tlsv1.1", "rc4", "3des", "offered (not ok)", "weak cipher", "sweet32"))
+            repro = True
+            precond_ok = has_tls
+            if not has_tls:
+                ev_strength = "inconclusive"
+        elif "cookie_flag" in f_cls_tags:
+            has_ck = "set-cookie" in out_low
+            repro = True
+            precond_ok = has_ck
+            if not has_ck:
+                ev_strength = "inconclusive"
         else:
             has_200 = bool(
                 re.search(r"(http/[12](?:\.\d)?\s+200|status[\s:=]+200|\b200\s+ok\b|->\s*200)", out_low)
-                or any(m in out_low for m in ("admin_panel", "auth_enforced", "internal_host", "account_id", "qa-node-01", "user102@", "bypass_rbac_debug"))
+                or any(m in out_low for m in ("admin_panel", "internal_host", "account_id", "qa-node-01", "user102@", "bypass_rbac_debug"))
             )
             has_block = bool(re.search(r"(http/[12](?:\.\d)?\s+40[13]|status[\s:=]+40[13]|\b403\s+forbidden\b|\b401\s+unauthorized\b)", out_low))
-            repro = bool(has_200 and (not has_block or any(m in out_low for m in ("admin_panel", "internal_host", "account_id", "user102@", "bypass_rbac_debug"))))
+            has_diff_marker = any(m in out_low for m in ("admin_panel", "internal_host", "account_id", "qa-node-01", "user102@", "bypass_rbac_debug"))
+            repro = bool(has_200 and (has_diff_marker or (not has_block and "auth_enforced" not in out_low)))
             precond_ok = repro
 
         ev_ref = f"AG12-native-exec:{p0['session_id']}:msg-{p0['msg_id']}"
@@ -2979,6 +3659,7 @@ def reconcile_native_ag12_verifications(
             verifier_agent=p0["agent_name"],
             reproduced=repro,
             preconditions_met=precond_ok,
+            evidence_strength=ev_strength,
             expected_secure_behavior="Endpoint enforces authentication, ownership authorization, and strict CORS policy (HTTP 401/403).",
             observed_behavior=(
                 f"Independent AG-12 native probe on {ep} observed unreachable/unavailable endpoint ({ev_ref})."

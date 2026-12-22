@@ -1,0 +1,457 @@
+@layer base, theme, layout, components, utilities;
+
+@layer base {
+/* ============================================================================
+   STRIX ENTERPRISE — CENTRALIZED DESIGN TOKENS & 10-THEME ENGINE
+   Default Theme: Imperial Burgundy & Rose Gold (imperial-burgundy)
+   WCAG 2.2 AA Accessible · Flat Layered Commercial Enterprise Aesthetic
+   ============================================================================ */
+
+:root,
+[data-strix-theme="imperial-burgundy"] {
+  /* Core Surfaces — Imperial Burgundy & Rose Gold (Default) */
+  --app-background: #100C11;
+  --sidebar-background: #191219;
+  --header-background: #191219;
+  --surface-primary: #231A23;
+  --surface-secondary: #1D151D;
+  --surface-elevated: #34232F;
+  --surface-input: #140F15;
+
+  /* Borders */
+  --border-default: #49323F;
+  --border-subtle: rgba(73, 50, 63, 0.55);
+  --border-strong: #6A475B;
+
+  /* Typography */
+  --text-primary: #F0E9E7;
+  --text-secondary: #A99EA8;
+  --text-muted: #857984;
+
+  /* Brand Accents */
+  --accent-primary: #93445E;
+  --accent-primary-fg: #FDF8F7;
+  --accent-secondary: #C49A87;
+  --accent-hover: #A8516E;
+  --accent-selected: rgba(147, 68, 94, 0.24);
+  --accent-selected-border: rgba(196, 154, 135, 0.42);
+  --focus-ring: rgba(196, 154, 135, 0.65);
+
+  /* Data Visualization & Graph */
+  --chart-grid: rgba(73, 50, 63, 0.45);
+  --chart-series-1: #D96B8A;
+  --chart-series-2: #C49A87;
+  --chart-series-3: #8F7BB8;
+  --chart-series-4: #4DBB91;
+  --chart-series-5: #D4A64E;
+  --graph-background: #100C11;
+  --graph-edge: rgba(169, 158, 168, 0.24);
+  --graph-node: #C49A87;
+
+  /* Tables */
+  --table-header: #1C141D;
+  --table-row-hover: rgba(147, 68, 94, 0.12);
+
+  /* Semantic Status (Consistent Across All Themes) */
+  --status-success: #4DBB91;
+  --status-success-bg: rgba(77, 187, 145, 0.14);
+  --status-warning: #D4A64E;
+  --status-warning-bg: rgba(212, 166, 78, 0.14);
+  --status-error: #EF4444;
+  --status-error-bg: rgba(239, 68, 68, 0.14);
+  --status-info: #60A5FA;
+  --status-info-bg: rgba(96, 165, 250, 0.14);
+
+  /* Fixed Accessible Security Severity Tokens (Never Overridden by Brand Accent) */
+  --sev-critical: #EF4444;
+  --sev-critical-bg: rgba(239, 68, 68, 0.16);
+  --sev-critical-border: rgba(239, 68, 68, 0.42);
+  --sev-high: #F97316;
+  --sev-high-bg: rgba(249, 115, 22, 0.16);
+  --sev-high-border: rgba(249, 115, 22, 0.42);
+  --sev-medium: #EAB308;
+  --sev-medium-bg: rgba(234, 179, 8, 0.15);
+  --sev-medium-border: rgba(234, 179, 8, 0.40);
+  --sev-low: #60A5FA;
+  --sev-low-bg: rgba(96, 165, 250, 0.15);
+  --sev-low-border: rgba(96, 165, 250, 0.38);
+  --sev-info: #94A3B8;
+  --sev-info-bg: rgba(148, 163, 184, 0.14);
+  --sev-info-border: rgba(148, 163, 184, 0.34);
+
+  /* Verification State Tokens */
+  --verif-verified: #34D399;
+  --verif-verified-bg: rgba(52, 211, 153, 0.14);
+  --verif-review: #60A5FA;
+  --verif-review-bg: rgba(96, 165, 250, 0.14);
+  --verif-pending: #D4A64E;
+  --verif-pending-bg: rgba(212, 166, 78, 0.14);
+  --verif-rejected: #94A3B8;
+  --verif-rejected-bg: rgba(148, 163, 184, 0.14);
+  --verif-error: #EF4444;
+  --verif-error-bg: rgba(239, 68, 68, 0.14);
+
+  /* Geometry, Spacing & Typography */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --card-pad: 16px;
+  --row-pad-y: 10px;
+  --sidebar-width: 248px;
+  --sidebar-collapsed-width: 64px;
+  --header-height: 56px;
+  --shadow-subtle: 0 2px 8px rgba(0, 0, 0, 0.28);
+  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.48);
+  --ease-enterprise: cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-fast: 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-smooth: 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-theme: 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* THEME 02 — Black Diamond & Platinum */
+[data-strix-theme="black-diamond"] {
+  --app-background: #0C0E12;
+  --sidebar-background: #12151B;
+  --header-background: #12151B;
+  --surface-primary: #191D25;
+  --surface-secondary: #141820;
+  --surface-elevated: #232935;
+  --surface-input: #0F1218;
+  --border-default: #2B3240;
+  --border-subtle: rgba(43, 50, 64, 0.60);
+  --border-strong: #414B5E;
+  --text-primary: #E6EAF0;
+  --text-secondary: #A1AAB8;
+  --text-muted: #757F8F;
+  --accent-primary: #8BADE0;
+  --accent-primary-fg: #0C0E12;
+  --accent-secondary: #98A2B3;
+  --accent-hover: #9EBCE8;
+  --accent-selected: rgba(139, 173, 224, 0.18);
+  --accent-selected-border: rgba(139, 173, 224, 0.42);
+  --focus-ring: rgba(139, 173, 224, 0.65);
+  --chart-grid: rgba(43, 50, 64, 0.50);
+  --chart-series-1: #8BADE0;
+  --chart-series-2: #B8C4D4;
+  --chart-series-3: #6482B0;
+  --chart-series-4: #4DBB91;
+  --chart-series-5: #D4A64E;
+  --graph-background: #0C0E12;
+  --graph-edge: rgba(152, 162, 179, 0.24);
+  --graph-node: #8BADE0;
+  --table-header: #141820;
+  --table-row-hover: rgba(139, 173, 224, 0.10);
+}
+
+/* THEME 03 — Royal Sapphire */
+[data-strix-theme="royal-sapphire"] {
+  --app-background: #080F25;
+  --sidebar-background: #142340;
+  --header-background: #142340;
+  --surface-primary: #203659;
+  --surface-secondary: #182A49;
+  --surface-elevated: #2A4570;
+  --surface-input: #0E1832;
+  --border-default: #314E7A;
+  --border-subtle: rgba(49, 78, 122, 0.60);
+  --border-strong: #496FA8;
+  --text-primary: #F1F5FF;
+  --text-secondary: #ADC0DF;
+  --text-muted: #7E96BD;
+  --accent-primary: #4169E1;
+  --accent-primary-fg: #F8FAFF;
+  --accent-secondary: #56CCF2;
+  --accent-hover: #537AE8;
+  --accent-selected: rgba(65, 105, 225, 0.26);
+  --accent-selected-border: rgba(86, 204, 242, 0.45);
+  --focus-ring: rgba(86, 204, 242, 0.65);
+  --chart-grid: rgba(49, 78, 122, 0.50);
+  --chart-series-1: #56CCF2;
+  --chart-series-2: #6C8FF0;
+  --chart-series-3: #9BB4FA;
+  --chart-series-4: #4DBB91;
+  --chart-series-5: #D4A64E;
+  --graph-background: #080F25;
+  --graph-edge: rgba(173, 192, 223, 0.24);
+  --graph-node: #56CCF2;
+  --table-header: #172847;
+  --table-row-hover: rgba(86, 204, 242, 0.10);
+}
+
+/* THEME 04 — Emerald Titanium */
+[data-strix-theme="emerald-titanium"] {
+  --app-background: #081815;
+  --sidebar-background: #102822;
+  --header-background: #102822;
+  --surface-primary: #1A3C34;
+  --surface-secondary: #143029;
+  --surface-elevated: #234D43;
+  --surface-input: #0C201B;
+  --border-default: #2B594E;
+  --border-subtle: rgba(43, 89, 78, 0.60);
+  --border-strong: #3E7B6D;
+  --text-primary: #E7F5EF;
+  --text-secondary: #A2C7BC;
+  --text-muted: #769E92;
+  --accent-primary: #10B981;
+  --accent-primary-fg: #051611;
+  --accent-secondary: #5EEAD4;
+  --accent-hover: #22C992;
+  --accent-selected: rgba(16, 185, 129, 0.22);
+  --accent-selected-border: rgba(94, 234, 212, 0.42);
+  --focus-ring: rgba(94, 234, 212, 0.65);
+  --chart-grid: rgba(43, 89, 78, 0.50);
+  --chart-series-1: #10B981;
+  --chart-series-2: #5EEAD4;
+  --chart-series-3: #6EE7B7;
+  --chart-series-4: #60A5FA;
+  --chart-series-5: #D4A64E;
+  --graph-background: #081815;
+  --graph-edge: rgba(162, 199, 188, 0.24);
+  --graph-node: #5EEAD4;
+  --table-header: #132E27;
+  --table-row-hover: rgba(16, 185, 129, 0.12);
+}
+
+/* THEME 05 — Obsidian & Champagne Gold */
+[data-strix-theme="obsidian-gold"] {
+  --app-background: #0C0D10;
+  --sidebar-background: #191C23;
+  --header-background: #191C23;
+  --surface-primary: #292D36;
+  --surface-secondary: #20242C;
+  --surface-elevated: #343944;
+  --surface-input: #13151B;
+  --border-default: #3E4452;
+  --border-subtle: rgba(62, 68, 82, 0.60);
+  --border-strong: #5B6272;
+  --text-primary: #F8F7F4;
+  --text-secondary: #B8B5AE;
+  --text-muted: #8B8880;
+  --accent-primary: #C9A96E;
+  --accent-primary-fg: #12100B;
+  --accent-secondary: #EAD8B5;
+  --accent-hover: #D6B880;
+  --accent-selected: rgba(201, 169, 110, 0.20);
+  --accent-selected-border: rgba(234, 216, 181, 0.42);
+  --focus-ring: rgba(234, 216, 181, 0.65);
+  --chart-grid: rgba(62, 68, 82, 0.50);
+  --chart-series-1: #C9A96E;
+  --chart-series-2: #EAD8B5;
+  --chart-series-3: #9BA5B8;
+  --chart-series-4: #4DBB91;
+  --chart-series-5: #60A5FA;
+  --graph-background: #0C0D10;
+  --graph-edge: rgba(184, 181, 174, 0.22);
+  --graph-node: #EAD8B5;
+  --table-header: #1E2129;
+  --table-row-hover: rgba(201, 169, 110, 0.11);
+}
+
+/* THEME 06 — Imperial Amethyst */
+[data-strix-theme="imperial-amethyst"] {
+  --app-background: #100B24;
+  --sidebar-background: #211638;
+  --header-background: #211638;
+  --surface-primary: #32244D;
+  --surface-secondary: #281C40;
+  --surface-elevated: #3F2E61;
+  --surface-input: #17102E;
+  --border-default: #4B3870;
+  --border-subtle: rgba(75, 56, 112, 0.60);
+  --border-strong: #6A529A;
+  --text-primary: #F5F0FF;
+  --text-secondary: #BEB3D9;
+  --text-muted: #8F82B0;
+  --accent-primary: #8B5CF6;
+  --accent-primary-fg: #FAF8FF;
+  --accent-secondary: #C4B5FD;
+  --accent-hover: #9C72F8;
+  --accent-selected: rgba(139, 92, 246, 0.25);
+  --accent-selected-border: rgba(196, 181, 253, 0.46);
+  --focus-ring: rgba(196, 181, 253, 0.65);
+  --chart-grid: rgba(75, 56, 112, 0.50);
+  --chart-series-1: #A78BFA;
+  --chart-series-2: #C4B5FD;
+  --chart-series-3: #60A5FA;
+  --chart-series-4: #4DBB91;
+  --chart-series-5: #D4A64E;
+  --graph-background: #100B24;
+  --graph-edge: rgba(190, 179, 217, 0.24);
+  --graph-node: #C4B5FD;
+  --table-header: #261A3E;
+  --table-row-hover: rgba(139, 92, 246, 0.13);
+}
+
+/* THEME 07 — Dark Malachite & Antique Gold */
+[data-strix-theme="dark-malachite"] {
+  --app-background: #071510;
+  --sidebar-background: #11271E;
+  --header-background: #11271E;
+  --surface-primary: #203B2D;
+  --surface-secondary: #172F24;
+  --surface-elevated: #2A4C3A;
+  --surface-input: #0C1E16;
+  --border-default: #335744;
+  --border-subtle: rgba(51, 87, 68, 0.60);
+  --border-strong: #4A7860;
+  --text-primary: #EDF5EF;
+  --text-secondary: #A9C2B3;
+  --text-muted: #7B9988;
+  --accent-primary: #39A87B;
+  --accent-primary-fg: #06140E;
+  --accent-secondary: #C6A66B;
+  --accent-hover: #47BA8B;
+  --accent-selected: rgba(57, 168, 123, 0.22);
+  --accent-selected-border: rgba(198, 166, 107, 0.45);
+  --focus-ring: rgba(198, 166, 107, 0.65);
+  --chart-grid: rgba(51, 87, 68, 0.50);
+  --chart-series-1: #39A87B;
+  --chart-series-2: #C6A66B;
+  --chart-series-3: #7FD1AE;
+  --chart-series-4: #60A5FA;
+  --chart-series-5: #D4A64E;
+  --graph-background: #071510;
+  --graph-edge: rgba(169, 194, 179, 0.24);
+  --graph-node: #C6A66B;
+  --table-header: #162D22;
+  --table-row-hover: rgba(57, 168, 123, 0.12);
+}
+
+/* THEME 08 — Petroleum Blue & Copper */
+[data-strix-theme="petroleum-copper"] {
+  --app-background: #081A22;
+  --sidebar-background: #102A36;
+  --header-background: #102A36;
+  --surface-primary: #1C3D49;
+  --surface-secondary: #15323E;
+  --surface-elevated: #254E5E;
+  --surface-input: #0D222C;
+  --border-default: #2D5869;
+  --border-subtle: rgba(45, 88, 105, 0.60);
+  --border-strong: #42798F;
+  --text-primary: #E9F4F6;
+  --text-secondary: #A6C3CC;
+  --text-muted: #7899A3;
+  --accent-primary: #368FAD;
+  --accent-primary-fg: #F5FBFD;
+  --accent-secondary: #CF956D;
+  --accent-hover: #45A1C0;
+  --accent-selected: rgba(54, 143, 173, 0.24);
+  --accent-selected-border: rgba(207, 149, 109, 0.45);
+  --focus-ring: rgba(207, 149, 109, 0.65);
+  --chart-grid: rgba(45, 88, 105, 0.50);
+  --chart-series-1: #4CB0D1;
+  --chart-series-2: #CF956D;
+  --chart-series-3: #83CBE0;
+  --chart-series-4: #4DBB91;
+  --chart-series-5: #D4A64E;
+  --graph-background: #081A22;
+  --graph-edge: rgba(166, 195, 204, 0.24);
+  --graph-node: #CF956D;
+  --table-header: #142F3B;
+  --table-row-hover: rgba(54, 143, 173, 0.13);
+}
+
+/* THEME 09 — Midnight Aurora */
+[data-strix-theme="midnight-aurora"] {
+  --app-background: #090E20;
+  --sidebar-background: #141C32;
+  --header-background: #141C32;
+  --surface-primary: #222B46;
+  --surface-secondary: #1A223A;
+  --surface-elevated: #2C3859;
+  --surface-input: #0F152A;
+  --border-default: #36446B;
+  --border-subtle: rgba(54, 68, 107, 0.60);
+  --border-strong: #4E6094;
+  --text-primary: #EEF2FF;
+  --text-secondary: #B1BCD9;
+  --text-muted: #8290B3;
+  --accent-primary: #9874E8;
+  --accent-primary-fg: #F8F7FF;
+  --accent-secondary: #46CFC5;
+  --accent-hover: #A887EE;
+  --accent-selected: rgba(152, 116, 232, 0.24);
+  --accent-selected-border: rgba(70, 207, 197, 0.44);
+  --focus-ring: rgba(70, 207, 197, 0.65);
+  --chart-grid: rgba(54, 68, 107, 0.50);
+  --chart-series-1: #9874E8;
+  --chart-series-2: #46CFC5;
+  --chart-series-3: #60A5FA;
+  --chart-series-4: #4DBB91;
+  --chart-series-5: #D4A64E;
+  --graph-background: #090E20;
+  --graph-edge: rgba(177, 188, 217, 0.24);
+  --graph-node: #46CFC5;
+  --table-header: #182036;
+  --table-row-hover: rgba(152, 116, 232, 0.12);
+}
+
+/* THEME 10 — Royal Indigo & Champagne */
+[data-strix-theme="royal-indigo"] {
+  --app-background: #0D1026;
+  --sidebar-background: #191D39;
+  --header-background: #191D39;
+  --surface-primary: #292E50;
+  --surface-secondary: #202442;
+  --surface-elevated: #343A64;
+  --surface-input: #131730;
+  --border-default: #414878;
+  --border-subtle: rgba(65, 72, 120, 0.60);
+  --border-strong: #5B64A1;
+  --text-primary: #F4F2FF;
+  --text-secondary: #B9B7D9;
+  --text-muted: #8B88B3;
+  --accent-primary: #7775DB;
+  --accent-primary-fg: #FAF9FF;
+  --accent-secondary: #D4B883;
+  --accent-hover: #8A88E2;
+  --accent-selected: rgba(119, 117, 219, 0.24);
+  --accent-selected-border: rgba(212, 184, 131, 0.45);
+  --focus-ring: rgba(212, 184, 131, 0.65);
+  --chart-grid: rgba(65, 72, 120, 0.50);
+  --chart-series-1: #8D8BE6;
+  --chart-series-2: #D4B883;
+  --chart-series-3: #60A5FA;
+  --chart-series-4: #4DBB91;
+  --chart-series-5: #D4A64E;
+  --graph-background: #0D1026;
+  --graph-edge: rgba(185, 183, 217, 0.24);
+  --graph-node: #D4B883;
+  --table-header: #1E2240;
+  --table-row-hover: rgba(119, 117, 219, 0.13);
+}
+
+/* Density Modes */
+[data-density="compact"] {
+  --card-pad: 12px;
+  --row-pad-y: 7px;
+  --header-height: 48px;
+}
+
+/* Reduced Motion */
+[data-reduced-motion="true"] *,
+[data-reduced-motion="true"] *::before,
+[data-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+}

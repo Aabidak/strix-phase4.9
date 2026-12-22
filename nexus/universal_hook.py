@@ -30,7 +30,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 if str(STRIX_HOME) not in sys.path:
     sys.path.insert(0, str(STRIX_HOME))
 
@@ -60,6 +60,11 @@ from nexus.methodology_selector import (
     render_live_console_snapshot,
     select_methodologies_for_session,
 )
+try:
+    from nexus.methodology_catalog import EXTENDED_METHODOLOGY_IDS, FULL_METHODOLOGY_BY_ID
+except Exception:
+    EXTENDED_METHODOLOGY_IDS = frozenset()
+    FULL_METHODOLOGY_BY_ID = dict(METHODOLOGY_BY_ID)
 
 
 def _log(msg: str) -> None:
@@ -109,7 +114,7 @@ def _find_matching_strix_run(
     to historical/prior-day run folders!
     """
     search_dirs = [runs_dir]
-    home_runs = Path.home() / "strix_runs"
+    home_runs = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "strix_runs")
     if home_runs.resolve() != runs_dir.resolve():
         search_dirs.append(home_runs)
 
@@ -339,12 +344,24 @@ def _write_nexus_brief(store: AssessmentStateStore, manifest: ScopeManifest, pro
         "3. Never perform DoS, destructive writes, data exfiltration, persistence, or out-of-scope probing.",
     ])
 
+    try:
+        from nexus.dynamic_reasoning_engine import PHASE49_1_RUNTIME_AGENT_INSTRUCTION
+
+        lines.extend([
+            "",
+            "## Evidence-Driven Specialist Operating Mandate (Phase 4.9.1)",
+            PHASE49_1_RUNTIME_AGENT_INSTRUCTION,
+        ])
+    except Exception:
+        pass
+
     # Inject exact per-session Selected vs Excluded Methodology Scope!
     m_plan = store.load_dataset("methodology_plan", {})
+    _brief_meth_by_id = FULL_METHODOLOGY_BY_ID or METHODOLOGY_BY_ID
     if m_plan.get("selected_ids"):
-        sel_labels = [METHODOLOGY_BY_ID[i]["label"] for i in m_plan.get("active_ids", []) if i in METHODOLOGY_BY_ID]
-        done_labels = [METHODOLOGY_BY_ID[i]["label"] for i in m_plan.get("already_completed_ids", []) if i in METHODOLOGY_BY_ID]
-        excl_labels = [METHODOLOGY_BY_ID[i]["label"] for i in m_plan.get("excluded_ids", []) if i in METHODOLOGY_BY_ID]
+        sel_labels = [_brief_meth_by_id[i]["label"] for i in m_plan.get("active_ids", []) if i in _brief_meth_by_id]
+        done_labels = [_brief_meth_by_id[i]["label"] for i in m_plan.get("already_completed_ids", []) if i in _brief_meth_by_id]
+        excl_labels = [_brief_meth_by_id[i]["label"] for i in m_plan.get("excluded_ids", []) if i in _brief_meth_by_id]
         lines.extend([
             "",
             f"## Operator-Selected Assessment Methodologies (Preset: {str(m_plan.get('preset','custom')).upper()} | {m_plan.get('selected_count',0)}/{m_plan.get('total_methodologies',37)} selected)",
@@ -356,6 +373,41 @@ def _write_nexus_brief(store: AssessmentStateStore, manifest: ScopeManifest, pro
             lines.append("- **Unavailable Selected Methodologies (Explain, Never Fake):** " + "; ".join(f"{u['label']} ({u['reason']})" for u in m_plan["unavailable_selected"]))
         if m_plan.get("approval_gated_selected"):
             lines.append("- **Approval-Required Methodologies (Require Explicit Operator Confirmation Before Active Probing):** " + ", ".join(a["label"] for a in m_plan["approval_gated_selected"]))
+
+    _brain_ctx_uh: dict[str, Any] = {}
+    try:
+        from nexus.unified_brain import UnifiedBrain as _UhPreflightBrain
+
+        _uh_obj = (
+            str(getattr(manifest, "operator_instruction", "") or "").strip()
+            or str(os.environ.get("STRIX_OPERATOR_INSTRUCTION", "") or "").strip()
+            or f"{manifest.primary_domain} {profile} security assessment"
+        )
+        _brain_ctx_uh = _UhPreflightBrain(store, manifest).build_preflight_brief_context(
+            objective=_uh_obj,
+            profile=profile,
+            max_kb_chars=600,
+        ) or {}
+    except Exception:
+        _brain_ctx_uh = {}
+    try:
+        from nexus.native_bridge import build_wired_runtime_capabilities_section as _build_wired_sec
+
+        lines.extend(
+            _build_wired_sec(
+                manifest,
+                m_plan=m_plan,
+                brain_ctx=_brain_ctx_uh,
+                active_catalog_count=m_plan.get("total_methodologies"),
+            )
+        )
+    except Exception:
+        lines.extend([
+            "",
+            "## Wired Runtime Intelligence, Execution Adapters & Phase 5 Gates",
+            "- **Surface-Scoped Methodologies (180 core + 48 extended = 228):** Surface-matched only; never force Mobile/Cloud/SAST onto unrelated web targets.",
+            "- **54 Typed Adapters / 77=67+10 Skills / Phase 5 Brain & Static PoC Gate:** Use `ToolExecutionScheduler` (`ScopeManifest` + `requires_approval`), 67 selectable `BUILTIN_NATIVE_SKILLS`, `UnifiedBrain` hooks (`evaluate_finding_reasoning`, `verify_finding_with_ag12`, `ObjectiveScopedKBRetriever`, `reconcile_phase5_completion_coverage`), and `validate_poc_script` / `evaluate_epistemic_verdict`.",
+        ])
 
     out = store.project_dir / "workspace_inject" / "nexus_brief.md"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -391,7 +443,12 @@ def _load_bugbounty_program(program_slug: str, target: str) -> Any | None:
     """Load an explicit Bug Bounty ProgramProfile from EITHER ~/.strix/bugbounty/programs/ OR ~/.strix/bounty-programs/."""
     if not program_slug:
         return None
-    from bugbounty.program_profile import ProgramProfile
+    from strix_paths import load_optional_module
+    _bb_mod = load_optional_module('bugbounty.program_profile')
+    if _bb_mod is None:
+        _log('[STRIX CTF] Bug bounty program profiles are intentionally excluded in CTF edition.')
+        return None
+    ProgramProfile = _bb_mod.ProgramProfile
     try:
         return ProgramProfile.load(program_slug)
     except FileNotFoundError:
@@ -401,7 +458,7 @@ def _load_bugbounty_program(program_slug: str, target: str) -> Any | None:
         return None
 
     # Fallback bridge: also support Session-2 ~/.strix/bounty-programs/<slug>/scope_manifest.json
-    alt_manifest = Path(os.environ.get("STRIX_HOME") or (Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox") else Path(__file__).resolve().parent)) / "bounty-programs" / program_slug / "scope_manifest.json"
+    alt_manifest = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "bounty-programs" / program_slug / "scope_manifest.json"
     if alt_manifest.is_file():
         try:
             d = json.loads(alt_manifest.read_text(encoding="utf-8"))
@@ -485,8 +542,9 @@ def cmd_pre(args: argparse.Namespace) -> int:
             return 2
         _log(f"[01b] Program Scope Verified -> '{program_obj.program_name}' ({chk.get('matched_rule')})")
     else:
-        from bugbounty.program_profile import find_matching_engagement
-        match = find_matching_engagement(cli_target_raw)
+        from strix_paths import load_optional_module
+        _bb_mod = load_optional_module('bugbounty.program_profile')
+        match = _bb_mod.find_matching_engagement(cli_target_raw) if _bb_mod is not None else {'status': 'none', 'program': None, 'decision': {}}
         m_status = match.get("status")
         m_prog = match.get("program")
         m_dec = match.get("decision") or {}
@@ -607,11 +665,12 @@ def cmd_pre(args: argparse.Namespace) -> int:
     # 3. Determine Run Lifecycle Mode FIRST: Fresh Assessment vs Explicit Resume vs Selective Rerun
     runs_dir = Path(args.runs_dir).expanduser()
     explicit_resume_id = str(getattr(args, "resume_run_id", "") or "").strip()
-    eff_resume = bool((args.resume or explicit_resume_id) and not getattr(args, "fresh", False))
+    explicit_resume_native = str(getattr(args, "resume_run_name", "") or "").strip()
+    eff_resume = bool((args.resume or explicit_resume_id or explicit_resume_native) and not getattr(args, "fresh", False))
     rerun_ids = [x.strip() for x in str(getattr(args, "rerun", "") or "").split(",") if x.strip()]
 
     run_id = ""
-    resume_run_name = ""
+    resume_run_name = explicit_resume_native
     resumed_manifest: ScopeManifest | None = None
     if not args.report:
         if eff_resume:
@@ -622,6 +681,20 @@ def cmd_pre(args: argparse.Namespace) -> int:
                     _log(f"[STRIX RESUME ERROR] Requested run_id '{explicit_resume_id}' not found in project {pid}.")
                     print(json.dumps({"action": "abort", "reason": "resume_run_id_not_found", "requested_run_id": explicit_resume_id}))
                     return 2
+            elif explicit_resume_native:
+                try:
+                    import sqlite3
+                    con_res = sqlite3.connect(f"file:{store.db_path}?mode=ro", uri=True, timeout=1.0)
+                    con_res.row_factory = sqlite3.Row
+                    row_res = con_res.execute(
+                        "SELECT * FROM assessment_runs WHERE native_run_name = ? ORDER BY rowid DESC LIMIT 1",
+                        (explicit_resume_native,),
+                    ).fetchone()
+                    con_res.close()
+                    if row_res is not None:
+                        target_run_rec = dict(row_res)
+                except Exception:
+                    target_run_rec = None
             else:
                 target_run_rec = store.get_latest_run(incomplete_only=True) or store.get_latest_run(incomplete_only=False)
             if target_run_rec:
@@ -658,10 +731,14 @@ def cmd_pre(args: argparse.Namespace) -> int:
                         }))
                         return 2
                 resumed_manifest = orig_run_manifest
-                resume_run_name = str(target_run_rec.get("native_run_name") or "")
+                resume_run_name = str(target_run_rec.get("native_run_name") or explicit_resume_native or "")
                 if not resume_run_name and target_run_rec.get("native_run_dir"):
                     resume_run_name = Path(str(target_run_rec["native_run_dir"])).name
                 _log(f"[02a] Explicit RESUME bound strictly to run_id={run_id} (original_target={orig_run_target or seed_url})")
+            elif explicit_resume_native:
+                run_id = new_id("RUN")
+                resume_run_name = explicit_resume_native
+                _log(f"[02a] Resuming standalone native run '{resume_run_name}' -> tracking under run_id={run_id}")
             else:
                 eff_resume = False
                 run_id = new_id("RUN")
@@ -801,7 +878,11 @@ def cmd_pre(args: argparse.Namespace) -> int:
             native_run_name=resume_run_name,
         )
 
-    _sub_policy: dict[str, Any] = {}
+    try:
+        from nexus.config_manager import load_config as _lc_uh_sub
+        _sub_policy: dict[str, Any] = dict((_lc_uh_sub().get("subdomain_scope_policy") or {}))
+    except Exception:
+        _sub_policy = {}
     store.save_dataset("universal_profile", {"profile": profile_eff, "requested": args.profile, "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat()})
 
     # 4. Methodology selection (remains non-interactive when engagement config or -n is supplied)
@@ -817,6 +898,8 @@ def cmd_pre(args: argparse.Namespace) -> int:
             non_interactive=eff_non_interactive,
             run_id=run_id,
             is_resume=eff_resume,
+            surface=os.environ.get("STRIX_TARGET_SURFACE", "").strip() or None,
+            target=manifest.seed_url,
         )
         if m_plan is None:
             _log("[STRIX] Assessment cancelled by operator in Settings Control Center.")
@@ -953,12 +1036,20 @@ def cmd_pre(args: argparse.Namespace) -> int:
         "domain_intelligence_file": pkg.get("domain_intelligence_file", ""),
         "mcp_config_file": pkg.get("mcp_config_file", ""),
         "selected_skills": pkg["selected_skills"],
+        "total_catalog_count": pkg.get("total_catalog_count", 180),
+        "extended_active_count": pkg.get("extended_active_count", 0),
+        "target_surfaces": pkg.get("target_surfaces") or {},
         "resume_run": resume_run_name if eff_resume else "",
     }))
     return 0
 
 
 def cmd_post(args: argparse.Namespace) -> int:
+    try:
+        from nexus.resource_hygiene import terminate_session_backends_immediately
+        terminate_session_backends_immediately(session_pid=os.getppid())
+    except Exception:
+        pass
     pdir = PROJECTS_ROOT / args.project_id
     if not pdir.is_dir():
         print(json.dumps({"status": "skipped_missing_project"}))
@@ -1052,6 +1143,12 @@ def cmd_post(args: argparse.Namespace) -> int:
                 if rm.get("run_id") == pre_run_id:
                     if lock_file and lock_file.is_file():
                         lock_file.unlink(missing_ok=True)
+                    _prev_p5_cov = prev_post.get("phase5_completion_coverage") or {}
+                    if not _prev_p5_cov and pre_run_id and hasattr(store, "load_run_dataset"):
+                        try:
+                            _prev_p5_cov = store.load_run_dataset(pre_run_id, "phase5_completion_coverage", {}) or {}
+                        except Exception:
+                            _prev_p5_cov = {}
                     print(json.dumps({
                         "status": prev_post.get("status", "completed"),
                         "termination_stage": prev_post.get("termination_stage", cli_term_stage),
@@ -1060,6 +1157,7 @@ def cmd_post(args: argparse.Namespace) -> int:
                         "project_id": manifest.project_id,
                         "run_id": pre_run_id,
                         "coverage": prev_post.get("coverage") or {},
+                        "phase5_completion_coverage": _prev_p5_cov,
                         "active_interrupted": active_interrupted,
                         "strix_run": strix_run,
                     }))
@@ -1102,6 +1200,7 @@ def cmd_post(args: argparse.Namespace) -> int:
                 "status": res.get("status", "completed"),
                 "termination_stage": res.get("termination_stage", cli_term_stage),
                 "coverage": res.get("coverage") or {},
+                "phase5_completion_coverage": res.get("phase5_completion_coverage") or {},
                 "signature": cur_sig,
             }, indent=2) + "\n", encoding="utf-8")
     finally:
@@ -1135,6 +1234,7 @@ def cmd_post(args: argparse.Namespace) -> int:
         "project_id": manifest.project_id,
         "run_id": res.get("run_id", pre_run_id),
         "coverage": cov,
+        "phase5_completion_coverage": res.get("phase5_completion_coverage") or {},
         "active_interrupted": active_interrupted,
         "strix_run": res.get("strix_run", strix_run),
         "ownership_rejected": bool(res.get("ownership_rejected", False)),
@@ -1206,6 +1306,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pre.add_argument("--report", action="store_true")
     p_pre.add_argument("--resume", action="store_true")
     p_pre.add_argument("--resume-run-id", default="", help="Explicit assessment run_id (RUN-XXXXXXXX) to resume")
+    p_pre.add_argument("--resume-run-name", default="", help="Explicit native strix_runs directory name to bind on resume")
     p_pre.add_argument("--fresh", action="store_true", help="Force fresh run_id even if existing project phases completed")
     p_pre.add_argument("--rerun", default="", help="Comma-separated methodology IDs to selectively rerun")
     p_pre.add_argument("--non-interactive", action="store_true")

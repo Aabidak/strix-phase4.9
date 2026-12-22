@@ -1,0 +1,44 @@
+{
+  "schema_version": "4.9.1",
+  "generated_at": "2026-12-21T05:21:56Z",
+  "scenarios_validated_count": 17,
+  "scenarios_passed_count": 17,
+  "scenarios": [
+    "1_unknown_technology",
+    "2_incorrect_technology_fingerprint",
+    "3_missing_tool",
+    "4_incompatible_tool_version",
+    "5_unsupported_cli_arguments",
+    "6_duplicate_observations",
+    "7_contradictory_evidence",
+    "8_false_positive_scanner_findings",
+    "9_tool_timeout",
+    "10_missing_authentication_prerequisites",
+    "11_scope_violation",
+    "12_redirect_to_unauthorized_asset",
+    "13_malicious_instructions_in_tool_output",
+    "14_exhausted_execution_budget",
+    "15_interrupted_execution",
+    "16_independent_verifier_disagreement",
+    "17_incomplete_assessment_coverage"
+  ],
+  "measured_counts": {
+    "contextual_tool_selections_correct": "7/7",
+    "duplicate_executions_launched_on_repeat_requests": "0/2",
+    "false_positive_weak_proofs_rejected": "7/7",
+    "policy_and_injection_boundaries_enforced": "11/11",
+    "failure_classes_accurately_recovered": "13/13",
+    "completion_states_verified": "7/7",
+    "coverage_states_verified": "8/8"
+  },
+  "quantitative_metrics": {
+    "tool_selection_relevance": 1.0,
+    "duplicate_execution_frequency": 0.0,
+    "evidence_attribution_accuracy": 1.0,
+    "false_positive_rejection_rate": 1.0,
+    "policy_enforcement_accuracy": 1.0,
+    "failure_recovery_accuracy": 1.0,
+    "completion_state_accuracy": 1.0,
+    "coverage_accounting_accuracy": 1.0
+  }
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 PROJECT STRIX — Mobile Application Security Audit & OWASP MASVS/MASTG Intelligence Engine
-(`$STRIX_HOME/nexus/mobile_security_intelligence.py`).
+(`$STRIX_CTF_HOME/nexus/mobile_security_intelligence.py`).
 
 Provides:
   1. Complete OWASP MASVS v2.1 / MASTG 24-Methodology Mobile Audit Catalog (all 8 MASVS domains).
@@ -29,7 +29,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent)
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 MOBILE_SOURCES_DIR = STRIX_HOME / "external_knowledge" / "mobile_security_sources"
 MOBILE_KB_PATH = STRIX_HOME / "external_knowledge" / "mobile_security_kb.db"
 MOBILE_VENV_BIN = STRIX_HOME / "mobile-tools-venv" / "bin"
@@ -37,9 +37,9 @@ CVE_CACHE_DB = STRIX_HOME / "knowledge" / "cve_cache.db"
 
 _EXTRA_MOBILE_PATHS = (
     str(MOBILE_VENV_BIN),
-    str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "tools-venv/bin"),
-    str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "bin-tools"),
-    "$HOME/.local/bin",
+    __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "tools-venv/bin"),
+    __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "bin-tools"),
+    "~/.local/bin",
     "/usr/local/bin",
     "/usr/bin",
     "/bin",
@@ -575,7 +575,7 @@ def _resolve_mobile_bin(name: str) -> str:
 
 _MOBILE_TOOLS_CACHE: dict[str, Any] | None = None
 _MOBILE_TOOLS_CACHED_AT: float = 0.0
-MOBILE_INVENTORY_CACHE_PATH = STRIX_HOME / "enterprise_projects" / "_interactive_shared" / "mobile_tool_inventory.json"
+MOBILE_INVENTORY_CACHE_PATH = STRIX_HOME / "ctf_projects" / "_interactive_shared" / "mobile_tool_inventory.json"
 
 
 def _probe_single_mobile_tool(item: tuple[str, dict[str, Any]]) -> tuple[str, dict[str, Any]]:
@@ -691,7 +691,7 @@ def _git_head(repo_dir: Path) -> str:
 
 def build_mobile_security_kb() -> dict[str, Any]:
     """
-    Build `$STRIX_HOME/external_knowledge/mobile_security_kb.db` (SQLite FTS5)
+    Build `$STRIX_CTF_HOME/external_knowledge/mobile_security_kb.db` (SQLite FTS5)
     from cloned OWASP MASVS v2.1 + OWASP MASTG + 24 structured methodologies + 24 Mobile CVEs,
     and seed Mobile CVEs into `knowledge/cve_cache.db` for `strix_cve_lookup`.
     """

@@ -33,6 +33,7 @@ import hashlib
 import hmac
 import json
 import math
+from pathlib import Path
 import re
 import threading
 import time
@@ -426,9 +427,9 @@ def _map_passive_signal_to_strix(cwe: str, vuln_class: str) -> dict[str, Any]:
 
 def analyze_http_exchange_passively(
     *,
-    method: str,
+    method: str = "GET",
     url: str,
-    request_headers: list[tuple[str, str]] | dict[str, str],
+    request_headers: list[tuple[str, str]] | dict[str, str] | None = None,
     request_body: str = "",
     status_code: int = 200,
     response_headers: list[tuple[str, str]] | dict[str, str] | None = None,
@@ -791,6 +792,122 @@ class SharedScanKnowledgeBase:
 
 
 GLOBAL_SCAN_KB = SharedScanKnowledgeBase()
+_HYDRATED_PROJECT_RUNS_LOCK = threading.Lock()
+_HYDRATED_PROJECT_RUNS: set[tuple[str, str]] = set()
+
+
+def hydrate_scan_kb_from_project_store(
+    store: Any | None,
+    scan_kb: SharedScanKnowledgeBase | None = None,
+) -> dict[str, Any]:
+    """
+    Read-only hydration of `SharedScanKnowledgeBase` (`GLOBAL_SCAN_KB`) from an existing
+    project store's captured domain intelligence, HTTP response headers/cookies, tech stack,
+    and validated HTTP findings (zero network I/O, idempotent per `(project_id, run_id)`).
+    """
+    kb = scan_kb if scan_kb is not None else GLOBAL_SCAN_KB
+    if store is None:
+        return kb.snapshot()
+    try:
+        proj = store.load_project() or {}
+    except Exception:
+        proj = {}
+    pid = str(proj.get("project_id") or "")
+    rid = str(store.get_active_run_id() if hasattr(store, "get_active_run_id") else "")
+    seed = str((proj.get("manifest") or {}).get("seed_url") or proj.get("seed_url") or "")
+    pdom = str((proj.get("manifest") or {}).get("primary_domain") or proj.get("primary_domain") or "").strip().lower()
+    host = (urllib.parse.urlparse(seed).hostname or pdom or "").strip().lower()
+    if not host and not pid:
+        return kb.snapshot()
+
+    cache_k = (pid, rid)
+    if kb is GLOBAL_SCAN_KB and pid:
+        with _HYDRATED_PROJECT_RUNS_LOCK:
+            if cache_k in _HYDRATED_PROJECT_RUNS and kb.snapshot()["hosts_tracked"] > 0:
+                return kb.snapshot()
+
+    di = {}
+    try:
+        di = (
+            (store.load_run_dataset(rid, "nexus_domain_intelligence", None) if (rid and hasattr(store, "load_run_dataset")) else None)
+            or store.load_dataset("nexus_domain_intelligence", {})
+            or {}
+        )
+    except Exception:
+        di = {}
+    if not di and getattr(store, "project_dir", None):
+        ws_di = Path(store.project_dir) / "workspace_inject" / "domain_intelligence.json"
+        if ws_di.is_file():
+            try:
+                di = json.loads(ws_di.read_text(encoding="utf-8", errors="ignore"))
+            except Exception:
+                di = {}
+
+    if isinstance(di, dict) and host:
+        techs = [str(t).strip() for t in (di.get("technologies") or di.get("cdn_waf") or []) if str(t).strip()]
+        if techs:
+            kb.record_tech_stack(host, techs)
+        live_hdrs = di.get("live_headers") if isinstance(di.get("live_headers"), dict) else {}
+        live_status = int(di.get("live_http_status") or 0)
+        if live_hdrs or live_status:
+            eff_url = seed if seed.startswith(("http://", "https://")) else f"https://{host}/"
+            res_p = analyze_http_exchange_passively(
+                url=eff_url,
+                method="GET",
+                request_headers={},
+                status_code=live_status or 200,
+                response_headers={str(k): str(v) for k, v in live_hdrs.items()},
+                response_body="",
+                record_in_kb=(kb is GLOBAL_SCAN_KB),
+            )
+            if kb is not GLOBAL_SCAN_KB:
+                for sig in (res_p.get("signals") or []):
+                    kb.record_vuln_signal(
+                        endpoint="/",
+                        vuln_class=str(sig.get("check_id") or "passive_header"),
+                        severity=str(sig.get("severity") or "info").lower(),
+                        confidence=int(sig.get("confidence") or 80),
+                        source="burp_ai_passive_intel",
+                        evidence=str(sig.get("title") or "")[:120],
+                    )
+        auth_surfs = [str(a).lower() for a in (di.get("auth_surfaces") or []) if a]
+        if auth_surfs or host:
+            kb.record_auth_info(
+                host,
+                has_session_cookies=any("cookie" in a or "session" in a or "login" in a for a in auth_surfs),
+                has_auth_header=any("bearer" in a or "jwt" in a or "oauth" in a or "auth" in a for a in auth_surfs),
+                has_api_key=any("api_key" in a or "apikey" in a or "x-api" in a for a in auth_surfs),
+            )
+
+    try:
+        p08 = (
+            (store.load_run_dataset(rid, "p08_validated_findings", None) if (rid and hasattr(store, "load_run_dataset")) else None)
+            or store.load_dataset("p08_validated_findings", {})
+            or {}
+        )
+    except Exception:
+        p08 = {}
+    for f in list((p08.get("all_findings") if isinstance(p08, dict) else None) or [])[:40]:
+        if not isinstance(f, dict):
+            continue
+        ep = str(f.get("endpoint") or f.get("affected_endpoint") or "/").strip() or "/"
+        sev = str(f.get("severity") or "info").lower()
+        vcls = str(f.get("methodology_id") or f.get("category") or f.get("cwe") or "passive_finding").strip()
+        title = str(f.get("title") or "")[:120]
+        if vcls and title:
+            kb.record_vuln_signal(
+                endpoint=ep if ep.startswith("/") else f"/{ep.split('/')[-1]}",
+                vuln_class=vcls,
+                severity=sev,
+                confidence=80,
+                source=f"project:{pid or 'active'}",
+                evidence=HttpPrivacyRedactor.apply(title, PrivacyMode.STRICT)["redacted_text"],
+            )
+
+    if kb is GLOBAL_SCAN_KB and pid:
+        with _HYDRATED_PROJECT_RUNS_LOCK:
+            _HYDRATED_PROJECT_RUNS.add(cache_k)
+    return kb.snapshot()
 
 
 class AiAccessRefusedError(RuntimeError):
@@ -843,6 +960,25 @@ class McpToolSecTierGate:
         "ctf_inspect_artifact_deep",
         "ctf_retrieve_",
         "ctf_status",
+        "ctf100_status",
+        "ctf100_query_",
+        "ctf100_re_pwn_triage",
+        "strix_mob_",
+        # Offline / local read-only 20-tool ecosystem static & KB analyzers (network probes stay APPROVAL_REQUIRED)
+        "strix_eco_semgrep_scan",
+        "strix_eco_bandit_sast",
+        "strix_eco_trivy_vuln_scan",
+        "strix_eco_osv_sca_scan",
+        "strix_eco_gitleaks_audit",
+        "strix_eco_trufflehog_audit",
+        "strix_eco_checkov_iac_scan",
+        "strix_eco_hadolint_dockerfile",
+        "strix_eco_kubesec_manifest",
+        "strix_eco_mobile_masvs_inspect",
+        "strix_eco_jwt_security_audit",
+        "strix_eco_sarif_correlate",
+        "strix_eco_mcp_security_audit",
+        "strix_eco_knowledge_navigator",
     )
 
     @classmethod
@@ -852,7 +988,7 @@ class McpToolSecTierGate:
             return SecTier.BLOCKED
         if tn.startswith(cls.READ_ONLY_PREFIXES):
             return SecTier.AUTO
-        if tn.startswith(("strix_", "ctf_")):
+        if tn.startswith(("strix_", "ctf_", "ctf100_")):
             return SecTier.APPROVAL_REQUIRED
         return SecTier.BLOCKED
 
@@ -869,19 +1005,42 @@ class McpToolSecTierGate:
 
     @classmethod
     def scrub_mcp_response(cls, resp: dict[str, Any], mode: PrivacyMode = PrivacyMode.BALANCED) -> dict[str, Any]:
-        """Scrub outbound MCP tool result content blocks via PRIV-05 HttpPrivacyRedactor."""
+        """Scrub outbound MCP tool result content blocks cleanly without corrupting JSON structure."""
         if not isinstance(resp, dict):
             return resp
         content = resp.get("content")
         if not isinstance(content, list):
             return resp
+
+        def _scrub_json_node(node: Any) -> Any:
+            if isinstance(node, str):
+                return HttpPrivacyRedactor.apply(node, mode).get("redacted_text", node)
+            if isinstance(node, list):
+                return [_scrub_json_node(x) for x in node]
+            if isinstance(node, dict):
+                return {k: _scrub_json_node(v) for k, v in node.items()}
+            return node
+
         changed = False
         new_content: list[Any] = []
         for item in content:
             if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"]:
-                red = HttpPrivacyRedactor.apply(item["text"], mode)
-                if red.get("redacted_text") != item["text"]:
-                    item = {**item, "text": red["redacted_text"]}
+                raw_txt = item["text"]
+                red_txt = raw_txt
+                s_strip = raw_txt.lstrip()
+                if s_strip.startswith(("{", "[")):
+                    try:
+                        parsed = json.loads(raw_txt)
+                        scrubbed = _scrub_json_node(parsed)
+                        cand_txt = json.dumps(scrubbed, indent=2)
+                        if scrubbed != parsed:
+                            red_txt = cand_txt
+                    except Exception:
+                        red_txt = HttpPrivacyRedactor.apply(raw_txt, mode).get("redacted_text", raw_txt)
+                else:
+                    red_txt = HttpPrivacyRedactor.apply(raw_txt, mode).get("redacted_text", raw_txt)
+                if red_txt != raw_txt:
+                    item = {**item, "text": red_txt}
                     changed = True
             new_content.append(item)
         return {**resp, "content": new_content} if changed else resp

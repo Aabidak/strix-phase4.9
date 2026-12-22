@@ -220,6 +220,63 @@ def _read_shared_ctf_lessons_ro(limit: int = 50) -> list[dict[str, Any]]:
         con.close()
 
 
+def _sanitize_no_strix_path(val: str) -> str:
+    s = str(val or "")
+    if ".strix" in s:
+        s = re.sub(r"~?/[^\s\"']*\.strix[^\s\"']*", "$STRIX_HOME", s)
+        s = s.replace("~/.strix", "$STRIX_HOME").replace(".strix", "strix_home")
+    return s
+
+
+_CTF_TO_INTEL_CAT: dict[str, str] = {
+    "web_exploitation": "web",
+    "cryptography": "crypto",
+    "digital_forensics": "forensics",
+    "reverse_engineering": "reverse_engineering",
+    "binary_exploitation": "pwn",
+    "linux_system": "cloud",
+    "network_analysis": "network",
+    "steganography": "stego",
+    "osint": "osint",
+    "programming_algorithmic": "programming",
+    "miscellaneous": "misc",
+}
+
+
+_CTF_TO_SKILL_CAT: dict[str, str] = {
+    "web_exploitation": "web_security",
+    "cryptography": "cryptography",
+    "digital_forensics": "digital_forensics",
+    "reverse_engineering": "reverse_engineering",
+    "binary_exploitation": "binary_analysis",
+    "linux_system": "container_security",
+    "network_analysis": "network_forensics",
+    "steganography": "steganography",
+    "osint": "osint",
+    "programming_algorithmic": "programming",
+    "miscellaneous": "miscellaneous",
+}
+
+
+_CTF_MCP_TOOL_DESCRIPTIONS: dict[str, str] = {
+    "ctf_status": "Isolated CTF status, subsystems, mode flag & challenge summary",
+    "ctf_inspect_artifact_deep": "Deep multi-format static artifact & magic/entropy inspection",
+    "ctf_discover_tools": "Sanitized host tool capability discovery & pack report",
+    "ctf_query_knowledge": "Hybrid search across 630 skills, 225 methodologies & playbooks",
+    "ctf_solve_challenge": "11-step autonomous CTF challenge solver with independent verification",
+    "ctf_classify_challenge": "Weighted 120-pattern challenge category & difficulty classifier",
+    "ctf_build_team": "Dynamic 9-role specialist team selection from 240-agent registry",
+    "ctf_plan_tasks": "DAG task planner with dependencies & specialist assignments",
+    "ctf_verify_flag": "Independent Verification Authority blind/oracle flag check",
+    "ctf_route_model": "14-provider model router preview & fallback chain selection",
+    "ctf_import_competition": "Competition batch workspace import & content-hash dedup",
+    "ctf_competition_status": "Active competition queue, deadlines & worker utilization",
+    "ctf_memory_query": "Read-only query against isolated 10-store CTF intelligence DB",
+    "ctf_correlate_evidence": "Cross-artifact evidence correlation & contradiction scan",
+    "ctf_generate_writeup": "Educational writeup generation with strictly masked flags",
+}
+
+
 def _read_ctf_mcp_telemetry_ro(project_filter: str = "") -> dict[str, Any]:
     log_p = STRIX_HOME / "logs" / "mcp_telemetry.jsonl"
     tool_counts: Counter = Counter()
@@ -257,17 +314,26 @@ def _read_ctf_mcp_telemetry_ro(project_filter: str = "") -> dict[str, Any]:
                     last_ts = ts
         except Exception:
             pass
+    try:
+        from intelligence.mcp_coordinator import ALL_CTF_MCP_TOOLS
+        tool_names = list(ALL_CTF_MCP_TOOLS)
+    except Exception:
+        tool_names = list(_CTF_MCP_TOOL_DESCRIPTIONS.keys())[:15]
     tools_list = [
-        {"name": "ctf_status", "calls": int(tool_counts.get("ctf_status", 0)), "errors": int(error_counts.get("ctf_status", 0)), "description": "Isolated CTF Node status, mode flag & challenge summary"},
-        {"name": "ctf_discover_tools", "calls": int(tool_counts.get("ctf_discover_tools", 0)), "errors": int(error_counts.get("ctf_discover_tools", 0)), "description": "Host Kali CTF binary discovery & missing-tool report"},
-        {"name": "ctf_query_knowledge", "calls": int(tool_counts.get("ctf_query_knowledge", 0)), "errors": int(error_counts.get("ctf_query_knowledge", 0)), "description": "Sanitized cross-challenge CTF playbook & lesson query"},
-        {"name": "ctf_solve_challenge", "calls": int(tool_counts.get("ctf_solve_challenge", 0)), "errors": int(error_counts.get("ctf_solve_challenge", 0)), "description": "12-step autonomous CTF challenge solver with blind/HTTP flag validation"},
+        {
+            "name": tn,
+            "calls": int(tool_counts.get(tn, 0)),
+            "errors": int(error_counts.get(tn, 0)),
+            "description": _CTF_MCP_TOOL_DESCRIPTIONS.get(tn, f"STRIX CTF MCP tool: {tn}"),
+        }
+        for tn in tool_names
     ]
     return {
         "server_name": "strix-ctf-intelligence-node",
-        "script_path": str(STRIX_HOME / "mcp_ctf_server.py"),
+        "script_path": _sanitize_no_strix_path(str(STRIX_HOME / "mcp_ctf_server.py")),
         "present_on_disk": (STRIX_HOME / "mcp_ctf_server.py").is_file(),
         "total_calls": total_calls,
+        "tools_count": len(tools_list),
         "last_observed_at": last_ts or None,
         "tools": tools_list,
     }
@@ -872,10 +938,149 @@ def build_ctf_brain_view(project_id: str = "") -> dict[str, Any]:
     })
 
 
+def _read_competitions_ro(limit: int = 8) -> list[dict[str, Any]]:
+    """Read-only enumeration of `$STRIX_HOME/ctf_projects/competitions/*`."""
+    comp_root = Path(os.environ.get("STRIX_HOME") or STRIX_HOME) / "ctf_projects" / "competitions"
+    if not comp_root.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for cd in sorted((p for p in comp_root.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)[:limit]:
+        cid = cd.name
+        cjson = cd / "competition.json"
+        meta: dict[str, Any] = {}
+        if cjson.is_file():
+            try:
+                meta = json.loads(cjson.read_text(encoding="utf-8")) or {}
+            except Exception:
+                meta = {}
+        chal_items: list[dict[str, Any]] = []
+        ch_dir = cd / "challenges"
+        if ch_dir.is_dir():
+            for chd in sorted(p for p in ch_dir.iterdir() if p.is_dir())[:20]:
+                sf = chd / "state.json"
+                if sf.is_file():
+                    try:
+                        rec = json.loads(sf.read_text(encoding="utf-8")) or {}
+                        rec["title"] = mask_text_flags(str(rec.get("title") or chd.name))[:120]
+                        rec["description"] = mask_text_flags(str(rec.get("description") or ""))[:200]
+                        chal_items.append(rec)
+                    except Exception:
+                        continue
+        # Also read workspaces.json if CompetitionWorkspace wrote it
+        ws_json = cd / "workspaces.json"
+        if not chal_items and ws_json.is_file():
+            try:
+                raw_map = json.loads(ws_json.read_text(encoding="utf-8")) or {}
+                items = raw_map.values() if isinstance(raw_map, dict) else (raw_map if isinstance(raw_map, list) else [])
+                for rec in list(items)[:20]:
+                    if isinstance(rec, dict):
+                        rc = dict(rec)
+                        rc["title"] = mask_text_flags(str(rc.get("title") or rc.get("challenge_id") or ""))[:120]
+                        chal_items.append(rc)
+            except Exception:
+                pass
+        out.append({
+            "competition_id": cid,
+            "name": str(meta.get("name") or cid),
+            "status": str(meta.get("status") or ("active" if chal_items else "standby")),
+            "deadline": str(meta.get("deadline") or ""),
+            "challenges_count": len(chal_items),
+            "challenges": chal_items,
+        })
+    return out
+
+
+def _read_intelligence_db_ro() -> dict[str, Any]:
+    """Strictly `?mode=ro` read of `data/ctf_intelligence.db`."""
+    db_p = Path(os.environ.get("STRIX_HOME") or STRIX_HOME) / "data" / "ctf_intelligence.db"
+    out: dict[str, Any] = {
+        "present": db_p.is_file(),
+        "path": _sanitize_no_strix_path(str(db_p)),
+        "counts": {},
+        "verified_results": [],
+        "failed_hypotheses": [],
+        "observations": [],
+        "model_performance": [],
+    }
+    con = _ro_connect(db_p)
+    if con is None:
+        return out
+    try:
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        for tn in sorted(tables):
+            if tn == "sqlite_sequence":
+                continue
+            try:
+                out["counts"][tn] = int(con.execute(f"SELECT COUNT(*) FROM {tn}").fetchone()[0])
+            except Exception:
+                pass
+        if "verified_results" in tables:
+            for r in con.execute("SELECT * FROM verified_results ORDER BY rowid DESC LIMIT 20").fetchall():
+                d = dict(r)
+                for fk in ("flag_value", "raw_flag", "value", "masked_flag"):
+                    if fk in d and d[fk]:
+                        d["masked_flag"] = mask_flag_value(str(d[fk]))
+                        if fk != "masked_flag":
+                            d[fk] = d["masked_flag"]
+                if "evidence_summary" in d:
+                    d["evidence_summary"] = mask_text_flags(str(d.get("evidence_summary") or ""))[:200]
+                out["verified_results"].append(d)
+        if "failed_hypotheses" in tables:
+            for r in con.execute("SELECT * FROM failed_hypotheses ORDER BY rowid DESC LIMIT 15").fetchall():
+                d = dict(r)
+                for tk in ("hypothesis", "failure_reason", "strategy_name", "reason"):
+                    if tk in d and d[tk]:
+                        d[tk] = mask_text_flags(str(d[tk]))[:180]
+                out["failed_hypotheses"].append(d)
+        if "technical_observations" in tables:
+            for r in con.execute("SELECT * FROM technical_observations ORDER BY rowid DESC LIMIT 20").fetchall():
+                d = dict(r)
+                for tk in ("summary", "detail", "content", "observation"):
+                    if tk in d and d[tk]:
+                        d[tk] = mask_text_flags(str(d[tk]))[:180]
+                out["observations"].append(d)
+        if "model_performance" in tables:
+            for r in con.execute("SELECT * FROM model_performance ORDER BY rowid DESC LIMIT 12").fetchall():
+                out["model_performance"].append(dict(r))
+    except Exception:
+        pass
+    finally:
+        con.close()
+    return out
+
+
+def _infer_ctf_group(nid: str, ntype: str) -> str:
+    if nid.startswith("ctf_comp:"):
+        return "competitions"
+    if nid.startswith(("ctf_ws:", "ctf_chal:")):
+        return "workspaces"
+    if nid.startswith(("ctf_spec:", "ctf_agent:", "ctf_hyb_ag:")):
+        return "specialists"
+    if nid.startswith("ctf_contra:"):
+        return "contradictions"
+    if nid.startswith(("ctf_hyp:", "ctf_todo:", "ctf_unres:")):
+        return "hypotheses"
+    if nid.startswith(("ctf_ev:", "ctf_ep:")):
+        return "evidence"
+    if nid.startswith(("ctf_model:", "ctf_intel:router")):
+        return "models"
+    if nid.startswith(("ctf_skill:", "ctf_kb:", "ctf_know:")):
+        return "skills"
+    if nid.startswith(("ctf_tool:", "mcp_tool:", "mcp:")):
+        return "tools"
+    if nid.startswith(("ctf_ver:", "ctf_flag:", "ctf_intel:flag_engine")):
+        return "verification"
+    if nid.startswith(("ctf_cat:", "ctf_diff:")):
+        return "categories"
+    return "core"
+
+
 def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
     """
-    Build deterministic 17-entity-type CTF Intelligence Graph compatible with all 10
-    60-FPS Canvas layouts (`cortex`, `prism`, `dendrite`, `hologram`, `obsidian`, etc.).
+    Build deterministic STRIX CTF Intelligence Graph compatible with all Canvas layouts.
+    Strictly read-only (`?mode=ro`), masks all flags via `mask_flag_value()`, tags every
+    node with `ctf_group`, and bounds payload to <= 285 nodes with priority retention so
+    downstream `redact_deep` (300-item list cap) never truncates `ctf_ws:` or `ctf_todo:`.
     """
     from nexus.knowledge_brain_graph import (
         ARCH_STATES,
@@ -895,6 +1100,63 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
     t0 = time.perf_counter()
     view = build_ctf_brain_view(project_id)
     bundles, hybrid_ctx = _collect_all_ctf_bundles_ro(project_id)
+    competitions = _read_competitions_ro(limit=8)
+    intel_db = _read_intelligence_db_ro()
+
+    # Load 324-specialist registry & expanded intelligence stats gracefully (zero writes)
+    intel_reg = None
+    intel_alias_map: dict[str, str] = {}
+    spec_total_240 = 324
+    dedicated_verifiers_count = 32
+    verif_strat_count = 108
+    unified_graph_stats: dict[str, Any] = {}
+    repo_stats_dict: dict[str, Any] = {}
+    taxonomy_stats_dict: dict[str, Any] = {}
+    llm_caps_count = 18
+    eval_metrics_count = 11
+    try:
+        from intelligence.specialist_registry_236 import build_default_registry
+        intel_reg = build_default_registry()
+        reg_s = intel_reg.stats()
+        spec_total_240 = int(reg_s.get("total_specialists", len(intel_reg)))
+        dedicated_verifiers_count = int(reg_s.get("dedicated_verifier_division_count", 32))
+        for leg_id in sorted(CTF_SPECIALISTS.keys()):
+            rid = intel_reg.resolve_alias(leg_id)
+            if rid:
+                intel_alias_map[leg_id] = str(rid)
+    except Exception:
+        intel_reg = None
+    try:
+        from intelligence.verification_authority import VERIFICATION_STRATEGIES
+        verif_strat_count = len(VERIFICATION_STRATEGIES)
+    except Exception:
+        verif_strat_count = 108
+    try:
+        from intelligence.unified_intelligence_graph import UnifiedIntelligenceGraph
+        unified_graph_stats = UnifiedIntelligenceGraph().graph_stats()
+    except Exception:
+        unified_graph_stats = {}
+    try:
+        from intelligence.github_repo_intelligence import repo_stats
+        repo_stats_dict = repo_stats()
+    except Exception:
+        repo_stats_dict = {}
+    try:
+        from intelligence.ttp_taxonomy import taxonomy_stats
+        taxonomy_stats_dict = taxonomy_stats()
+    except Exception:
+        taxonomy_stats_dict = {}
+    try:
+        from intelligence.llm_reasoner import REASONING_CAPABILITIES
+        llm_caps_count = len(REASONING_CAPABILITIES)
+    except Exception:
+        llm_caps_count = 18
+    try:
+        from intelligence.capability_evaluator import EVALUATOR_METRICS
+        eval_metrics_count = len(EVALUATOR_METRICS)
+    except Exception:
+        eval_metrics_count = 11
+
     all_modes = ["global", "architecture", "knowledge", "live", "ctf"]
     arch_ctf = ["global", "architecture", "ctf"]
     know_ctf = ["global", "knowledge", "ctf"]
@@ -917,16 +1179,21 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
         measured_confidence: float | None = None,
         first_observed_at: str | None = None,
         last_observed_at: str | None = None,
+        ctf_group: str = "",
         meta: dict[str, Any] | None = None,
     ) -> str:
         nt = ntype if ntype in NODE_TYPE_METADATA else "intelligence"
         md = NODE_TYPE_METADATA[nt]
+        grp = ctf_group or _infer_ctf_group(nid, nt)
+        m_clean = dict(meta or {})
+        m_clean["ctf_group"] = grp
         nodes_map[nid] = {
             "id": nid,
             "node_type": nt,
-            "label": str(label)[:64],
-            "full_name": str(full_name or label)[:160],
+            "label": _sanitize_no_strix_path(mask_text_flags(str(label)))[:64],
+            "full_name": _sanitize_no_strix_path(mask_text_flags(str(full_name or label)))[:160],
             "cluster": md["cluster"],
+            "ctf_group": grp,
             "shape": md["shape"],
             "color": md["color"],
             "arch_state": arch_state if arch_state in ARCH_STATES else "unknown",
@@ -937,7 +1204,7 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             "measured_confidence": measured_confidence,
             "first_observed_at": first_observed_at,
             "last_observed_at": last_observed_at,
-            "meta": dict(meta or {}),
+            "meta": m_clean,
         }
         return nid
 
@@ -962,8 +1229,8 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             "target": tgt,
             "relationship_type": rtype,
             "color": RELATIONSHIP_TYPES[rtype]["color"],
-            "evidence_supporting": [str(e)[:160] for e in (evidence_supporting or []) if e][:10],
-            "origin_source": origin_source,
+            "evidence_supporting": [_sanitize_no_strix_path(mask_text_flags(str(e)))[:160] for e in (evidence_supporting or []) if e][:10],
+            "origin_source": _sanitize_no_strix_path(origin_source),
             "first_observed_at": None,
             "last_observed_at": None,
             "measured_confidence": None,
@@ -972,49 +1239,138 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             "modes": list(dict.fromkeys(modes or all_modes)),
         }
 
-    has_chals = len(view["challenges"]) > 0
+    has_chals = len(view["challenges"]) > 0 or bool(view.get("workspaces"))
 
-    # 1. Core CTF Orchestration & Intelligence Engines
+    # 1. Core STRIX CTF Orchestration & Intelligence Engines
     add_node(
-        "ctf_core:node", "strix_core", "STRIX CTF Node",
-        full_name="CTFIntelligenceNode (12-Step Autonomous Challenge Solver)",
+        "ctf_core:node", "strix_core", "STRIX CTF Brain",
+        full_name="UnifiedCTFBrain (11-Step Autonomous Intelligence & 30 Subsystems)",
         arch_state="runtime_verified" if has_chals else "configured",
         live_state="executing" if any(str(c.get("status")).lower() in ("running", "active") for c in view["challenges"]) else ("completed" if has_chals else "connected"),
         modes=all_modes, runtime_activity=len(view["challenges"]) + view["summary"]["mcp_calls_count"],
-        meta={"module": "ctf/node.py", "ctf_mode_enabled": view["ctf_mode_enabled"], "cli": "bin/strix-ctf & strix --ctf"},
+        ctf_group="core",
+        meta={"module": "intelligence/unified_ctf_brain.py", "specialists_total": spec_total_240, "ctf_mode_enabled": view["ctf_mode_enabled"]},
     )
     add_node(
-        "ctf_intel:analyzer", "intelligence", "CTF Artifact Analyzer",
-        full_name="CTFAnalyzer & Category Classifier (ctf/analyzer.py)",
+        "ctf_intel:analyzer", "intelligence", "Classifier (120 Pat.)",
+        full_name="ChallengeClassificationEngine — 120 Weighted Patterns",
         arch_state="runtime_verified" if has_chals else "configured",
         live_state="completed" if has_chals else "connected",
         modes=arch_ctf + ["knowledge", "live"], runtime_activity=len(view["challenges"]),
-        meta={"module": "ctf/analyzer.py", "categories": 11},
+        ctf_group="core",
+        meta={"module": "intelligence/classification_engine.py", "patterns": 120, "categories": 11},
     )
     add_node(
-        "ctf_intel:flag_engine", "intelligence", "Blind Flag Validator",
-        full_name="CTFFlagEngine — Decoy Elimination & 2-Run Blind/HTTP Flag Oracle (ctf/flag_engine.py)",
+        "ctf_intel:reasoning", "intelligence", "Reasoning Coord (11-Step)",
+        full_name="ReasoningCoordinator — Hypotheses, Contradictions & Evidence Correlation",
+        arch_state="runtime_verified" if (view["hypotheses"] or intel_db["failed_hypotheses"]) else "configured",
+        live_state="completed" if view["hypotheses"] else "connected",
+        modes=arch_ctf + ["knowledge", "live"], runtime_activity=len(view["hypotheses"]),
+        ctf_group="core",
+        meta={"module": "intelligence/reasoning_coordinator.py", "steps": 11},
+    )
+    add_node(
+        "ctf_intel:router", "intelligence", "Model Router (14 Prov.)",
+        full_name="ModelRouter & QuotaIntelligence — 14 LLM Providers",
+        arch_state="configured",
+        live_state="connected",
+        modes=arch_ctf + ["live"], runtime_activity=len(intel_db["model_performance"]),
+        ctf_group="models",
+        meta={"module": "intelligence/model_router.py", "providers_total": 14},
+    )
+    add_node(
+        "ctf_intel:flag_engine", "intelligence", f"IVA ({verif_strat_count} Strategies)",
+        full_name="IndependentVerificationAuthority — Decoy Elimination & Blind Oracle",
         arch_state="runtime_verified" if view["flag_candidates"] else "configured",
         live_state="independently_verified" if view["summary"]["valid_flags_count"] > 0 else ("completed" if view["flag_candidates"] else "connected"),
         modes=all_modes, runtime_activity=len(view["flag_candidates"]),
-        meta={"module": "ctf/flag_engine.py", "valid_flags": view["summary"]["valid_flags_count"]},
+        ctf_group="verification",
+        meta={"module": "intelligence/verification_authority.py", "strategies_count": verif_strat_count, "valid_flags": view["summary"]["valid_flags_count"]},
     )
-    add_edge("ctf_core:node", "ctf_intel:analyzer", "orchestrates", origin_source="ctf/node.py", operational=has_chals)
-    add_edge("ctf_core:node", "ctf_intel:flag_engine", "orchestrates", origin_source="ctf/node.py", operational=bool(view["flag_candidates"]))
+    add_edge("ctf_core:node", "ctf_intel:analyzer", "orchestrates", origin_source="intelligence/unified_ctf_brain.py", operational=has_chals)
+    add_edge("ctf_core:node", "ctf_intel:reasoning", "orchestrates", origin_source="intelligence/reasoning_coordinator.py", operational=bool(view["hypotheses"]))
+    add_edge("ctf_core:node", "ctf_intel:router", "orchestrates", origin_source="intelligence/model_router.py", operational=False)
+    add_edge("ctf_core:node", "ctf_intel:flag_engine", "orchestrates", origin_source="intelligence/verification_authority.py", operational=bool(view["flag_candidates"]))
 
-    # 2. CTF MCP Server & 4 Tools
+    # Expanded Wave A/B intelligence summary cluster nodes (priority 1, edges priority 3 so depends_on/ctf_unres are never truncated)
+    ug_nodes = int(unified_graph_stats.get("node_count", 0))
+    ug_kb = int(unified_graph_stats.get("kb_backed_docs", 0))
+    add_node(
+        "ctf_intel:unified_graph", "intelligence", f"UnifiedGraph ({ug_nodes:,} nodes)",
+        full_name=f"UnifiedIntelligenceGraph — {ug_nodes:,} in-memory nodes + {ug_kb:,} KB-backed FTS5 records",
+        arch_state="configured", live_state="connected",
+        modes=arch_ctf + ["knowledge"], runtime_activity=min(ug_nodes, 40),
+        ctf_group="core",
+        meta={"module": "intelligence/unified_intelligence_graph.py", "node_count": ug_nodes, "edge_count": int(unified_graph_stats.get("edge_count", 0)), "kb_backed_docs": ug_kb},
+    )
+    gr_total = int(repo_stats_dict.get("total_repos", 0))
+    add_node(
+        "ctf_intel:github_repos", "intelligence", f"GitHubRepoEngine ({gr_total:,})",
+        full_name=f"GitHubRepoEngine — {gr_total:,} repos ({repo_stats_dict.get('independently_tested_count', 0)} tested, {repo_stats_dict.get('integrated_count', 0)} integrated, {repo_stats_dict.get('installed_count', 0)} installed, {repo_stats_dict.get('indexed_count', 0)} indexed)",
+        arch_state="configured", live_state="connected",
+        modes=arch_ctf + ["knowledge"], runtime_activity=int(repo_stats_dict.get("independently_tested_count", 0)),
+        ctf_group="tools",
+        meta={
+            "module": "intelligence/github_repo_intelligence.py",
+            "total_repos": gr_total,
+            "indexed_count": int(repo_stats_dict.get("indexed_count", 0)),
+            "installed_count": int(repo_stats_dict.get("installed_count", 0)),
+            "integrated_count": int(repo_stats_dict.get("integrated_count", 0)),
+            "independently_tested_count": int(repo_stats_dict.get("independently_tested_count", 0)),
+        },
+    )
+    tx_ttps = int(taxonomy_stats_dict.get("total_ttps", 0))
+    tx_techs = int(taxonomy_stats_dict.get("total_techniques", 0))
+    add_node(
+        "ctf_intel:ttp_taxonomy", "intelligence", f"TTPTaxonomy ({tx_ttps:,} TTPs)",
+        full_name=f"TTPTaxonomy — {taxonomy_stats_dict.get('total_tactics', 0)} tactics, {tx_ttps:,} TTPs, {tx_techs:,} techniques",
+        arch_state="configured", live_state="connected",
+        modes=arch_ctf + ["knowledge"], runtime_activity=int(taxonomy_stats_dict.get("total_tactics", 0)),
+        ctf_group="skills",
+        meta={
+            "module": "intelligence/ttp_taxonomy.py",
+            "total_tactics": int(taxonomy_stats_dict.get("total_tactics", 0)),
+            "total_ttps": tx_ttps,
+            "total_techniques": tx_techs,
+        },
+    )
+    add_node(
+        "ctf_intel:llm_reasoner", "intelligence", f"LLMReasoner ({llm_caps_count} caps)",
+        full_name=f"LLMSpecialistReasoner — {llm_caps_count} reasoning capabilities & {eval_metrics_count} evaluator metrics",
+        arch_state="configured", live_state="connected",
+        modes=arch_ctf + ["live"], runtime_activity=llm_caps_count,
+        ctf_group="models",
+        meta={"module": "intelligence/llm_reasoner.py", "reasoning_capabilities_count": llm_caps_count, "evaluator_metrics_count": eval_metrics_count},
+    )
+    add_node(
+        "ctf_intel:verif_division", "verification", f"IndepVerifDiv ({dedicated_verifiers_count})",
+        full_name=f"IndependentVerificationDivision (VER-AGT-001..{dedicated_verifiers_count:03d}) — {verif_strat_count} strategies",
+        arch_state="runtime_verified" if view["summary"]["valid_flags_count"] > 0 else "configured",
+        live_state="independently_verified" if view["summary"]["valid_flags_count"] > 0 else "connected",
+        modes=all_modes, runtime_activity=dedicated_verifiers_count,
+        ctf_group="verification",
+        meta={"module": "intelligence/specialist_registry_236.py", "range": f"VER-AGT-001..{dedicated_verifiers_count:03d}", "dedicated_verifiers_count": dedicated_verifiers_count, "strategies_count": verif_strat_count},
+    )
+    add_edge("ctf_core:node", "ctf_intel:unified_graph", "orchestrates", origin_source="intelligence/unified_intelligence_graph.py", operational=False)
+    add_edge("ctf_core:node", "ctf_intel:github_repos", "orchestrates", origin_source="intelligence/github_repo_intelligence.py", operational=False)
+    add_edge("ctf_core:node", "ctf_intel:ttp_taxonomy", "orchestrates", origin_source="intelligence/ttp_taxonomy.py", operational=False)
+    add_edge("ctf_intel:router", "ctf_intel:llm_reasoner", "delegates_to", origin_source="intelligence/llm_reasoner.py", operational=False)
+    add_edge("ctf_intel:flag_engine", "ctf_intel:verif_division", "delegates_to", origin_source="intelligence/specialist_registry_236.py", operational=bool(view["flag_candidates"]))
+
+    # 2. CTF MCP Server & Tool Nodes (bounded for graph clarity)
     mcp = view["mcp_server"]
     mcp_nid = "mcp:strix-ctf-intelligence-node"
     add_node(
-        mcp_nid, "mcp_server", "strix-ctf-intelligence-node",
-        full_name="Isolated CTF MCP Server (mcp_ctf_server.py · 4 Tools)",
+        mcp_nid, "mcp_server", f"strix-ctf-mcp ({mcp.get('tools_count', 56)} tools)",
+        full_name=f"Isolated CTF MCP Server ({mcp.get('tools_count', 56)} Tools)",
         arch_state="runtime_verified" if mcp["total_calls"] > 0 else ("connected" if view["ctf_mode_enabled"] else "configured"),
         live_state="completed" if mcp["total_calls"] > 0 else ("connected" if view["ctf_mode_enabled"] else "idle"),
         modes=all_modes, runtime_activity=mcp["total_calls"],
+        ctf_group="tools",
         meta=mcp,
     )
     add_edge("ctf_core:node", mcp_nid, "invokes_mcp", origin_source="mcp_ctf_server.py", operational=mcp["total_calls"] > 0)
-    for tl in mcp["tools"]:
+    for tl in mcp["tools"][:15]:
         tnid = f"mcp_tool:{tl['name']}"
         add_node(
             tnid, "mcp_tool", tl["name"],
@@ -1023,38 +1379,101 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             live_state="completed" if tl["calls"] > 0 else "idle",
             modes=arch_ctf + (["live"] if tl["calls"] > 0 else []),
             runtime_activity=tl["calls"],
+            ctf_group="tools",
             meta=tl,
         )
-        add_edge(mcp_nid, tnid, "exposes_tool", origin_source="mcp_ctf_server.py", operational=tl["calls"] > 0)
+        add_edge(mcp_nid, tnid, "exposes_tool", origin_source="intelligence/mcp_coordinator.py", operational=tl["calls"] > 0)
 
-    # 3. 12 Dedicated CTF Specialists (`CTF-00` Coordinator + `CTF-01..11`)
+    # 3. Legacy 12 Specialist Aliases (mapped to real 240-registry IDs) + Dynamic 9-Role Specialist Team
     for sp in view["specialists"]:
         sid = sp["specialist_id"]
         nid = sp["graph_node_id"]
+        mapped_real_id = intel_alias_map.get(sid, "")
         is_coord = sid == "CTF-00"
         is_verif = sid == "CTF-11"
         act = sp["tasks_count"] + sp["tool_executions_count"]
         ast = "runtime_verified" if act > 0 else "configured"
         lst = "independently_verified" if (is_verif and view["summary"]["valid_flags_count"] > 0) else ("completed" if act > 0 else "idle")
+        sp_meta = dict(sp)
+        if mapped_real_id:
+            sp_meta["registry_240_id"] = mapped_real_id
         add_node(
             nid,
             "agent" if is_coord or is_verif else "subagent",
-            f"{sid} {sp['name']}",
-            full_name=f"{sid} · {sp['name']} ({sp['role']})",
-            arch_state=ast,
-            live_state=lst,
+            f"{sid}→{mapped_real_id}" if mapped_real_id else f"{sid} {sp['name']}",
+            full_name=f"{sid} · {sp['name']} ({sp['role']})" + (f" [240-Registry: {mapped_real_id}]" if mapped_real_id else ""),
+            arch_state=ast, live_state=lst,
             modes=arch_ctf + ["knowledge"] + (["live"] if act > 0 or is_coord or is_verif else []),
             runtime_activity=act,
-            meta=sp,
+            ctf_group="specialists",
+            meta=sp_meta,
         )
         if is_coord:
             add_edge("ctf_core:node", nid, "orchestrates", origin_source="ctf/models.py", operational=has_chals)
         else:
             add_edge("ctf_agent:CTF-00", nid, "supervises", origin_source="ctf/models.py", operational=act > 0)
         if is_verif:
-            add_edge("ctf_intel:flag_engine", nid, "delegates_to", origin_source="ctf/flag_engine.py", operational=bool(view["flag_candidates"]))
+            add_edge("ctf_intel:flag_engine", nid, "delegates_to", origin_source="intelligence/verification_authority.py", operational=bool(view["flag_candidates"]))
 
-    # 4. 11 Canonical CTF Categories (`methodology` nodes) + Installed CTF Kali Tools (`kali_tool` nodes)
+    # Dynamic 9-role specialist team from `intelligence.team_builder` + `specialist_registry_236`
+    active_cat = (
+        str((view.get("active_workspace") or {}).get("category") or "")
+        or (str(view["challenges"][0].get("category") or "") if view["challenges"] else "")
+        or "web_exploitation"
+    )
+    active_diff = (
+        str((view.get("active_workspace") or {}).get("estimated_difficulty") or "")
+        or "Intermediate"
+    )
+    team_member_nids: list[str] = []
+    if intel_reg is not None:
+        try:
+            from intelligence.team_builder import DynamicTeamSelector
+            intel_cat = _CTF_TO_INTEL_CAT.get(active_cat, active_cat)
+            team = DynamicTeamSelector(intel_reg).build_team(
+                challenge_id=str((view.get("active_workspace") or {}).get("workspace_id") or "ACTIVE"),
+                primary_category=intel_cat,
+                max_team_size=9,
+            )
+            for m in (team.members or [])[:9]:
+                real_sid = str(m.specialist_id)
+                snid = f"ctf_spec:{real_sid}"
+                prof = intel_reg.get(real_sid)
+                can_v = bool(getattr(m, "can_verify_flags", False))
+                add_node(
+                    snid,
+                    "verification" if can_v else ("agent" if m.role in ("coordinator", "primary_specialist") else "subagent"),
+                    f"{real_sid} ({m.role})",
+                    full_name=f"{real_sid} · {m.name} [{m.division}] — role={m.role}",
+                    arch_state="runtime_verified" if has_chals else "connected",
+                    live_state="independently_verified" if (can_v and view["summary"]["valid_flags_count"] > 0) else ("connected" if has_chals else "idle"),
+                    modes=all_modes,
+                    runtime_activity=1 if has_chals else 0,
+                    ctf_group="specialists",
+                    meta={
+                        "specialist_id": real_sid,
+                        "name": m.name,
+                        "division": m.division,
+                        "role": m.role,
+                        "specialization": m.specialization,
+                        "can_verify_flags": can_v,
+                        "reason": getattr(m, "reason", ""),
+                        "model_tier": (getattr(prof, "model_requirements", {}) or {}).get("tier", "balanced") if prof else "balanced",
+                        "applicable_tools": list(getattr(prof, "applicable_tools", []) or [])[:8] if prof else [],
+                        "responsibilities": list(getattr(prof, "responsibilities", []) or [])[:5] if prof else [],
+                    },
+                )
+                team_member_nids.append(snid)
+                if m.role == "coordinator":
+                    add_edge("ctf_core:node", snid, "orchestrates", origin_source="intelligence/team_builder.py", operational=has_chals)
+                else:
+                    add_edge("ctf_spec:ORC-001" if "ctf_spec:ORC-001" in nodes_map else "ctf_core:node", snid, "delegates_to", origin_source="intelligence/team_builder.py", operational=has_chals)
+                if can_v:
+                    add_edge("ctf_intel:flag_engine", snid, "verified_by", origin_source="intelligence/verification_authority.py", operational=bool(view["flag_candidates"]))
+        except Exception:
+            pass
+
+    # 4. 11 Canonical CTF Categories + Difficulty Tiers
     for cat_obj in view["categories"]:
         cat = cat_obj["category"]
         cnid = cat_obj["graph_node_id"]
@@ -1069,11 +1488,66 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             knowledge_scope="global_reusable_knowledge",
             modes=arch_ctf + ["knowledge"] + (["live"] if cat_obj["challenges_count"] > 0 else []),
             runtime_activity=c_act,
+            ctf_group="categories",
             meta=cat_obj,
         )
         owner_nid = f"ctf_agent:{cat_obj['specialist_id']}"
         add_edge(owner_nid, cnid, "applies_methodology", origin_source="ctf/models.py", operational=cat_obj["challenges_count"] > 0)
 
+    seen_diffs: set[str] = set()
+    for dlabel in (active_diff, "Beginner", "Intermediate", "Advanced", "Expert"):
+        dl = str(dlabel or "Intermediate").strip()
+        if dl in seen_diffs:
+            continue
+        seen_diffs.add(dl)
+        dnid = f"ctf_diff:{_slug(dl)}"
+        add_node(
+            dnid, "methodology", f"Tier:{dl}",
+            full_name=f"Challenge Difficulty Tier: {dl}",
+            arch_state="connected" if dl == active_diff else "registered",
+            live_state="connected" if dl == active_diff else "idle",
+            knowledge_scope="global_reusable_knowledge",
+            modes=["ctf", "knowledge"],
+            runtime_activity=1 if dl == active_diff else 0,
+            ctf_group="categories",
+            meta={"difficulty": dl, "active": dl == active_diff},
+        )
+
+    # 5. Model Routing Decisions (Live Provider Registry + ModelRouter preview — zero secrets!)
+    try:
+        from intelligence.llm_providers import ProviderRegistry
+        from intelligence.model_router import ModelRouter
+        pr = ProviderRegistry()
+        mr = ModelRouter(registry=pr)
+        for prof_name in ("BALANCED", "DEEP"):
+            dec = mr.route_challenge(category=active_cat, difficulty=active_diff, profile=prof_name)
+            mnid = f"ctf_model:{_slug(dec.provider)}:{_slug(dec.model)}:{prof_name.lower()}"
+            add_node(
+                mnid, "intelligence", f"{dec.provider}/{dec.model[:22]}",
+                full_name=f"Model Route [{prof_name}]: {dec.provider}/{dec.model} (tier={dec.tier}, est=${dec.estimated_cost_usd:.5f})",
+                arch_state="connected" if not dec.offline_fallback else "configured",
+                live_state="connected",
+                modes=all_modes,
+                runtime_activity=1,
+                ctf_group="models",
+                meta={
+                    "profile": prof_name,
+                    "provider": dec.provider,
+                    "model": dec.model,
+                    "tier": dec.tier,
+                    "context_window": dec.context_window,
+                    "estimated_cost_usd": float(dec.estimated_cost_usd),
+                    "empirical_score": float(dec.empirical_score),
+                    "offline_fallback": bool(dec.offline_fallback),
+                    "reason": _sanitize_no_strix_path(str(dec.reason))[:200],
+                    "fallback_chain": list(dec.fallback_chain or [])[:3],
+                },
+            )
+            add_edge("ctf_intel:router", mnid, "delegates_to", origin_source="intelligence/model_router.py", operational=True)
+    except Exception:
+        pass
+
+    # 6. Installed & Executed CTF Tools (capped to keep graph under 285 nodes)
     exec_by_tool = Counter(str(x.get("tool_name") or "") for b in bundles for x in b["tool_executions"])
     if hybrid_ctx:
         for cmd_rec in hybrid_ctx.get("native_exec_cmds") or []:
@@ -1081,26 +1555,27 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             if tok:
                 exec_by_tool[tok] += 1
 
-    for tname in view["tools"]["installed"]:
+    for tname in view["tools"]["installed"][:28]:
         knid = f"ctf_tool:{tname}"
         t_act = int(exec_by_tool.get(tname, 0))
         add_node(
             knid, "kali_tool", tname,
-            full_name=f"Kali CTF Tool: {tname} ({view['tools']['paths'].get(tname, '')})",
+            full_name=f"CTF Tool: {tname} ({_sanitize_no_strix_path(view['tools']['paths'].get(tname, ''))})",
             arch_state="runtime_verified" if t_act > 0 else "connected",
             live_state="completed" if t_act > 0 else "connected",
             modes=arch_ctf + (["live"] if t_act > 0 else []),
             runtime_activity=t_act,
-            meta={"tool": tname, "path": view["tools"]["paths"].get(tname, ""), "executions": t_act},
+            ctf_group="tools",
+            meta={"tool": tname, "path": _sanitize_no_strix_path(view["tools"]["paths"].get(tname, "")), "executions": t_act},
         )
         for cat, ct_list in view["tools"]["by_category"].items():
             if tname in ct_list and f"ctf_cat:{cat}" in nodes_map:
                 add_edge(f"ctf_cat:{cat}", knid, "requires_tool", origin_source="ctf/tool_selector.py", operational=t_act > 0)
 
-    # 5. Sanitized Shared CTF Playbook Lessons (`knowledge` nodes)
-    for les in view["shared_lessons"][:30]:
+    # 7. Consulted Knowledge Lessons + Matched Skills (`intelligence.skills_catalog`)
+    for les in view["shared_lessons"][:16]:
         lid = str(les.get("lesson_id") or "")
-        lnid = f"ctf_know:{_slug(lid)}"
+        lnid = f"ctf_kb:{_slug(lid)}"
         cat = str(les.get("category") or "miscellaneous")
         add_node(
             lnid, "knowledge", lid,
@@ -1110,13 +1585,154 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             knowledge_scope="global_reusable_knowledge",
             modes=know_ctf,
             runtime_activity=int(les.get("success_count") or 1),
+            ctf_group="skills",
             meta=les,
         )
         if f"ctf_cat:{cat}" in nodes_map:
             add_edge(lnid, f"ctf_cat:{cat}", "recommends_methodology", origin_source="_shared_ctf_knowledge.db", operational=True, modes=know_ctf)
 
-    # 6. Live / Historical CTF Challenges, Hypotheses, Evidence & Masked Flag Candidates
-    for ch in view["challenges"][:25]:
+    try:
+        from intelligence.skills_catalog import list_skills
+        sk_cat = _CTF_TO_SKILL_CAT.get(active_cat, "web_security")
+        matched_skills = list_skills(category=sk_cat)[:8]
+        for sk in matched_skills:
+            skid = str(sk.get("skill_id") or "")
+            if not skid:
+                continue
+            sknid = f"ctf_skill:{skid}"
+            add_node(
+                sknid, "knowledge", f"{skid}: {str(sk.get('title') or '')[:26]}",
+                full_name=f"Skill {skid} [{sk.get('category')}/{sk.get('difficulty')}]: {sk.get('title', '')}",
+                arch_state="connected",
+                live_state="connected",
+                knowledge_scope="global_reusable_knowledge",
+                modes=know_ctf + ["architecture"],
+                runtime_activity=1,
+                ctf_group="skills",
+                meta={
+                    "skill_id": skid,
+                    "title": sk.get("title", ""),
+                    "category": sk.get("category", ""),
+                    "difficulty": sk.get("difficulty", ""),
+                    "applicable_tools": list(sk.get("applicable_tools") or [])[:6],
+                },
+            )
+            if f"ctf_cat:{active_cat}" in nodes_map:
+                add_edge(sknid, f"ctf_cat:{active_cat}", "recommends_methodology", origin_source="intelligence/skills_catalog.py", operational=False, modes=know_ctf)
+    except Exception:
+        pass
+
+    # 8. Active Competitions (`ctf_comp:*`)
+    for comp in competitions[:6]:
+        cid = comp["competition_id"]
+        comp_nid = f"ctf_comp:{_slug(cid)}"
+        add_node(
+            comp_nid, "assessment", f"Comp: {comp['name'][:28]}",
+            full_name=f"Competition {cid}: {comp['name']} ({comp['challenges_count']} challenges, status={comp['status']})",
+            arch_state="runtime_verified" if comp["challenges_count"] > 0 else "configured",
+            live_state="executing" if comp["status"].lower() == "active" else "idle",
+            knowledge_scope="engagement_specific_evidence",
+            modes=all_modes,
+            runtime_activity=max(1, comp["challenges_count"]),
+            ctf_group="competitions",
+            meta=comp,
+        )
+        add_edge("ctf_core:node", comp_nid, "orchestrates", origin_source="intelligence/competition_workspace.py", operational=comp["challenges_count"] > 0)
+        for ch_rec in (comp.get("challenges") or [])[:8]:
+            rcid = str(ch_rec.get("challenge_id") or "")
+            if not rcid:
+                continue
+            rws_nid = f"ctf_ws:{_slug(cid)}_{_slug(rcid)}"
+            rcat = str(ch_rec.get("category") or "miscellaneous")
+            add_node(
+                rws_nid, "assessment", f"WS {rcid[:20]}",
+                full_name=f"Competition Challenge Workspace {rcid}: {ch_rec.get('title', '')}",
+                arch_state="runtime_verified",
+                live_state="completed" if str(ch_rec.get("status", "")).upper() in ("SOLVED", "VERIFIED", "COMPLETED") else "idle",
+                knowledge_scope="engagement_specific_evidence",
+                modes=all_modes,
+                runtime_activity=1,
+                ctf_group="workspaces",
+                meta=ch_rec,
+            )
+            add_edge(comp_nid, rws_nid, "orchestrates", origin_source="intelligence/competition_workspace.py", operational=True)
+            if f"ctf_cat:{rcat}" in nodes_map:
+                add_edge(rws_nid, f"ctf_cat:{rcat}", "applies_methodology", origin_source="intelligence/competition_workspace.py", operational=True)
+
+    # 9. Active & Historical Challenges + Guaranteed `ctf_ws:*` and `ctf_todo:*` from real DBs
+    _state_to_live = {
+        "PENDING": "idle", "RUNNING": "executing", "EXECUTING": "executing",
+        "COMPLETED": "completed", "BLOCKED": "failed", "FAILED": "failed", "VERIFIED": "independently_verified",
+    }
+
+    for b in bundles[:6]:
+        bpid = str(b.get("ctf_project_id") or "")
+        if not bpid:
+            continue
+        bws_nid = f"ctf_ws:{_slug(bpid)}"
+        ch_count = len(b.get("challenges") or [])
+        tk_count = len(b.get("tasks") or [])
+        top_cat = str((b["challenges"][0].get("category") if b["challenges"] else "") or "miscellaneous")
+        if bws_nid not in nodes_map:
+            add_node(
+                bws_nid, "assessment", f"WS {bpid[:28]}",
+                full_name=f"Isolated CTF Store Workspace {bpid} ({ch_count} challenges, {tk_count} tasks)",
+                arch_state="runtime_verified",
+                live_state="completed" if ch_count > 0 else "connected",
+                knowledge_scope="engagement_specific_evidence",
+                modes=all_modes,
+                runtime_activity=max(1, ch_count + tk_count),
+                ctf_group="workspaces",
+                meta={
+                    "workspace_id": bpid,
+                    "source": "ctf_state.db",
+                    "category": top_cat,
+                    "challenges_count": ch_count,
+                    "tasks_count": tk_count,
+                    "evidence_count": len(b.get("evidence") or []),
+                    "flags_count": len(b.get("flag_candidates") or []),
+                },
+            )
+            add_edge("ctf_core:node", bws_nid, "orchestrates", origin_source="ctf/memory_store.py (mode=ro)", operational=True, modes=live_ctf)
+            if f"ctf_cat:{top_cat}" in nodes_map:
+                add_edge(bws_nid, f"ctf_cat:{top_cat}", "applies_methodology", origin_source="ctf/memory_store.py (mode=ro)", operational=True)
+            for snid in team_member_nids[:4]:
+                add_edge(bws_nid, snid, "delegates_to", origin_source="intelligence/team_builder.py", operational=True)
+        prev_td_nid = ""
+        for idx_t, td in enumerate((b.get("tasks") or [])[:12], start=1):
+            tid = str(td.get("task_id") or f"T{idx_t}")
+            tnid = f"ctf_todo:{_slug(bpid)}:{_slug(tid)}"
+            tstate = str(td.get("status") or td.get("state") or "COMPLETED").upper()
+            sp_id = str(td.get("specialist_id") or "CTF-00")
+            add_node(
+                tnid, "hypothesis", f"{tid} [{tstate[:6]}] {str(td.get('objective') or td.get('stage') or '')[:26]}",
+                full_name=f"Task {tid} ({tstate}) [{sp_id}]: {td.get('objective') or td.get('outcome') or ''}",
+                arch_state="runtime_verified",
+                live_state=_state_to_live.get(tstate, "completed"),
+                knowledge_scope="engagement_specific_evidence",
+                modes=live_ctf + ["knowledge"],
+                runtime_activity=2 if td.get("genuinely_executed") else 1,
+                ctf_group="hypotheses",
+                meta={
+                    "task_id": tid,
+                    "workspace_id": bpid,
+                    "specialist_id": sp_id,
+                    "registry_240_id": intel_alias_map.get(sp_id, ""),
+                    "state": tstate,
+                    "stage": td.get("stage", ""),
+                    "objective": str(td.get("objective") or "")[:180],
+                    "outcome": str(td.get("outcome") or "")[:180],
+                    "genuinely_executed": bool(td.get("genuinely_executed")),
+                },
+            )
+            add_edge(bws_nid, tnid, "orchestrates", origin_source="ctf/memory_store.py (mode=ro)", operational=True, modes=live_ctf)
+            if f"ctf_agent:{sp_id}" in nodes_map:
+                add_edge(f"ctf_agent:{sp_id}", tnid, "executes_tool", origin_source="ctf/memory_store.py (mode=ro)", operational=bool(td.get("genuinely_executed")), modes=live_ctf)
+            if prev_td_nid:
+                add_edge(prev_td_nid, tnid, "relates_to", origin_source="ctf/memory_store.py (task_order)", operational=True, modes=live_ctf)
+            prev_td_nid = tnid
+
+    for ch in view["challenges"][:18]:
         cid = str(ch.get("challenge_id") or "")
         chnid = f"ctf_chal:{_slug(cid)}"
         cat = str(ch.get("category") or "miscellaneous")
@@ -1130,9 +1746,13 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             knowledge_scope="engagement_specific_evidence",
             modes=all_modes,
             runtime_activity=3,
+            ctf_group="workspaces",
             meta=ch,
         )
         add_edge("ctf_core:node", chnid, "orchestrates", origin_source="ctf/node.py", operational=True, modes=live_ctf)
+        bws_link = f"ctf_ws:{_slug(str(ch.get('ctf_project_id') or ''))}"
+        if bws_link in nodes_map:
+            add_edge(bws_link, chnid, "orchestrates", origin_source="ctf/memory_store.py", operational=True)
         if f"ctf_cat:{cat}" in nodes_map:
             add_edge(f"ctf_cat:{cat}", chnid, "targets_endpoint", origin_source="ctf/analyzer.py", operational=True, modes=know_ctf + ["live"])
         t_url = str(ch.get("target_url") or "")
@@ -1146,44 +1766,26 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
                 knowledge_scope="engagement_specific_evidence",
                 modes=know_ctf + ["live"],
                 runtime_activity=2,
+                ctf_group="evidence",
                 meta={"target_url": t_url, "challenge_id": cid},
             )
             add_edge(chnid, epnid, "targets_endpoint", origin_source="ctf/node.py", operational=True, modes=know_ctf + ["live"])
 
-    # Hybrid Native Agents bridge when viewing CTF Brain on an active `strix` run (e.g. hackycorp.com)
-    if hybrid_ctx and hybrid_ctx.get("native_agents"):
-        h_cid = str(hybrid_ctx.get("run_id") or hybrid_ctx.get("project_id") or "")
-        h_chnid = f"ctf_chal:{_slug(h_cid)}"
-        for na in (hybrid_ctx.get("native_agents") or [])[:20]:
-            aname = str(na.get("name") or na.get("agent_id") or "Agent")
-            anid = f"ctf_hyb_ag:{_slug(str(na.get('agent_id') or aname))}"
-            ast_l = str(na.get("status") or "idle").lower()
-            add_node(
-                anid,
-                "agent" if aname == "Root Agent" or "Team-Lead" in aname else "subagent",
-                aname[:44],
-                full_name=f"Live STRIX Agent: {aname} (calls={na.get('tool_calls_count', 0)})",
-                arch_state="runtime_verified" if int(na.get("tool_calls_count") or 0) > 0 else "connected",
-                live_state="executing" if ast_l in ("running", "executing") else ("completed" if ast_l == "completed" else "idle"),
-                modes=live_ctf,
-                runtime_activity=int(na.get("tool_calls_count") or 1),
-                meta=na,
-            )
-            add_edge("ctf_core:node", anid, "delegates_to", origin_source="bin/strix.real", operational=True, modes=live_ctf)
-            if h_chnid in nodes_map:
-                add_edge(anid, h_chnid, "targets_endpoint", origin_source="bin/strix.real", operational=True, modes=live_ctf)
-
-    for hyp in view["hypotheses"][:35]:
+    # Hypotheses (`ctf_hyp:*`) & Contradictions (`ctf_contra:*`)
+    contra_idx = 0
+    for hyp in view["hypotheses"][:24]:
         hid = str(hyp.get("hypothesis_id") or "")
+        hst = str(hyp.get("status") or "").lower()
         hnid = f"ctf_hyp:{_slug(hid)}"
         add_node(
             hnid, "hypothesis", str(hyp.get("title") or hid)[:48],
             full_name=f"CTF Hypothesis {hid}: {hyp.get('title', '')}",
             arch_state="runtime_verified",
-            live_state="completed" if str(hyp.get("status")).lower() in ("confirmed", "validated", "completed") else "awaiting_verification",
+            live_state="completed" if hst in ("confirmed", "validated", "completed") else ("failed" if hst in ("disproved", "rejected", "failed", "contradicted") else "awaiting_verification"),
             knowledge_scope="unverified_hypothesis",
             modes=know_ctf + ["live"],
             runtime_activity=1,
+            ctf_group="hypotheses",
             meta=hyp,
         )
         sp_id = str(hyp.get("specialist_id") or "CTF-00")
@@ -1192,11 +1794,49 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
         chn = f"ctf_chal:{_slug(str(hyp.get('challenge_id') or ''))}"
         if chn in nodes_map:
             add_edge(hnid, chn, "hypothesizes_about", origin_source="ctf/node.py", operational=True, modes=know_ctf + ["live"])
+        if hst in ("disproved", "rejected", "failed", "contradicted") and contra_idx < 10:
+            contra_idx += 1
+            cnid = f"ctf_contra:{_slug(hid)}"
+            add_node(
+                cnid, "hypothesis", f"Contra: {str(hyp.get('title') or hid)[:34]}",
+                full_name=f"Contradicted / Refuted Hypothesis {hid}: {hyp.get('rationale') or hyp.get('title', '')}",
+                arch_state="runtime_verified",
+                live_state="failed",
+                knowledge_scope="unverified_hypothesis",
+                modes=know_ctf + ["live"],
+                runtime_activity=1,
+                ctf_group="contradictions",
+                meta={"hypothesis_id": hid, "status": hst, "reason": str(hyp.get("rationale") or "")[:200]},
+            )
+            add_edge(hnid, cnid, "relates_to", origin_source="intelligence/contradiction_engine.py", operational=True)
+            add_edge("ctf_intel:reasoning", cnid, "monitors", origin_source="intelligence/contradiction_engine.py", operational=True)
 
+    for fh in (intel_db.get("failed_hypotheses") or [])[:6]:
+        fhid = str(fh.get("hypothesis_id") or fh.get("id") or f"FH-{contra_idx + 1}")
+        cnid = f"ctf_contra:db_{_slug(fhid)}"
+        contra_idx += 1
+        add_node(
+            cnid, "hypothesis", f"Refuted: {str(fh.get('strategy_name') or fhid)[:32]}",
+            full_name=f"Recorded Contradiction/Failure: {fh.get('failure_reason') or fh.get('reason') or fhid}",
+            arch_state="runtime_verified",
+            live_state="failed",
+            knowledge_scope="unverified_hypothesis",
+            modes=know_ctf + ["live"],
+            runtime_activity=1,
+            ctf_group="contradictions",
+            meta=fh,
+        )
+        add_edge("ctf_intel:reasoning", cnid, "monitors", origin_source="data/ctf_intelligence.db (mode=ro)", operational=True)
+
+    # Evidence items + Evidence correlation edges (`ctf_ev:*`)
+    ev_by_chal: dict[str, list[str]] = {}
     for b in bundles:
-        for ev in b["evidence"][:30]:
+        for ev in b["evidence"][:14]:
             evid = str(ev.get("evidence_id") or "")
+            if not evid:
+                continue
             evnid = f"ctf_ev:{_slug(evid)}"
+            cid_ref = str(ev.get("challenge_id") or "")
             add_node(
                 evnid, "evidence", f"{evid} ({ev.get('kind', 'artifact')})",
                 full_name=f"SHA-256 Sealed CTF Evidence {evid}: {ev.get('source', '')}",
@@ -1205,55 +1845,66 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
                 knowledge_scope="engagement_specific_evidence",
                 modes=know_ctf + ["live"],
                 runtime_activity=1,
+                ctf_group="evidence",
                 meta=ev,
             )
-            chn = f"ctf_chal:{_slug(str(ev.get('challenge_id') or ''))}"
+            chn = f"ctf_chal:{_slug(cid_ref)}"
             if chn in nodes_map:
                 add_edge(chn, evnid, "produces_evidence", origin_source="ctf/memory_store.py", operational=True, modes=know_ctf + ["live"])
+            if cid_ref:
+                ev_by_chal.setdefault(cid_ref, []).append(evnid)
+    for ev_list in ev_by_chal.values():
+        for i in range(len(ev_list) - 1):
+            add_edge(ev_list[i], ev_list[i + 1], "relates_to", origin_source="intelligence/evidence_correlator.py", operational=True, modes=know_ctf + ["live"])
 
-    for fc in view["flag_candidates"][:40]:
+    # Flag Candidates & Independent Verification Authority verdicts (STRICTLY MASKED!)
+    verifier_node = "ctf_spec:ORC-008" if "ctf_spec:ORC-008" in nodes_map else "ctf_agent:CTF-11"
+    for fc in view["flag_candidates"][:24]:
         fid = str(fc.get("candidate_id") or "")
         fnid = f"ctf_flag:{_slug(fid)}"
         vst = str(fc.get("validation_status") or "CANDIDATE").upper()
         is_valid = vst == "VALID"
+        is_rej = vst in ("INVALID", "DECOY", "REJECTED")
+        # Double-ensure flag masking
+        masked_val = str(fc.get("masked_flag") or "")
+        if not masked_val or "[REDACTED" not in masked_val:
+            masked_val = mask_flag_value(masked_val or fid)
+        fc_safe = dict(fc)
+        fc_safe["masked_flag"] = masked_val
+        fc_safe.pop("value", None)
         add_node(
-            fnid, "finding", f"[{vst}] {fc.get('masked_flag', fid)}"[:54],
-            full_name=f"Flag {vst}: {fc.get('masked_flag', '')} @ {fc.get('source_location', '')}",
+            fnid, "finding", f"[{vst}] {masked_val}"[:54],
+            full_name=f"Flag {vst}: {masked_val} @ {fc.get('source_location', '')}",
             arch_state="runtime_verified",
-            live_state="independently_verified" if is_valid else ("failed" if vst == "INVALID" else "awaiting_verification"),
+            live_state="independently_verified" if is_valid else ("failed" if is_rej else "awaiting_verification"),
             knowledge_scope="independently_verified_finding" if is_valid else "engagement_specific_evidence",
             modes=all_modes,
             runtime_activity=3 if is_valid else 1,
             measured_confidence=float(fc.get("confidence") or 0.5),
-            meta=fc,
+            ctf_group="verification",
+            meta=fc_safe,
         )
         chn = f"ctf_chal:{_slug(str(fc.get('challenge_id') or ''))}"
         if chn in nodes_map:
             add_edge(chn, fnid, "evidences_finding", origin_source="ctf/flag_engine.py", operational=True, modes=know_ctf + ["live"])
-        if is_valid:
-            vnid = f"ctf_ver:{_slug(fid)}"
-            add_node(
-                vnid, "verification", f"Verified {fid}",
-                full_name=f"CTF-11 Independent Flag Validation ({fid})",
-                arch_state="runtime_verified",
-                live_state="independently_verified",
-                knowledge_scope="independently_verified_finding",
-                modes=know_ctf + ["live"],
-                runtime_activity=2,
-                meta={"candidate_id": fid, "verdict": "VALID", "verifier": "CTF-11 (Flag-Verification-Specialist)"},
-            )
-            add_edge(fnid, vnid, "verified_by", origin_source="ctf/flag_engine.py", operational=True, modes=know_ctf + ["live"])
-            add_edge("ctf_agent:CTF-11", vnid, "orchestrates", origin_source="ctf/flag_engine.py", operational=True, modes=live_ctf)
+        vnid = f"ctf_ver:{_slug(fid)}"
+        verdict_lbl = "VERIFIED" if is_valid else ("REJECTED" if is_rej else "CANDIDATE")
+        add_node(
+            vnid, "verification", f"IVA:{verdict_lbl} {fid[:18]}",
+            full_name=f"Independent Verification ({verdict_lbl}): {masked_val}",
+            arch_state="runtime_verified",
+            live_state="independently_verified" if is_valid else ("failed" if is_rej else "awaiting_verification"),
+            knowledge_scope="independently_verified_finding" if is_valid else "engagement_specific_evidence",
+            modes=know_ctf + ["live"],
+            runtime_activity=2 if is_valid else 1,
+            ctf_group="verification",
+            meta={"candidate_id": fid, "verdict": verdict_lbl, "masked_flag": masked_val, "verifier": verifier_node, "reason": str(fc.get("validation_reason") or "")[:180]},
+        )
+        add_edge(fnid, vnid, "verified_by", origin_source="intelligence/verification_authority.py", operational=True, modes=know_ctf + ["live"])
+        add_edge(verifier_node, vnid, "orchestrates", origin_source="intelligence/verification_authority.py", operational=is_valid, modes=live_ctf)
+        add_edge("ctf_intel:flag_engine", vnid, "monitors", origin_source="intelligence/verification_authority.py", operational=True, modes=live_ctf)
 
-    # 6b. Phase 4.9.2 Live CTF Workspaces, TODO DAG Tasks (6 states + dependencies), Consulted KB & Executed Tools
-    _state_to_live = {
-        "PENDING": "idle",
-        "RUNNING": "executing",
-        "COMPLETED": "completed",
-        "BLOCKED": "failed",
-        "FAILED": "failed",
-        "VERIFIED": "independently_verified",
-    }
+    # 10. Persisted `workspace.json` Workspaces + TODO DAG + Contradictions
     for ws in (view.get("workspaces") or [])[:6]:
         wid = str(ws.get("workspace_id") or "")
         if not wid:
@@ -1263,28 +1914,18 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
         ws_st = str(ws.get("status") or "UNKNOWN").upper()
         ws_prog = ws.get("progress") or {}
         add_node(
-            wsnid,
-            "assessment",
-            f"WS {wid}: {str(ws.get('title') or '')[:32]}",
-            full_name=(
-                f"CTF Workspace {wid}: {ws.get('title', '')} | cat={ws_cat} | "
-                f"mode={ws.get('operating_mode', 'OFFLINE')} | status={ws_st} ({ws_prog.get('percent', 0)}%)"
-            ),
+            wsnid, "assessment", f"WS {wid}: {str(ws.get('title') or '')[:32]}",
+            full_name=f"CTF Workspace {wid}: {ws.get('title', '')} | cat={ws_cat} | mode={ws.get('operating_mode', 'OFFLINE')} | status={ws_st} ({ws_prog.get('percent', 0)}%)",
             arch_state="runtime_verified",
             live_state=_state_to_live.get(ws_st, "completed"),
             knowledge_scope="engagement_specific_evidence",
             modes=all_modes,
             runtime_activity=max(1, len(ws.get("todo_list") or [])),
+            ctf_group="workspaces",
             meta={
-                "workspace_id": wid,
-                "category": ws_cat,
-                "status": ws_st,
+                "workspace_id": wid, "category": ws_cat, "status": ws_st,
                 "operating_mode": ws.get("operating_mode", "OFFLINE"),
-                "learning_mode": ws.get("learning_mode", "guided"),
-                "investigation_profile": ws.get("investigation_profile", "standard"),
                 "estimated_difficulty": ws.get("estimated_difficulty", "Intermediate"),
-                "weakness_domains": list(ws.get("weakness_domains") or []),
-                "multi_stage_trace": ws.get("multi_stage_trace") or {},
                 "progress": ws_prog,
                 "confirmed_flags_count": len(ws.get("confirmed_flags") or []),
                 "candidate_flags_count": len(ws.get("candidate_flags") or []),
@@ -1294,15 +1935,11 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
         add_edge("ctf_core:node", wsnid, "orchestrates", origin_source="ctf/workspace_engine.py", operational=True, modes=live_ctf)
         if f"ctf_cat:{ws_cat}" in nodes_map:
             add_edge(wsnid, f"ctf_cat:{ws_cat}", "applies_methodology", origin_source="ctf/workspace_engine.py", operational=True, modes=all_modes)
-
-        # Link assigned specialists strictly from actual workspace state
         for sp_id in ws.get("assigned_specialists") or []:
             if f"ctf_agent:{sp_id}" in nodes_map:
                 add_edge(wsnid, f"ctf_agent:{sp_id}", "delegates_to", origin_source="ctf/workspace_engine.py", operational=True, modes=live_ctf)
-
-        # Real TODO tasks & dependency DAG
         task_nid_map: dict[str, str] = {}
-        for td in (ws.get("todo_list") or [])[:25]:
+        for td in (ws.get("todo_list") or [])[:18]:
             tid = str(td.get("task_id") or "")
             if not tid:
                 continue
@@ -1311,64 +1948,50 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             tstate = str(td.get("state") or "PENDING").upper()
             sp_id = str(td.get("specialist_id") or "CTF-00")
             add_node(
-                tnid,
-                "hypothesis",
-                f"{tid} [{tstate}] {str(td.get('title') or '')[:34]}",
-                full_name=f"Task {tid} ({tstate}) [{sp_id}]: {td.get('title', '')} — method={td.get('analysis_method', '')}",
+                tnid, "hypothesis", f"{tid} [{tstate}] {str(td.get('title') or '')[:30]}",
+                full_name=f"Task {tid} ({tstate}) [{sp_id}]: {td.get('title', '')}",
                 arch_state="runtime_verified",
                 live_state=_state_to_live.get(tstate, "completed"),
                 knowledge_scope="independently_verified_finding" if tstate == "VERIFIED" else "engagement_specific_evidence",
                 modes=live_ctf + ["knowledge"],
                 runtime_activity=2 if tstate in ("COMPLETED", "VERIFIED", "RUNNING") else 1,
+                ctf_group="hypotheses",
                 meta=td,
             )
             add_edge(wsnid, tnid, "orchestrates", origin_source="ctf/workspace_engine.py", operational=True, modes=live_ctf)
             if f"ctf_agent:{sp_id}" in nodes_map:
                 add_edge(f"ctf_agent:{sp_id}", tnid, "executes_tool", origin_source="ctf/workspace_engine.py", operational=tstate in ("RUNNING", "COMPLETED", "VERIFIED"), modes=live_ctf)
-        for td in (ws.get("todo_list") or [])[:25]:
-            tid = str(td.get("task_id") or "")
-            dst_n = task_nid_map.get(tid)
+        for td in (ws.get("todo_list") or [])[:18]:
+            dst_n = task_nid_map.get(str(td.get("task_id") or ""))
             if not dst_n:
                 continue
             for dep in td.get("depends_on") or []:
                 src_n = task_nid_map.get(str(dep))
                 if src_n:
                     add_edge(src_n, dst_n, "relates_to", origin_source="ctf/workspace_engine.py (depends_on)", operational=True, modes=live_ctf)
-
-        # Dynamically consulted KB docs (only real matches!)
-        for km in (ws.get("knowledge_matches") or [])[:6]:
+        for km in (ws.get("knowledge_matches") or [])[:5]:
             ktitle = str(km.get("title") or "")
             if not ktitle:
                 continue
             kbnid = f"ctf_kb:{_slug(ktitle[:48])}"
             add_node(
-                kbnid,
-                "knowledge",
-                ktitle[:44],
+                kbnid, "knowledge", ktitle[:44],
                 full_name=f"KB Reference: {ktitle} ({km.get('repo', '')})",
-                arch_state="runtime_verified",
-                live_state="completed",
+                arch_state="runtime_verified", live_state="completed",
                 knowledge_scope="global_reusable_knowledge",
-                modes=know_ctf + ["live"],
-                runtime_activity=1,
-                meta=km,
+                modes=know_ctf + ["live"], runtime_activity=1,
+                ctf_group="skills", meta=km,
             )
             add_edge(kbnid, wsnid, "recommends_methodology", origin_source="knowledge-base/strix_kb.db", operational=True, modes=know_ctf + ["live"])
-
-        # Executed built-in / host analysis tools (only actually invoked tools!)
-        for tname in (ws.get("tool_inventory_used") or [])[:12]:
+        for tname in (ws.get("tool_inventory_used") or [])[:8]:
             tnid = f"ctf_tool:{tname}"
             if tnid not in nodes_map:
                 add_node(
-                    tnid,
-                    "kali_tool",
-                    tname,
+                    tnid, "kali_tool", tname,
                     full_name=f"Executed CTF Analysis Capability: {tname}",
-                    arch_state="runtime_verified",
-                    live_state="completed",
-                    modes=live_ctf + ["architecture"],
-                    runtime_activity=1,
-                    meta={"tool": tname, "source": "ctf_workspace"},
+                    arch_state="runtime_verified", live_state="completed",
+                    modes=live_ctf + ["architecture"], runtime_activity=1,
+                    ctf_group="tools", meta={"tool": tname, "source": "ctf_workspace"},
                 )
             add_edge(wsnid, tnid, "executes_tool", origin_source="ctf/workspace_engine.py", operational=True, modes=live_ctf)
 
@@ -1386,31 +2009,60 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
                 knowledge_scope="unverified_hypothesis",
                 modes=live_ctf,
                 runtime_activity=1,
+                ctf_group="hypotheses",
                 meta={"workspace_id": wid, "question": uq, "missing_evidence": mtrace.get("missing_evidence") or []},
             )
-            add_edge(wsnid, unid, "relates_to", origin_source="ctf/node.py (unresolved_objective)", operational=True, modes=live_ctf)
+            add_edge(wsnid, unid, "explores", origin_source="ctf/workspace_engine.py", operational=True, modes=live_ctf)
 
-    # 7. Isolated CTF Databases (`database` nodes)
+    # 11. Isolated CTF Databases (`database` nodes)
     add_node(
         "ctf_db:shared_kb", "database", "_shared_ctf_knowledge.db",
-        full_name=f"Sanitized Shared CTF Playbook Store ({CTF_PROJECTS_ROOT / '_shared_ctf_knowledge.db'})",
-        arch_state="runtime_verified",
-        live_state="completed",
-        modes=arch_ctf + ["knowledge"],
-        runtime_activity=len(view["shared_lessons"]),
-        meta={"path": str(CTF_PROJECTS_ROOT / "_shared_ctf_knowledge.db"), "read_only_enforced": True, "lessons": len(view["shared_lessons"])},
+        full_name="Sanitized Shared CTF Playbook Store ($STRIX_HOME/ctf_projects/_shared_ctf_knowledge.db)",
+        arch_state="runtime_verified", live_state="completed",
+        modes=arch_ctf + ["knowledge"], runtime_activity=len(view["shared_lessons"]),
+        ctf_group="skills",
+        meta={"path": "$STRIX_HOME/ctf_projects/_shared_ctf_knowledge.db", "read_only_enforced": True, "lessons": len(view["shared_lessons"])},
     )
     add_node(
         "ctf_db:project_store", "database", "ctf_projects/*/ctf_state.db",
-        full_name=f"Isolated Per-Challenge SQLite Stores ({CTF_PROJECTS_ROOT})",
+        full_name="Isolated Per-Challenge SQLite Stores ($STRIX_HOME/ctf_projects)",
         arch_state="runtime_verified" if bundles else "configured",
         live_state="completed" if bundles else "connected",
-        modes=arch_ctf + ["live"],
-        runtime_activity=len(bundles),
-        meta={"path": str(CTF_PROJECTS_ROOT), "read_only_enforced": True, "projects_count": len(view["ctf_projects"])},
+        modes=arch_ctf + ["live"], runtime_activity=len(bundles),
+        ctf_group="workspaces",
+        meta={"path": "$STRIX_HOME/ctf_projects", "read_only_enforced": True, "projects_count": len(view["ctf_projects"])},
+    )
+    add_node(
+        "ctf_db:intelligence_db", "database", "ctf_intelligence.db (10 stores)",
+        full_name="Isolated Intelligence Memory DB ($STRIX_HOME/data/ctf_intelligence.db)",
+        arch_state="runtime_verified" if intel_db["present"] else "configured",
+        live_state="completed" if intel_db["present"] else "idle",
+        modes=arch_ctf + ["knowledge", "live"],
+        runtime_activity=sum(intel_db["counts"].values()),
+        ctf_group="core",
+        meta={"path": "$STRIX_HOME/data/ctf_intelligence.db", "read_only_enforced": True, "table_counts": intel_db["counts"]},
     )
     add_edge("ctf_core:node", "ctf_db:project_store", "persists_to", origin_source="ctf/memory_store.py (mode=ro)", operational=bool(bundles))
     add_edge("ctf_core:node", "ctf_db:shared_kb", "persists_to", origin_source="ctf/memory_store.py (mode=ro)", operational=True)
+    add_edge("ctf_core:node", "ctf_db:intelligence_db", "persists_to", origin_source="intelligence/persistent_memory.py (mode=ro)", operational=intel_db["present"])
+
+    # Priority-bounded node retention (<= 285 nodes) so downstream redact_deep (300-cap) NEVER drops ctf_ws:/ctf_todo:
+    def _node_priority(nid: str) -> int:
+        if nid.startswith(("ctf_core:", "ctf_ws:", "ctf_comp:", "ctf_todo:")):
+            return 0
+        if nid.startswith(("ctf_intel:", "ctf_ver:", "ctf_flag:", "ctf_contra:", "ctf_unres:")):
+            return 1
+        if nid.startswith(("ctf_spec:", "ctf_model:", "ctf_chal:", "ctf_ev:")):
+            return 2
+        if nid.startswith(("ctf_hyp:", "ctf_agent:", "ctf_db:")):
+            return 3
+        if nid.startswith(("ctf_cat:", "ctf_skill:", "ctf_kb:")):
+            return 4
+        return 5
+
+    kept_ids = set(sorted(nodes_map.keys(), key=lambda nid: (_node_priority(nid), nid))[:285])
+    nodes_map = {k: v for k, v in nodes_map.items() if k in kept_ids}
+    edges_map = {k: v for k, v in edges_map.items() if v["source"] in kept_ids and v["target"] in kept_ids}
 
     # Finalize deterministic coordinates & grounded sizing
     degree_cnt: Counter = Counter()
@@ -1436,8 +2088,20 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
             n["size_metric"] = deg + min(act, 40)
             n["size_basis"] = f"degree={deg}, observed_activity={act}"
 
-    nodes_list = sorted(nodes_map.values(), key=lambda x: (NODE_TYPE_METADATA[x["node_type"]]["order"], x["id"]))
-    edges_list = sorted(edges_map.values(), key=lambda x: x["id"])
+    def _edge_priority(e: dict[str, Any]) -> int:
+        orig = str(e.get("origin_source") or "")
+        src = str(e.get("source") or "")
+        dst = str(e.get("target") or "")
+        if orig == "ctf/workspace_engine.py (depends_on)":
+            return 0
+        if src.startswith(("ctf_ws:", "ctf_todo:", "ctf_ver:")) or dst.startswith(("ctf_ws:", "ctf_todo:", "ctf_ver:")):
+            return 1
+        if src.startswith(("ctf_kb:", "ctf_skill:", "ctf_spec:", "ctf_comp:")) or dst.startswith(("ctf_kb:", "ctf_skill:", "ctf_spec:", "ctf_comp:")):
+            return 2
+        return 3
+
+    nodes_list = sorted(nodes_map.values(), key=lambda x: (_node_priority(x["id"]), NODE_TYPE_METADATA[x["node_type"]]["order"], x["id"]))
+    edges_list = sorted(edges_map.values(), key=lambda x: (_edge_priority(x), x["id"]))[:295]
     build_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
     target_u = (
@@ -1450,16 +2114,30 @@ def build_ctf_full_graph(project_id: str = "") -> dict[str, Any]:
         if view["challenges"]
         else ("ready" if view["ctf_mode_enabled"] else "standby")
     )
+    group_counts = dict(Counter(n.get("ctf_group", "core") for n in nodes_list))
     result = {
-        "project_id": redact_text(str(view["selected_project_id"])),
-        "run_id": redact_text(str(view["challenges"][0]["challenge_id"] if view["challenges"] else "CTF-BRAIN")),
-        "target_url": redact_text(str(target_u or "ctf://strix-ctf-intelligence")),
-        "run_status": redact_text(str(r_stat or "ready")),
+        "project_id": _sanitize_no_strix_path(redact_text(str(view["selected_project_id"]))),
+        "run_id": _sanitize_no_strix_path(redact_text(str(view["challenges"][0]["challenge_id"] if view["challenges"] else "CTF-BRAIN"))),
+        "target_url": _sanitize_no_strix_path(redact_text(str(target_u or "ctf://strix-ctf-intelligence"))),
+        "run_status": _sanitize_no_strix_path(redact_text(str(r_stat or "ready"))),
         "generated_at": view["generated_at"],
         "build_ms": build_ms,
+        "ctf_group_counts": group_counts,
         "nodes": [redact_deep(n) for n in nodes_list],
         "edges": [redact_deep(e) for e in edges_list],
-        "learning_summary": {"shared_ctf_lessons": len(view["shared_lessons"])},
+        "learning_summary": {
+            "shared_ctf_lessons": len(view["shared_lessons"]),
+            "specialists_total_240": spec_total_240,
+            "dedicated_verifiers_count": dedicated_verifiers_count,
+            "verification_strategies": verif_strat_count,
+            "mcp_tools_count": mcp.get("tools_count", 56),
+            "unified_graph_nodes": ug_nodes,
+            "github_repos_total": gr_total,
+            "ttps_count": tx_ttps,
+            "techniques_count": tx_techs,
+            "reasoning_capabilities_count": llm_caps_count,
+            "evaluator_metrics_count": eval_metrics_count,
+        },
         "historical_assessments": [],
     }
     if len(_CTF_GRAPH_CACHE) > 24:

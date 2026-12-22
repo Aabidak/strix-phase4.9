@@ -324,7 +324,7 @@ def evaluate_auth_context_model(
     title = str(raw_finding.get("title") or "").strip()
     desc = str(raw_finding.get("description") or "").strip()
     cwe_u = str(raw_finding.get("cwe") or raw_finding.get("cwe_id") or "").upper().strip()
-    eff_method = (method or str(raw_finding.get("method") or "GET")).upper().strip() or "GET"
+    eff_method = (method or str(raw_finding.get("method") or "")).upper().strip()
     raw_ep = (ep_path or str(raw_finding.get("endpoint") or "/")).strip()
     clean_ep = raw_ep.split("?", 1)[0].rstrip("/") or "/"
     ev = evidence_text or " ".join([
@@ -334,13 +334,21 @@ def evaluate_auth_context_model(
     ])
     blob = f"{title}\n{desc}\n{raw_ep}\n{ev}"
     blob_low = blob.lower()
+    if not eff_method:
+        m_ev_meth = re.search(r"\b(POST|PUT|PATCH|DELETE|GET)\s+/[A-Za-z0-9_./-]{2,80}", blob)
+        eff_method = m_ev_meth.group(1).upper() if m_ev_meth else "GET"
 
     # Optional structured comparative baselines supplied by AG-12 / caller
     anon_bl = dict(raw_finding.get("anonymous_baseline") or {})
     auth_bl = dict(raw_finding.get("authenticated_baseline") or {})
 
+    is_non_http_service = bool(
+        re.search(r"\b(?:redis|mongodb|memcached|elasticsearch|mysql|postgres|ftp|telnet|ssh)://|\bport\s+\d{2,5}\b", blob_low)
+        and clean_ep == "/"
+    )
+
     # Determine whether this finding is actually making an authentication/access-control bypass claim
-    is_non_auth_class = bool(_NON_AUTH_VULN_TITLE_RE.search(f"{title} {cwe_u}"))
+    is_non_auth_class = is_non_http_service or bool(_NON_AUTH_VULN_TITLE_RE.search(f"{title} {cwe_u}"))
     is_auth_claim = (
         (not is_non_auth_class)
         and (bool(_AUTH_BYPASS_TITLE_RE.search(title)) or (cwe_u in _AUTH_BYPASS_CWES))
@@ -358,12 +366,17 @@ def evaluate_auth_context_model(
     )
     auth_returns_200 = int(auth_bl.get("status") or 0) in (200, 201, 204)
 
-    # Check every mentioned endpoint in title/ep_path to catch multi-endpoint claims like "/api/status and /rest/products/search"
-    mentioned_paths = [clean_ep]
-    for mp in re.findall(r"(/[A-Za-z0-9_./-]{2,80})", f"{title} {raw_ep}"):
+    # Check every mentioned endpoint in title/ep_path (and fallback to evidence paths if endpoint defaulted to "/")
+    scan_ep_text = f"{title} {raw_ep}" if clean_ep != "/" else f"{title} {raw_ep} {desc[:400]} {ev[:600]}"
+    mentioned_paths = [clean_ep] if clean_ep != "/" else []
+    for mp in re.findall(r"(?<![a-zA-Z0-9:])(/[A-Za-z0-9_./-]{2,80})", scan_ep_text):
         mp_clean = mp.split("?", 1)[0].rstrip("/") or "/"
+        if mp_clean.startswith("//") or re.search(r"\.(?:png|jpg|css|js)$", mp_clean, re.I):
+            continue
         if mp_clean not in mentioned_paths:
             mentioned_paths.append(mp_clean)
+    if not mentioned_paths:
+        mentioned_paths = [clean_ep]
 
     all_public_paths = bool(mentioned_paths) and all(bool(_INTENTIONALLY_PUBLIC_PATH_RE.match(p)) for p in mentioned_paths)
     any_protected_path = any(bool(_PROTECTED_SENSITIVE_PATH_RE.search(p)) for p in mentioned_paths)
@@ -589,7 +602,7 @@ def validate_candidates_8step(
         _has_canary_spa_baseline = bool(
             isinstance(canary_baselines, dict)
             and any(
-                isinstance(cv, dict) and (cv.get("is_spa_soft_200") or cv.get("soft_200_html"))
+                isinstance(cv, dict) and (cv.get("spa_soft_200") or cv.get("is_spa_soft_200") or cv.get("soft_200_html"))
                 for cv in canary_baselines.values()
             )
         )
@@ -781,18 +794,11 @@ def validate_candidates_8step(
         tool_ver = str(raw.get("tool_version") or "strix-nexus/2.0")
         sanitized_ev = redact_sensitive(evidence or poc_code or "No sanitized request/response evidence captured.")
         repro_cond = redact_sensitive(
-            str(raw.get("reproduction_conditions") or raw.get("poc_description") or f"Authorized scope ({manifest.environment}); {method} {endpoint}")
+            str(raw.get("reproduction_conditions") or raw.get("poc_description") or "")
         )
-        tech_expl = str(raw.get("technical_explanation") or desc or f"Observed security weakness on {method} {endpoint}.")
-        sec_impact = str(
-            raw.get("security_impact")
-            or f"{sev.upper()} technical impact on {target}{endpoint} within {manifest.environment} environment."
-        )
-        remed_text = str(
-            raw.get("remediation")
-            or raw.get("remediation_steps")
-            or "Implement server-side defensive control, harden configuration, and retest."
-        )
+        tech_expl = str(raw.get("technical_explanation") or desc or "")
+        sec_impact = str(raw.get("security_impact") or raw.get("impact") or "")
+        remed_text = str(raw.get("remediation") or raw.get("remediation_steps") or "")
 
         lifecycle_history = [
             {"state": "DISCOVERED", "timestamp": now_ts, "actor": tool_src, "note": f"Original observation on {method} {endpoint}"},
@@ -844,7 +850,11 @@ def validate_candidates_8step(
         agent_rec = str(raw.get("agent_execution_record") or raw.get("agent_name") or "native_strix_agent")
         tool_rec = str(raw.get("tool_execution_record") or tool_src)
         repro_steps_txt = redact_sensitive(
-            str(raw.get("reproduction_steps") or raw.get("poc_description") or (f"1. Target {affected_url} ({method})\n2. Parameter: {param_name or 'N/A'}\n3. {repro_cond}"))
+            str(
+                raw.get("reproduction_steps")
+                or raw.get("poc_description")
+                or ("Execute the recorded PoC script/command below against the authorized endpoint." if poc_code else "")
+            )
         )
 
         enriched = dict(raw)
@@ -1345,20 +1355,32 @@ DEFAULT_CVSS = {
 def _classify_standards(f: dict[str, Any]) -> dict[str, str]:
     blob = f"{f.get('title', '')} {f.get('finding_class', '')} {f.get('cwe', '')} {f.get('description', '')} {f.get('endpoint', '')}".lower()
     if "cwe-1104" in blob or any(k in blob for k in ("eol", "unmaintained", "outdated component", "rainloop")):
-        return {"cwe": f.get("cwe") or "CWE-1104", "owasp_web": "A06:2021 Vulnerable and Outdated Components", "owasp_api": "API8:2023 Security Misconfiguration", "asvs": "ASVS V14.2", "soc2": "CC7.1", "iso27001": "A.8.8", "pci": "Req 6.3", "attack": "T1190"}
+        return {"cwe": f.get("cwe") or "CWE-1104", "owasp_web": "A06:2021 Vulnerable and Outdated Components", "owasp_api": "API8:2023 Security Misconfiguration", "asvs": "ASVS V14.2", "nist_800_53": "SI-2/SA-22", "soc2": "CC7.1", "iso27001": "A.8.8", "pci": "Req 6.3", "attack": "T1190"}
     if "cwe-1004" in blob or "httponly" in blob:
-        return {"cwe": f.get("cwe") or "CWE-1004", "owasp_web": "A05:2021 Security Misconfiguration", "owasp_api": "API8:2023 Security Misconfiguration", "asvs": "ASVS V3.4.2", "soc2": "CC6.1", "iso27001": "A.8.24", "pci": "Req 6.2.4", "attack": "T1539"}
+        return {"cwe": f.get("cwe") or "CWE-1004", "owasp_web": "A05:2021 Security Misconfiguration", "owasp_api": "API8:2023 Security Misconfiguration", "asvs": "ASVS V3.4.2", "nist_800_53": "SC-23/CM-6", "soc2": "CC6.1", "iso27001": "A.8.24", "pci": "Req 6.2.4", "attack": "T1539"}
+    if "xss" in blob or "cross-site scripting" in blob:
+        return {"cwe": f.get("cwe") or "CWE-79", "owasp_web": "A03:2021 Injection", "owasp_api": "API8:2023 Security Misconfiguration", "asvs": "ASVS V5.3", "nist_800_53": "SI-10/SI-15", "soc2": "CC6.6/CC7.1", "iso27001": "A.8.28", "pci": "Req 6.2.4", "attack": "T1189"}
+    if "ssti" in blob or "template injection" in blob:
+        return {"cwe": f.get("cwe") or "CWE-1336", "owasp_web": "A03:2021 Injection", "owasp_api": "API8:2023 Injection", "asvs": "ASVS V5.2", "nist_800_53": "SI-10/SA-11", "soc2": "CC6.6/CC7.1", "iso27001": "A.8.28", "pci": "Req 6.2.4", "attack": "T1190"}
+    if "command injection" in blob or "cmdi" in blob or "os command" in blob:
+        return {"cwe": f.get("cwe") or "CWE-78", "owasp_web": "A03:2021 Injection", "owasp_api": "API8:2023 Injection", "asvs": "ASVS V5.3", "nist_800_53": "SI-10/CM-7", "soc2": "CC6.6/CC7.1", "iso27001": "A.8.28", "pci": "Req 6.2.4", "attack": "T1059"}
+    if "deserializ" in blob:
+        return {"cwe": f.get("cwe") or "CWE-502", "owasp_web": "A08:2021 Software and Data Integrity Failures", "owasp_api": "API8:2023 Security Misconfiguration", "asvs": "ASVS V5.5", "nist_800_53": "SI-7/SI-10", "soc2": "CC6.6", "iso27001": "A.8.28", "pci": "Req 6.2.4", "attack": "T1190"}
+    if "ssrf" in blob or "server-side request forgery" in blob:
+        return {"cwe": f.get("cwe") or "CWE-918", "owasp_web": "A10:2021 SSRF", "owasp_api": "API7:2023 SSRF", "asvs": "ASVS V12/V13", "nist_800_53": "SC-7/SI-10", "soc2": "CC6.6/CC6.7", "iso27001": "A.8.20/A.8.26", "pci": "Req 1.3", "attack": "T1552.005"}
+    if "traversal" in blob or "lfi" in blob or "path traversal" in blob:
+        return {"cwe": f.get("cwe") or "CWE-22", "owasp_web": "A01:2021 Broken Access Control", "owasp_api": "API8:2023 Security Misconfiguration", "asvs": "ASVS V12.3", "nist_800_53": "AC-3/SI-10", "soc2": "CC6.1", "iso27001": "A.8.3", "pci": "Req 6.2.4", "attack": "T1083"}
+    if "upload" in blob:
+        return {"cwe": f.get("cwe") or "CWE-434", "owasp_web": "A04:2021 Insecure Design", "owasp_api": "API8:2023 Security Misconfiguration", "asvs": "ASVS V12.1", "nist_800_53": "SI-10/SC-18", "soc2": "CC6.6", "iso27001": "A.8.28", "pci": "Req 6.2.4", "attack": "T1190"}
+    if any(k in blob for k in ("sql", "nosql", "injection", "ldap", "xpath")):
+        return {"cwe": f.get("cwe") or "CWE-89", "owasp_web": "A03:2021 Injection", "owasp_api": "API8:2023 Misconfiguration/Injection", "asvs": "ASVS V5", "nist_800_53": "SI-10/SA-11", "soc2": "CC6.6/CC7.1", "iso27001": "A.8.26/A.8.28", "pci": "Req 6.2.4", "attack": "T1190"}
     if any(k in blob for k in ("idor", "bola", "bfla", "authorization", "access control", "privilege", "tenant", "mass assignment")):
-        return {"cwe": f.get("cwe") or "CWE-639", "owasp_web": "A01:2021 Broken Access Control", "owasp_api": "API1:2023 BOLA / API5:2023 BFLA", "asvs": "ASVS V4", "soc2": "CC6.1/CC6.3", "iso27001": "A.8.2/A.8.3", "pci": "Req 7.2", "attack": "T1078/T1213"}
+        return {"cwe": f.get("cwe") or "CWE-639", "owasp_web": "A01:2021 Broken Access Control", "owasp_api": "API1:2023 BOLA / API5:2023 BFLA", "asvs": "ASVS V4", "nist_800_53": "AC-3/AC-6", "soc2": "CC6.1/CC6.3", "iso27001": "A.8.2/A.8.3", "pci": "Req 7.2", "attack": "T1078/T1213"}
     if any(k in blob for k in ("jwt", "auth", "session", "cookie", "mfa", "password", "login", "oauth")):
-        return {"cwe": f.get("cwe") or "CWE-287", "owasp_web": "A07:2021 Auth Failures", "owasp_api": "API2:2023 Broken Authentication", "asvs": "ASVS V2/V3", "soc2": "CC6.1/CC6.2", "iso27001": "A.8.5/A.8.24", "pci": "Req 8.3", "attack": "T1550.001"}
-    if any(k in blob for k in ("sql", "nosql", "xss", "ssti", "command", "injection", "ldap", "xpath")):
-        return {"cwe": f.get("cwe") or "CWE-89", "owasp_web": "A03:2021 Injection", "owasp_api": "API8:2023 Misconfiguration/Injection", "asvs": "ASVS V5", "soc2": "CC6.6/CC7.1", "iso27001": "A.8.26/A.8.28", "pci": "Req 6.2.4", "attack": "T1190"}
-    if any(k in blob for k in ("ssrf", "traversal", "upload", "deserializ")):
-        return {"cwe": f.get("cwe") or "CWE-918", "owasp_web": "A10:2021 SSRF", "owasp_api": "API7:2023 SSRF", "asvs": "ASVS V12/V13", "soc2": "CC6.6/CC6.7", "iso27001": "A.8.20/A.8.26", "pci": "Req 1.3", "attack": "T1552.005"}
+        return {"cwe": f.get("cwe") or "CWE-287", "owasp_web": "A07:2021 Auth Failures", "owasp_api": "API2:2023 Broken Authentication", "asvs": "ASVS V2/V3", "nist_800_53": "IA-2/IA-5", "soc2": "CC6.1/CC6.2", "iso27001": "A.8.5/A.8.24", "pci": "Req 8.3", "attack": "T1550.001"}
     if any(k in blob for k in ("cors", "csp", "header", "hsts", "clickjack", "tls", "ssl", "sourcemap", "swagger", "openapi", "disclosure", "misconfig")):
-        return {"cwe": f.get("cwe") or "CWE-16", "owasp_web": "A05:2021 Security Misconfiguration", "owasp_api": "API8:2023 Security Misconfiguration", "asvs": "ASVS V14", "soc2": "CC6.6/CC6.7", "iso27001": "A.8.9/A.8.24", "pci": "Req 2.2/6.4", "attack": "T1592"}
-    return {"cwe": f.get("cwe") or "CWE-693", "owasp_web": "A04:2021 Insecure Design", "owasp_api": "API6:2023 Business Flows", "asvs": "ASVS V11", "soc2": "CC6.1/CC7.2", "iso27001": "A.8.25/A.8.28", "pci": "Req 6.2.4", "attack": "T1565"}
+        return {"cwe": f.get("cwe") or "CWE-16", "owasp_web": "A05:2021 Security Misconfiguration", "owasp_api": "API8:2023 Security Misconfiguration", "asvs": "ASVS V14", "nist_800_53": "CM-6/SC-8", "soc2": "CC6.6/CC6.7", "iso27001": "A.8.9/A.8.24", "pci": "Req 2.2/6.4", "attack": "T1592"}
+    return {"cwe": f.get("cwe") or "CWE-693", "owasp_web": "A04:2021 Insecure Design", "owasp_api": "API6:2023 Business Flows", "asvs": "ASVS V11", "nist_800_53": "RA-5/CM-6", "soc2": "CC6.1/CC7.2", "iso27001": "A.8.25/A.8.28", "pci": "Req 6.2.4", "attack": "T1565"}
 
 
 def compute_assessment_coverage(
@@ -1561,8 +1583,8 @@ def analyze_enterprise_risk(
     for f in target_set:
         sev = str(f.get("severity") or "info").lower()
         def_score, def_vec, exp, ac, pr = DEFAULT_CVSS.get(sev, DEFAULT_CVSS["info"])
-        cvss_score = float(f.get("cvss") or f.get("cvss_score") or def_score)
-        cvss_vec = str(f.get("cvss_vector") or def_vec)
+        cvss_score = float(f.get("cvss_v31_score") or f.get("cvss") or f.get("cvss_score") or def_score)
+        cvss_vec = str(f.get("cvss_v31_vector") or f.get("cvss_vector") or def_vec)
         std = _classify_standards(f)
 
         exposure = "External Internet-Facing" if manifest.primary_domain not in ("127.0.0.1", "localhost") else "Local Authorized Lab"
@@ -1621,7 +1643,7 @@ def analyze_enterprise_risk(
             "priority": sla_prio,
             "title": f["title"],
             "endpoint": f.get("endpoint") or "/",
-            "remediation_steps": str(f.get("remediation_steps") or "Implement server-side security control, harden configuration, and add automated regression test."),
+            "remediation_steps": str(f.get("remediation_steps") or f.get("remediation") or "Implement server-side security control, harden configuration, and add automated regression test."),
             "verification_criteria": "Re-test exact reproduction steps after patch and assert secure expected behavior.",
             "status": "Open",
         })

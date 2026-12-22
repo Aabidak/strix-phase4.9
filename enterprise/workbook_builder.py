@@ -30,6 +30,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
 from .phases import PHASES
+from .safety import redact_sensitive
 from .state import AssessmentStateStore
 
 # Exact 35 sheets with all 10 required governance metadata fields
@@ -493,15 +494,18 @@ SHEET_SPECS: list[dict[str, Any]] = [
 
 
 def _safe(val: Any, max_len: int = 30000) -> Any:
-    """Neutralize Excel formula injection (CWE-1236) and strip illegal XML control chars."""
+    """Redact secrets, neutralize Excel formula injection (CWE-1236), and strip illegal XML control chars."""
     if val is None:
         return ""
     if isinstance(val, (int, float)):
         return val
-    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(val))
+    from .safety import redact_sensitive
+
+    s = redact_sensitive(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(val)))
     if len(s) > max_len:
         s = s[: max_len - 16] + "\n...[truncated]"
-    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+    s_lstrip = s.lstrip(" ")
+    if s and (s[0] in ("=", "+", "-", "@", "\t", "\r") or (s_lstrip and s_lstrip[0] in ("=", "+", "-", "@", "\t", "\r"))):
         s = "'" + s
     return s
 
@@ -1073,7 +1077,29 @@ def build_master_workbook(store: AssessmentStateStore, out_path: Path | None = N
     )
 
     ws34 = _init_sheet(specs_by_name["Assessment Logs"], ["Log #", "Execution ID", "Phase ID", "Tool Name", "Command (Redacted)", "Exit Code", "Started (UTC)", "Ended (UTC)", "Output Path", "Summary"], [10, 20, 10, 18, 48, 10, 22, 22, 32, 34])
-    _write_rows(ws34, [[lg["id"], lg["execution_id"], lg["phase_id"], lg["tool_name"], lg["command"], lg["exit_code"], lg["started_at"], lg["ended_at"], lg["output_path"], lg["summary"]] for lg in tool_logs], center_cols={1, 3, 6})
+    merged_logs = [
+        [lg["id"], lg["execution_id"], lg["phase_id"], lg["tool_name"], redact_sensitive(str(lg["command"] or "")), lg["exit_code"], lg["started_at"], lg["ended_at"], lg["output_path"], redact_sensitive(str(lg["summary"] or ""))]
+        for lg in tool_logs
+    ]
+    if hasattr(store, "get_dynamic_tool_executions"):
+        seen_eids = {str(lg.get("execution_id") or "") for lg in tool_logs}
+        base_idx = len(merged_logs) + 1
+        for d_idx, de in enumerate(store.get_dynamic_tool_executions(limit=200)):
+            eid_s = str(de.get("exec_id") or "")
+            if eid_s and eid_s not in seen_eids:
+                merged_logs.append([
+                    base_idx + d_idx,
+                    eid_s,
+                    de.get("methodology_id") or "P06",
+                    de.get("tool_name") or "",
+                    redact_sensitive(str(de.get("command") or "")),
+                    de.get("exit_code", -1),
+                    de.get("started_at") or "",
+                    de.get("completed_at") or "",
+                    de.get("evidence_path") or "",
+                    redact_sensitive(f"{de.get('execution_status', '')} | parser={de.get('parser_status', 'ok')} | {de.get('output_summary', '')[:120]}"),
+                ])
+    _write_rows(ws34, merged_logs, center_cols={1, 3, 6})
 
     ws35 = _init_sheet(specs_by_name["Final Summary"], ["Section", "Deliverable / Closure Metric", "Status", "Value / Path", "Notes"], [24, 36, 14, 46, 36])
     deps = p11.get("dependencies") or store.get_dependencies()
@@ -1093,3 +1119,216 @@ def build_master_workbook(store: AssessmentStateStore, out_path: Path | None = N
     wb.save(str(tmp_path))
     os.replace(tmp_path, target_path)
     return target_path
+
+
+
+def build_cli_tool_engine_workbook(
+    store: AssessmentStateStore,
+    out_path: Path | None = None,
+    *,
+    regression_results: list[dict[str, Any]] | None = None,
+) -> Path:
+    """
+    Section 14 Excel Integration: Generate `STRIX_CLI_TOOL_INTEGRATION_WORKBOOK.xlsx`
+    containing all 10 required Phase 4.9 CLI Tool Integration tables with sanitized cells,
+    tool versions, execution IDs, timestamps, and verification references, while keeping
+    `STRIX_ENTERPRISE_VAPT_MASTER.xlsx` at its frozen 35-sheet schema.
+    """
+    from nexus.cli_tool_engine import build_phase49_reporting_tables
+
+    tables = build_phase49_reporting_tables(store, regression_results=regression_results)
+    wb = Workbook()
+    default_ws = wb.active
+
+    sheet_defs: list[tuple[str, str, list[tuple[str, str, int]]]] = [
+        (
+            "Tool Inventory",
+            "1E3A8A",
+            [
+                ("Tool ID", "tool_id", 18),
+                ("Display Name", "display_name", 24),
+                ("Category", "category", 36),
+                ("Version", "installed_version", 18),
+                ("Executable Path", "executable_path", 36),
+                ("Risk", "execution_risk", 12),
+                ("Output Parser", "output_parser", 22),
+                ("Official Upstream", "official_upstream", 42),
+            ],
+        ),
+        (
+            "Tool Installation Status",
+            "0F766E",
+            [
+                ("Tool ID", "tool_id", 18),
+                ("Display Name", "display_name", 24),
+                ("Primary Status", "primary_status", 20),
+                ("All Status Tags", "all_statuses", 28),
+                ("Enabled", "enabled", 10),
+                ("Install Method", "install_method", 20),
+                ("Deprecated", "is_deprecated", 12),
+                ("Maintained Alternatives", "maintained_alternatives", 28),
+                ("Compatibility Notes", "notes", 48),
+            ],
+        ),
+        (
+            "Agent-to-Tool Mapping",
+            "4338CA",
+            [
+                ("Agent ID", "agent_id", 12),
+                ("Agent Name", "agent_name", 30),
+                ("Team ID", "team_id", 10),
+                ("Specialty", "specialty", 28),
+                ("Assigned Capabilities", "capabilities", 34),
+                ("Configured Tools", "configured_tools", 38),
+                ("Installed Tools", "installed_tools", 38),
+            ],
+        ),
+        (
+            "Tool Execution History",
+            "0369A1",
+            [
+                ("Execution ID", "exec_id", 20),
+                ("Tool", "tool_name", 16),
+                ("Version", "tool_version", 16),
+                ("Agent", "agent", 16),
+                ("Mode", "execution_mode", 24),
+                ("Target", "target", 34),
+                ("Status", "execution_status", 18),
+                ("Exit", "exit_code", 8),
+                ("Parser", "parser_status", 16),
+                ("Duration (ms)", "duration_ms", 14),
+                ("Started (UTC)", "started_at", 24),
+                ("Completed (UTC)", "completed_at", 24),
+                ("Evidence ID", "evidence_id", 20),
+                ("SHA-256 Prefix", "sha256", 26),
+            ],
+        ),
+        (
+            "Tool Errors",
+            "B91C1C",
+            [
+                ("Record ID", "record_id", 24),
+                ("Execution ID", "exec_id", 20),
+                ("Tool", "tool_id", 16),
+                ("Agent", "agent_id", 16),
+                ("Error Type", "error_type", 24),
+                ("Sanitized Detail", "detail", 52),
+                ("Timestamp (UTC)", "timestamp", 24),
+            ],
+        ),
+        (
+            "Scope Decisions",
+            "B45309",
+            [
+                ("Execution ID", "exec_id", 20),
+                ("Tool", "tool_name", 16),
+                ("Agent", "agent", 16),
+                ("Target", "target", 36),
+                ("Execution Mode", "execution_mode", 24),
+                ("Scope Verified", "scope_verified", 14),
+                ("Policy Decision", "policy_decision", 42),
+                ("Timestamp (UTC)", "timestamp", 24),
+            ],
+        ),
+        (
+            "Evidence Provenance",
+            "047857",
+            [
+                ("Canonical ID", "canonical_id", 26),
+                ("Entity Type", "entity_type", 22),
+                ("Canonical Value", "canonical_value", 40),
+                ("Discovered By Tools", "discovered_by_tools", 24),
+                ("Discovered By Agents", "discovered_by_agents", 24),
+                ("Execution IDs", "execution_ids", 28),
+                ("First Seen (UTC)", "first_seen_at", 24),
+                ("Last Seen (UTC)", "last_seen_at", 24),
+            ],
+        ),
+        (
+            "Verification Status",
+            "6D28D9",
+            [
+                ("Verification ID", "verification_id", 20),
+                ("Target / Candidate ID", "target_id", 22),
+                ("Proposer Agent", "original_agent", 18),
+                ("Verifier Agent", "verifier_agent", 18),
+                ("Independently Verified", "independent_verified", 18),
+                ("Resulting State", "resulting_state", 22),
+                ("Seal SHA-256", "seal_sha256", 26),
+                ("Verification Notes", "notes", 44),
+                ("Created (UTC)", "created_at", 24),
+            ],
+        ),
+        (
+            "Coverage Gaps",
+            "9A3412",
+            [
+                ("Gap Type", "gap_type", 26),
+                ("Capability / Tool Area", "area", 28),
+                ("Status", "status", 24),
+                ("Missing / Gated Tool", "missing_primary", 24),
+                ("Maintained Fallbacks", "available_fallbacks", 36),
+            ],
+        ),
+        (
+            "Regression Test Results",
+            "1E293B",
+            [
+                ("Suite", "suite", 38),
+                ("Status", "status", 14),
+                ("Passed", "passed", 10),
+                ("Failed", "failed", 10),
+                ("Skipped", "skipped", 10),
+                ("Duration (s)", "duration_sec", 14),
+                ("Notes", "notes", 42),
+            ],
+        ),
+    ]
+
+    hdr_font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+    cell_font = Font(name="Calibri", size=9.5, color="0F172A")
+    alt_fill = PatternFill("solid", fgColor="F8FAFC")
+    _thin_s = Side(style="thin", color="CBD5E1")
+    border_thin = Border(left=_thin_s, right=_thin_s, top=_thin_s, bottom=_thin_s)
+
+    def _safe_cell(val: Any) -> Any:
+        if isinstance(val, (int, float)):
+            return val
+        s = redact_sensitive(str(val if val is not None else ""))
+        if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+            s = "'" + s
+        return s[:4000]
+
+    for title, tab_hex, cols in sheet_defs:
+        key = title.lower().replace("-", "_").replace(" ", "_")
+        ws = wb.create_sheet(title=title)
+        ws.sheet_properties.tabColor = tab_hex
+        hdr_fill = PatternFill("solid", fgColor=tab_hex)
+        for c_idx, (col_label, _field_k, width) in enumerate(cols, start=1):
+            cell = ws.cell(row=1, column=c_idx, value=col_label)
+            cell.font = hdr_font
+            cell.fill = hdr_fill
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+            cell.border = border_thin
+            ws.column_dimensions[get_column_letter(c_idx)].width = width
+        ws.row_dimensions[1].height = 24
+        ws.freeze_panes = "A2"
+
+        rows_data = tables.get(key) or []
+        for r_idx, row_obj in enumerate(rows_data, start=2):
+            for c_idx, (_col_label, field_k, _w) in enumerate(cols, start=1):
+                c = ws.cell(row=r_idx, column=c_idx, value=_safe_cell(row_obj.get(field_k, "")))
+                c.font = cell_font
+                c.border = border_thin
+                c.alignment = Alignment(vertical="top", wrap_text=True)
+                if r_idx % 2 == 1:
+                    c.fill = alt_fill
+
+    wb.remove(default_ws)
+    rep_dir = store.project_dir / "reports"
+    rep_dir.mkdir(parents=True, exist_ok=True)
+    target_p = out_path or (rep_dir / "STRIX_CLI_TOOL_INTEGRATION_WORKBOOK.xlsx")
+    tmp_p = target_p.with_name("." + target_p.name + ".tmp.xlsx")
+    wb.save(str(tmp_p))
+    os.replace(tmp_p, target_p)
+    return target_p

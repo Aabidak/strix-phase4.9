@@ -16,8 +16,6 @@ and `dual_kb_index.db` (`38,220`) row counts.
 """
 
 from __future__ import annotations
-import os
-from pathlib import Path
 
 import datetime
 import hashlib
@@ -28,7 +26,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-STRIX_ROOT = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_ROOT = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 if str(STRIX_ROOT) not in sys.path:
     sys.path.insert(0, str(STRIX_ROOT))
 
@@ -51,24 +49,24 @@ _ATTCK_RE = re.compile(r"\b(T\d{4}(?:\.\d{3})?)\b")
 _CWE_RE = re.compile(r"\b(CWE-\d{1,4})\b", re.IGNORECASE)
 _CVE_RE = re.compile(r"\b(CVE-\d{4}-\d{4,7})\b", re.IGNORECASE)
 
-# 16 true STRIX security domains mapped to (primary_specialist_id, subagent_id, default_methodology_ids)
+# 16 true STRIX security domains mapped strictly to STRIX's canonical 62-agent registry (AG-01..AG-16) & 180 canonical methodology IDs
 DOMAIN_ROUTING_TABLE: dict[str, tuple[str, str, list[str]]] = {
-    "ai_llm_security": ("AG-14", "AG-14-A", ["llm_prompt_injection", "input_validation"]),
-    "supply_chain_devsecops": ("AG-15", "AG-15-A", ["dependency_vuln_analysis", "secret_scanning"]),
-    "container_kubernetes_iac": ("AG-10", "AG-10-B", ["cloud_config_review", "container_security_review"]),
+    "ai_llm_security": ("AG-11", "AG-11-C", ["input_validation", "api_authorization"]),
+    "supply_chain_devsecops": ("AG-10", "AG-10-C", ["dependency_vuln_analysis", "client_side_secrets_detection"]),
+    "container_kubernetes_iac": ("AG-10", "AG-10-B", ["container_config_assessment", "kubernetes_config_assessment"]),
     "cloud_security": ("AG-10", "AG-10-A", ["cloud_config_review", "cloud_asset_discovery"]),
-    "dfir_forensics": ("AG-12", "AG-12-B", ["finding_reproducibility", "audit_logging_review"]),
-    "soc_detection_siem": ("AG-12", "AG-12-A", ["audit_logging_review", "security_monitoring_review"]),
-    "grc_compliance_privacy": ("AG-16", "AG-16-A", ["security_headers_assessment", "privacy_data_exposure"]),
-    "cryptography_pki": ("AG-03", "AG-03-B", ["certificate_validation", "tls_configuration_assessment"]),
-    "mobile_iot_firmware": ("AG-13", "AG-13-A", ["client_side_secrets_detection", "js_source_analysis"]),
-    "identity_ad_authentication": ("AG-06", "AG-06-A", ["authentication_bypass", "jwt_security_testing", "oauth_oidc_security"]),
-    "authorization": ("AG-07", "AG-07-A", ["bola_idor", "bfla_function_authz"]),
-    "api_security": ("AG-05", "AG-05-A", ["rest_api_discovery", "graphql_security", "openapi_specification_review"]),
-    "web_application_security": ("AG-04", "AG-04-A", ["xss_testing", "sql_injection", "ssrf_testing", "csrf_protection_validation"]),
-    "network_transport_security": ("AG-03", "AG-03-A", ["network_segmentation_review", "firewall_config_assessment", "dns_security"]),
-    "endpoint_edr_hardening": ("AG-11", "AG-11-A", ["service_configuration_assessment", "audit_logging_review"]),
-    "reconnaissance": ("AG-02", "AG-02-A", ["subdomain_discovery", "certificate_transparency_analysis", "domain_intelligence"]),
+    "dfir_forensics": ("AG-12", "AG-12-B", ["finding_reproducibility", "evidence_collection"]),
+    "soc_detection_siem": ("AG-12", "AG-12-A", ["evidence_collection", "info_disclosure"]),
+    "grc_compliance_privacy": ("AG-16", "AG-16-A", ["security_headers", "info_disclosure"]),
+    "cryptography_pki": ("AG-03", "AG-03-B", ["certificate_validation", "tls_ssl_configuration"]),
+    "mobile_iot_firmware": ("AG-05", "AG-05-C", ["client_side_secrets_detection", "js_source_analysis"]),
+    "identity_ad_authentication": ("AG-07", "AG-07-A", ["auth_security", "jwt_validation", "oauth_security"]),
+    "authorization": ("AG-08", "AG-08-A", ["bola_idor", "bfla_assessment", "rbac_assessment"]),
+    "api_security": ("AG-06", "AG-06-A", ["rest_api_discovery", "graphql_authorization", "openapi_specification_review"]),
+    "web_application_security": ("AG-04", "AG-04-A", ["reflected_xss", "sql_injection", "ssrf_assessment", "csrf_assessment"]),
+    "network_transport_security": ("AG-03", "AG-03-A", ["network_service_exposure", "service_configuration_assessment", "dns_security"]),
+    "endpoint_edr_hardening": ("AG-10", "AG-10-A", ["service_configuration_assessment", "dependency_vuln_analysis"]),
+    "reconnaissance": ("AG-02", "AG-02-A", ["subdomain_discovery", "certificate_transparency_analysis", "live_host_discovery"]),
 }
 
 _ADVERSARIAL_SLUG_PREFIXES = (
@@ -473,13 +471,13 @@ def build_and_reconcile_all(*, dry_run: bool = False) -> dict[str, Any]:
         econ.execute("CREATE INDEX IF NOT EXISTS idx_ext_cw_src ON ext_crosswalk(src_id)")
         econ.execute("CREATE INDEX IF NOT EXISTS idx_ext_cw_dst ON ext_crosswalk(dst_id)")
         existing_hashes = {
-            r[0]: (r[1], r[2], r[3])
-            for r in econ.execute("SELECT record_id, content_sha256, domain, safety_posture FROM ext_knowledge_records").fetchall()
+            r[0]: (r[1], r[2], r[3], r[4])
+            for r in econ.execute("SELECT record_id, content_sha256, domain, safety_posture, primary_specialist_id FROM ext_knowledge_records").fetchall()
         }
         ext_mutations = 0
         for r in all_records:
             prev = existing_hashes.get(r["record_id"])
-            if prev == (r["content_sha256"], r["domain"], r["safety_posture"]):
+            if prev == (r["content_sha256"], r["domain"], r["safety_posture"], r["primary_specialist_id"]):
                 continue
             ext_mutations += 1
             econ.execute(

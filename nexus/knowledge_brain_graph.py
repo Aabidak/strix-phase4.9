@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 STRIX Phase 3.3 — Obsidian-Style Knowledge Graph & Cross-Run Learning Engine
-(`$STRIX_HOME/nexus/knowledge_brain_graph.py`).
+(`$STRIX_CTF_HOME/nexus/knowledge_brain_graph.py`).
 
 Design invariants:
   - 100% READ-ONLY on all enterprise SQLite databases (`mode=ro`), native `strix_runs/`,
@@ -27,6 +27,7 @@ import json
 import math
 import re
 import sqlite3
+import threading
 import time
 from collections import Counter, deque
 from datetime import datetime, timezone
@@ -40,9 +41,11 @@ from nexus.visual_brain_telemetry import (
     _list_project_dirs,
     _load_project_context,
     _match_agent_node_id,
+    _maybe_trim_heap,
     _port_open,
     _resolve_project_dir,
     _ro_connect,
+    _stat_pair,
     _utc_now,
     redact_deep,
     redact_text,
@@ -113,6 +116,7 @@ RELATIONSHIP_TYPES: dict[str, dict[str, Any]] = {
     "recommends_methodology": {"label": "Recommends Methodology",  "color": "#93c5fd", "directed": True, "description": "Global technical prior informs methodology prioritization"},
     "persists_to":            {"label": "Persists To",             "color": "#64748b", "directed": True, "description": "Component reads/writes structured state in SQLite or JSON store"},
     "monitors":               {"label": "Monitors (Read-Only)",    "color": "#94a3b8", "directed": True, "description": "Read-only telemetry or security guard monitors execution"},
+    "routes_tools":           {"label": "Routes Tools",            "color": "#14b8a6", "directed": True, "description": "Tool intelligence catalog maps security binaries to execution engine"},
     "relates_to":             {"label": "Relates To",              "color": "#64748b", "directed": False,"description": "Contextual relationship from project knowledge graph (`kg_edges`)"},
 }
 
@@ -168,12 +172,15 @@ def _redact_graph_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-_GRAPH_CACHE: dict[tuple[str, bool, str], tuple[float, dict[str, Any]]] = {}
-_GRAPH_CACHE_TTL_SEC = 2.5
+_GRAPH_CACHE: dict[tuple[str, bool, str], tuple[float, dict[str, Any], tuple[Any, ...]]] = {}
+_GRAPH_CACHE_TTL_SEC = 18.0
+_GRAPH_CACHE_LOCK = threading.Lock()
+_GRAPH_SF_LOCKS: dict[tuple[str, bool, str], threading.Lock] = {}
 
 
 def invalidate_graph_cache() -> None:
-    _GRAPH_CACHE.clear()
+    with _GRAPH_CACHE_LOCK:
+        _GRAPH_CACHE.clear()
 
 
 def _det_hash_unit(key: str, salt: str = "") -> float:
@@ -209,6 +216,7 @@ def _load_extra_project_tables(pdir: Path | None, run_id: str) -> dict[str, Any]
         "agent_hierarchy_nodes": [],
         "investigation_sessions": [],
         "finding_lifecycle": [],
+        "rejected_verifications": [],
     }
     if pdir is None:
         return out
@@ -218,12 +226,30 @@ def _load_extra_project_tables(pdir: Path | None, run_id: str) -> dict[str, Any]
     try:
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         if "evidence_records" in tables:
-            q = "SELECT * FROM evidence_records WHERE run_id=? ORDER BY rowid DESC LIMIT 120" if run_id and run_id != "UNKNOWN" else "SELECT * FROM evidence_records ORDER BY rowid DESC LIMIT 120"
+            q = "SELECT * FROM evidence_records WHERE run_id=? ORDER BY rowid DESC LIMIT 100" if run_id and run_id != "UNKNOWN" else "SELECT * FROM evidence_records ORDER BY rowid DESC LIMIT 100"
             try:
-                rows = con.execute(q, (run_id,) if (run_id and run_id != "UNKNOWN") else ()).fetchall()
+                rows = list(con.execute(q, (run_id,) if (run_id and run_id != "UNKNOWN") else ()).fetchall())
             except Exception:
-                rows = con.execute("SELECT * FROM evidence_records ORDER BY rowid DESC LIMIT 120").fetchall()
-            out["evidence_records"] = [dict(r) for r in rows]
+                rows = list(con.execute("SELECT * FROM evidence_records ORDER BY rowid DESC LIMIT 100").fetchall())
+            ev_list = [dict(r) for r in rows]
+            seen_ev_ids = {str(e.get("evidence_id") or "") for e in ev_list}
+            # Also include representative recent tool-attributed evidence records (not buried by late deep_investigation rows)
+            try:
+                ev_cols = {c[1] for c in con.execute("PRAGMA table_info(evidence_records)").fetchall()}
+                if "tool_used" in ev_cols:
+                    trows = con.execute(
+                        "SELECT * FROM evidence_records WHERE rowid IN ("
+                        "SELECT MAX(rowid) FROM evidence_records "
+                        "WHERE tool_used IS NOT NULL AND TRIM(tool_used) != '' "
+                        "AND tool_used NOT LIKE 'deep_investigation:%' "
+                        "GROUP BY tool_used LIMIT 24)"
+                    ).fetchall()
+                    extra_tool_evs = [dict(r) for r in trows if str(r["evidence_id"] or "") not in seen_ev_ids]
+                    # Put representative tool-attributed evidence at front so [:40] graph slice always links kali/mcp -> ev:*!
+                    ev_list = extra_tool_evs[:20] + ev_list
+            except Exception:
+                pass
+            out["evidence_records"] = ev_list
         if "nexus_hypotheses" in tables:
             for r in con.execute("SELECT * FROM nexus_hypotheses ORDER BY hypothesis_id ASC LIMIT 120").fetchall():
                 d = dict(r)
@@ -260,7 +286,19 @@ def _load_extra_project_tables(pdir: Path | None, run_id: str) -> dict[str, Any]
                 rows = con.execute("SELECT * FROM agent_hierarchy_nodes LIMIT 100").fetchall()
             out["agent_hierarchy_nodes"] = [dict(r) for r in rows]
         if "finding_lifecycle" in tables:
-            out["finding_lifecycle"] = [dict(r) for r in con.execute("SELECT * FROM finding_lifecycle ORDER BY rowid DESC LIMIT 100").fetchall()]
+            fl_rows = [dict(r) for r in con.execute(
+                "SELECT * FROM finding_lifecycle WHERE upper(coalesce(lifecycle_state,'')) IN ('FALSE POSITIVE','FALSE_POSITIVE','NOT CONFIRMED','REJECTED') ORDER BY rowid DESC LIMIT 120"
+            ).fetchall()]
+            fl_seen = {str(r.get("finding_id") or "") for r in fl_rows}
+            for r in con.execute("SELECT * FROM finding_lifecycle ORDER BY rowid DESC LIMIT 100").fetchall():
+                d = dict(r)
+                if str(d.get("finding_id") or "") not in fl_seen:
+                    fl_rows.append(d)
+            out["finding_lifecycle"] = fl_rows
+        if "verification_records" in tables:
+            out["rejected_verifications"] = [dict(r) for r in con.execute(
+                "SELECT * FROM verification_records WHERE upper(coalesce(verdict,''))='REJECTED' AND lower(coalesce(target_type,'finding'))='finding' ORDER BY rowid DESC LIMIT 120"
+            ).fetchall()]
     finally:
         con.close()
     return out
@@ -268,6 +306,8 @@ def _load_extra_project_tables(pdir: Path | None, run_id: str) -> dict[str, Any]
 
 def _read_historical_assessments_summary(limit: int = 12, current_project_id: str = "") -> list[dict[str, Any]]:
     """Read strictly read-only summary metadata across historical assessment projects."""
+    from nexus.observability import inspect_run_learning_checkpoint
+
     pdirs = _list_project_dirs(limit=max(limit, 15))
     results: list[dict[str, Any]] = []
     for pd in pdirs:
@@ -298,6 +338,7 @@ def _read_historical_assessments_summary(limit: int = 12, current_project_id: st
             dte_cnt = int(con.execute("SELECT COUNT(*) FROM dynamic_tool_executions").fetchone()[0]) if "dynamic_tool_executions" in tables else 0
             # Never expose another engagement's concrete URL/evidence as reusable proof; anonymize non-current target host
             safe_target = redact_text(target) if pd.name == current_project_id else f"isolated-engagement:{pd.name}"
+            ckpt_info = inspect_run_learning_checkpoint(pd, run_id=run_id)
             results.append({
                 "project_id": pd.name,
                 "run_id": run_id or "UNKNOWN",
@@ -311,6 +352,17 @@ def _read_historical_assessments_summary(limit: int = 12, current_project_id: st
                 "confirmed_chains_count": c_conf,
                 "endpoints_count": ep_cnt,
                 "tool_executions_count": dte_cnt,
+                "learning_checkpoint": {
+                    "checkpoint_state": ckpt_info["checkpoint_state"],
+                    "checkpoint_present": ckpt_info["checkpoint_present"],
+                    "learning_recorded": ckpt_info["learning_recorded"],
+                    "finalized": ckpt_info["finalized"],
+                    "assessment_counted": ckpt_info["assessment_counted"],
+                    "flushed_methodologies_count": ckpt_info["flushed_methodologies_count"],
+                    "flushed_tools_count": ckpt_info["flushed_tools_count"],
+                    "flushed_skills_count": ckpt_info["flushed_skills_count"],
+                    "synthesized_findings_count": ckpt_info["synthesized_findings_count"],
+                },
             })
         except Exception:
             continue
@@ -337,7 +389,10 @@ class CrossRunKnowledgeAdvisor:
     @staticmethod
     def load_global_memory(memory_path: Path | str | None = None) -> dict[str, Any]:
         from nexus.memory import ThreeLayerMemory
-        return ThreeLayerMemory.load_global_knowledge_from(memory_path)
+        from nexus.observability import _resolve_ro_learning_paths
+
+        eff_mem = _resolve_ro_learning_paths(memory_path=memory_path)["memory_path"]
+        return ThreeLayerMemory.load_global_knowledge_from(eff_mem)
 
     @classmethod
     def recommend_for_target(
@@ -346,13 +401,25 @@ class CrossRunKnowledgeAdvisor:
         tech_stack: list[str] | None = None,
         min_samples: int = 2,
         memory_path: Path | str | None = None,
+        outcomes_path: Path | str | None = None,
+        ctf_shared_db_path: Path | str | None = None,
+        bounty_db_path: Path | str | None = None,
     ) -> dict[str, Any]:
         from nexus.memory import ThreeLayerMemory
-        km = cls.load_global_memory(memory_path)
+        from nexus.observability import _resolve_ro_learning_paths, compute_closed_loop_learning_telemetry
+
+        eff_mem = _resolve_ro_learning_paths(memory_path=memory_path)["memory_path"]
+        km = cls.load_global_memory(eff_mem)
         priors = ThreeLayerMemory.get_historical_priors(
             tech_stack=tech_stack or [],
             min_samples=min_samples,
-            memory_path=memory_path,
+            memory_path=eff_mem,
+        )
+        cl_v54 = compute_closed_loop_learning_telemetry(
+            memory_path=eff_mem,
+            outcomes_path=outcomes_path,
+            ctf_shared_db_path=ctf_shared_db_path,
+            bounty_db_path=bounty_db_path,
         )
         raw_priors = km.get("performance_priors") or {}
         by_m = raw_priors.get("by_methodology") or {}
@@ -460,11 +527,19 @@ class CrossRunKnowledgeAdvisor:
             },
             "tech_tokens_matched": priors["tech_tokens"],
             "reusable_lessons": list(km.get("reusable_lessons") or []),
+            "namespace_global_lessons": list(cl_v54["layer_c"]["namespaces_6"]["global_lessons_preview"]),
             "validated_strategies": validated_strategies[:25],
             "fp_feedback": fp_feedback[:25],
             "unsuccessful_approaches": unsuccessful_approaches[:25],
             "tool_effectiveness": tool_effectiveness[:25],
             "skill_effectiveness": skill_effectiveness[:25],
+            "technique_effectiveness": cl_v54["layer_c"]["technique_effectiveness"],
+            "negative_knowledge_summary": cl_v54["layer_c"]["negative_knowledge"],
+            "memory_hygiene": cl_v54["layer_c"]["hygiene"],
+            "dual_kb_outcomes": cl_v54["dual_kb_outcomes"],
+            "ctf_shared_knowledge": cl_v54["ctf_shared_knowledge"],
+            "bounty_memory": cl_v54["bounty_memory"],
+            "closed_loop_learning_v54": cl_v54,
             "methodology_multipliers": priors["methodology_multipliers"],
             "rationale": priors["rationale"],
             "updated_at": km.get("updated_at"),
@@ -494,12 +569,21 @@ def _infer_tech_tokens(ctx: dict[str, Any], extra: dict[str, Any]) -> list[str]:
     return _sanitize_tech_tokens(bag)
 
 
-def _graph_disk_fingerprint(project_id: str = "") -> tuple[Any, ...]:
-    """Fast stat fingerprint covering project state.db/WAL and live native strix_runs/.state/agents.db."""
+def _graph_disk_fingerprint(
+    project_id: str = "",
+    *,
+    memory_path: Path | str | None = None,
+    outcomes_path: Path | str | None = None,
+    ctf_shared_db_path: Path | str | None = None,
+    bounty_db_path: Path | str | None = None,
+) -> tuple[Any, ...]:
+    """Fast stat fingerprint covering project state.db/WAL, live native agents.db, and Phase 5.4 learning stores."""
+    from nexus.observability import _resolve_ro_learning_paths
+
     root = _eff_projects_root()
     if project_id.startswith("NATIVE:"):
         nd_name = project_id.split("NATIVE:", 1)[1].strip()
-        nrd = (Path.home() / "strix_runs" / nd_name) if nd_name else None
+        nrd = ((__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "strix_runs") / nd_name) if nd_name else None
         pdir = None
     elif project_id and re.fullmatch(r"[A-Za-z0-9._-]{1,128}", project_id) and project_id not in (".", "..") and (root / project_id).resolve().is_relative_to(root.resolve()) and (root / project_id).is_dir():
         pdir = root / project_id
@@ -510,14 +594,16 @@ def _graph_disk_fingerprint(project_id: str = "") -> tuple[Any, ...]:
     db_mt = 0
     wal_mt = 0
     wal_sz = 0
+    ckpt_mt = 0
     if pdir is not None and pdir.is_dir():
-        dbf = pdir / "state.db"
-        walf = pdir / "state.db-wal"
-        if dbf.is_file():
-            db_mt = dbf.stat().st_mtime_ns
-        if walf.is_file():
-            wst = walf.stat()
-            wal_mt, wal_sz = wst.st_mtime_ns, wst.st_size
+        db_mt, _ = _stat_pair(pdir / "state.db")
+        wal_mt, wal_sz = _stat_pair(pdir / "state.db-wal")
+        runs_d = pdir / "runs"
+        if runs_d.is_dir():
+            for cf in runs_d.glob("*/nexus_learning_*.json"):
+                mt, _ = _stat_pair(cf)
+                if mt > ckpt_mt:
+                    ckpt_mt = mt
         if nrd is None:
             try:
                 from nexus.live_finding_lifecycle import find_active_native_run_dir_for_project
@@ -526,26 +612,19 @@ def _graph_disk_fingerprint(project_id: str = "") -> tuple[Any, ...]:
                 nrd = None
     adb_mt = adb_sz = awal_mt = awal_sz = ajs_mt = ajs_sz = tjs_mt = tjs_sz = vjs_mt = 0
     if nrd is not None and nrd.is_dir():
-        adb = nrd / ".state" / "agents.db"
-        awal = nrd / ".state" / "agents.db-wal"
-        ajs = nrd / ".state" / "agents.json"
-        tjs = nrd / ".state" / "todos.json"
-        vjs = nrd / "vulnerabilities.json"
-        if adb.is_file():
-            ast = adb.stat()
-            adb_mt, adb_sz = ast.st_mtime_ns, ast.st_size
-        if awal.is_file():
-            awst = awal.stat()
-            awal_mt, awal_sz = awst.st_mtime_ns, awst.st_size
-        if ajs.is_file():
-            ajst = ajs.stat()
-            ajs_mt, ajs_sz = ajst.st_mtime_ns, ajst.st_size
-        if tjs.is_file():
-            tjst = tjs.stat()
-            tjs_mt, tjs_sz = tjst.st_mtime_ns, tjst.st_size
-        if vjs.is_file():
-            vjs_mt = vjs.stat().st_mtime_ns
-    return (db_mt, wal_mt, wal_sz, adb_mt, adb_sz, awal_mt, awal_sz, ajs_mt, ajs_sz, tjs_mt, tjs_sz, vjs_mt)
+        adb_mt, adb_sz = _stat_pair(nrd / ".state" / "agents.db")
+        awal_mt, awal_sz = _stat_pair(nrd / ".state" / "agents.db-wal")
+        ajs_mt, ajs_sz = _stat_pair(nrd / ".state" / "agents.json")
+        tjs_mt, tjs_sz = _stat_pair(nrd / ".state" / "todos.json")
+        vjs_mt, _ = _stat_pair(nrd / "vulnerabilities.json")
+    lpaths = _resolve_ro_learning_paths(
+        memory_path=memory_path,
+        outcomes_path=outcomes_path,
+        ctf_shared_db_path=ctf_shared_db_path,
+        bounty_db_path=bounty_db_path,
+    )
+    l_mts = tuple(_stat_pair(p) for p in lpaths.values())
+    return (db_mt, wal_mt, wal_sz, ckpt_mt, adb_mt, adb_sz, awal_mt, awal_sz, ajs_mt, ajs_sz, tjs_mt, tjs_sz, vjs_mt, l_mts)
 
 
 def _build_full_graph(
@@ -553,21 +632,83 @@ def _build_full_graph(
     *,
     include_all_methodologies: bool = False,
     memory_path: Path | str | None = None,
+    outcomes_path: Path | str | None = None,
+    ctf_shared_db_path: Path | str | None = None,
+    bounty_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """
     Construct the canonical unified 17-node-type STRIX Knowledge Graph from strictly read-only sources.
     Returns nodes, edges, provenance metadata, and build latency.
     """
+    from nexus.observability import _resolve_ro_learning_paths
     now_m = time.monotonic()
-    disk_fp = _graph_disk_fingerprint(project_id)
-    cache_key = (f"{_eff_projects_root()}:{project_id}", bool(include_all_methodologies), str(memory_path or ""))
-    cached = _GRAPH_CACHE.get(cache_key)
-    if cached is not None:
-        age = now_m - cached[0]
-        prev_fp = cached[2] if len(cached) > 2 else None
-        if age < 1.5 or (age < _GRAPH_CACHE_TTL_SEC and prev_fp == disk_fp):
-            return cached[1]
+    lpaths_k = _resolve_ro_learning_paths(
+        memory_path=memory_path,
+        outcomes_path=outcomes_path,
+        ctf_shared_db_path=ctf_shared_db_path,
+        bounty_db_path=bounty_db_path,
+    )
+    disk_fp = _graph_disk_fingerprint(
+        project_id,
+        memory_path=memory_path,
+        outcomes_path=outcomes_path,
+        ctf_shared_db_path=ctf_shared_db_path,
+        bounty_db_path=bounty_db_path,
+    )
+    cache_key = (
+        f"{_eff_projects_root()}:{project_id}",
+        bool(include_all_methodologies),
+        f"{lpaths_k['memory_path']}|{lpaths_k['outcomes_path']}|{lpaths_k['ctf_shared_db_path']}|{lpaths_k['bounty_db_path']}",
+    )
+    with _GRAPH_CACHE_LOCK:
+        cached = _GRAPH_CACHE.get(cache_key)
+        if cached is not None:
+            age = now_m - cached[0]
+            prev_fp = cached[2] if len(cached) > 2 else None
+            if prev_fp == disk_fp and age < _GRAPH_CACHE_TTL_SEC:
+                return cached[1]
+        sf_lock = _GRAPH_SF_LOCKS.get(cache_key)
+        if sf_lock is None:
+            if len(_GRAPH_SF_LOCKS) > 64:
+                for dk in [k for k, lk in list(_GRAPH_SF_LOCKS.items()) if k != cache_key and not lk.locked()][:32]:
+                    _GRAPH_SF_LOCKS.pop(dk, None)
+            sf_lock = threading.Lock()
+            _GRAPH_SF_LOCKS[cache_key] = sf_lock
+
+    with sf_lock:
+        now_m2 = time.monotonic()
+        with _GRAPH_CACHE_LOCK:
+            cached2 = _GRAPH_CACHE.get(cache_key)
+            if cached2 is not None:
+                age2 = now_m2 - cached2[0]
+                prev_fp2 = cached2[2] if len(cached2) > 2 else None
+                if prev_fp2 == disk_fp and age2 < _GRAPH_CACHE_TTL_SEC:
+                    return cached2[1]
+        return _build_full_graph_uncached(
+            project_id,
+            cache_key=cache_key,
+            disk_fp=disk_fp,
+            include_all_methodologies=include_all_methodologies,
+            memory_path=memory_path,
+            outcomes_path=outcomes_path,
+            ctf_shared_db_path=ctf_shared_db_path,
+            bounty_db_path=bounty_db_path,
+        )
+
+
+def _build_full_graph_uncached(
+    project_id: str = "",
+    *,
+    cache_key: tuple[str, bool, str],
+    disk_fp: tuple[Any, ...],
+    include_all_methodologies: bool = False,
+    memory_path: Path | str | None = None,
+    outcomes_path: Path | str | None = None,
+    ctf_shared_db_path: Path | str | None = None,
+    bounty_db_path: Path | str | None = None,
+) -> dict[str, Any]:
     t0 = time.perf_counter()
+    from nexus.observability import inspect_run_learning_checkpoint
     from nexus.specialist_registry import (
         METHODOLOGY_BY_ID,
         SPECIALIST_REGISTRY_BY_ID,
@@ -578,7 +719,16 @@ def _build_full_graph(
     extra = _load_extra_project_tables(ctx.get("project_dir"), ctx.get("run_id") or "")
     mcp_cat = _get_static_mcp_catalog()
     tech_tokens = _infer_tech_tokens(ctx, extra)
-    learning = CrossRunKnowledgeAdvisor.recommend_for_target(tech_stack=tech_tokens, memory_path=memory_path)
+    learning = CrossRunKnowledgeAdvisor.recommend_for_target(
+        tech_stack=tech_tokens,
+        memory_path=memory_path,
+        outcomes_path=outcomes_path,
+        ctf_shared_db_path=ctf_shared_db_path,
+        bounty_db_path=bounty_db_path,
+    )
+    run_learning_ckpt = inspect_run_learning_checkpoint(ctx.get("project_dir"), run_id=ctx.get("run_id") or "")
+    cl_v54 = dict(learning.get("closed_loop_learning_v54") or {})
+    cl_v54["learning_checkpoint"] = run_learning_ckpt
     hist_assessments = _read_historical_assessments_summary(limit=10, current_project_id=ctx.get("project_id") or "")
 
     has_run = bool(ctx["runs"] or ctx["native_agents"] or ctx["tasks"])
@@ -702,57 +852,91 @@ def _build_full_graph(
 
     mcp_calls_by_tool: Counter = Counter()
     mcp_fail_by_tool: Counter = Counter()
+    mcp_active_by_tool: Counter = Counter()
+    mcp_blocked_by_tool: Counter = Counter()
     mcp_callers_by_tool: dict[str, set[str]] = {}
-    for c in ctx["native_mcp_calls"]:
-        tn = str(c.get("tool") or "")
-        if not tn:
-            continue
-        if c.get("status") == "failed":
-            mcp_fail_by_tool[tn] += 1
-        else:
-            mcp_calls_by_tool[tn] += 1
-        mapped = _match_agent_node_id(str(c.get("agent_name") or ""))
-        if mapped.startswith("L3_"):
-            mcp_callers_by_tool.setdefault(tn, set()).add(mapped[3:])
 
-    _KALI_GRAPH_TOOLS = {
-        "curl", "httpx", "nuclei", "ffuf", "katana", "subfinder", "whatweb", "sslyze", "nmap", "sqlmap",
-        "jwt_tool", "agent-browser", "strix-recon-pipeline", "strix-gap-audit", "strix-js-intel",
-        "strix-posture-audit", "tlsx", "interactsh-client", "sqlite3", "python3", "node", "npm", "npx",
-        "git", "jq", "nikto", "gobuster", "feroxbuster", "dirsearch", "wfuzz", "dalfox", "arjun",
-        "paramspider", "jsluice", "trufflehog", "gitleaks", "semgrep", "trivy", "wpscan", "openssl",
-        "testssl", "sslscan", "hydra", "netexec", "smbclient", "masscan", "wafw00f", "amass", "dnsx", "dig",
-    }
     kali_calls: Counter = Counter()
     kali_executing: set[str] = set()
     kali_callers: dict[str, set[str]] = {}
-    for ex in ctx["dynamic_tool_executions"]:
-        tn = str(ex.get("tool_name") or "").strip()
-        if not tn:
-            continue
-        if tn.startswith("strix_"):
-            if mcp_calls_by_tool[tn] == 0:
-                mcp_calls_by_tool[tn] += 1
-        else:
-            kali_calls[tn] += 1
-            ag = str(ex.get("specialist_id") or ex.get("agent_name") or "")
-            if ag:
-                mapped = _match_agent_node_id(ag)
-                if mapped.startswith("L3_"):
-                    kali_callers.setdefault(tn, set()).add(mapped[3:])
+    kali_stat_meta: dict[str, dict[str, Any]] = {}
 
-    for cmd_rec in ctx.get("native_exec_cmds") or []:
-        tok = str(cmd_rec.get("cli_tool") or "").strip().lower()
-        if not tok or tok == "shell":
-            cmd_s = str(cmd_rec.get("cmd") or "").strip()
-            tok = cmd_s.split()[0].split("/")[-1].lower() if cmd_s else ""
-        if tok in _KALI_GRAPH_TOOLS:
-            kali_calls[tok] += 1
-            if str(cmd_rec.get("status") or "").lower() == "executing":
-                kali_executing.add(tok)
-            mapped = _match_agent_node_id(str(cmd_rec.get("agent_name") or ""))
+    uta = ctx.get("unified_tool_activity") if isinstance(ctx.get("unified_tool_activity"), dict) else {}
+    uta_stats = uta.get("tool_stats") if isinstance(uta.get("tool_stats"), dict) else {}
+    if uta_stats:
+        for _k, st in uta_stats.items():
+            tn = str(st.get("tool_name") or "").strip()
+            if not tn or tn.lower() == "shell":
+                continue
+            cat_t = str(st.get("category") or "")
+            if cat_t in ("mcp_core", "mcp_extended"):
+                mcp_calls_by_tool[tn] += int(st.get("completed") or 0)
+                mcp_fail_by_tool[tn] += int(st.get("failed") or 0) + int(st.get("interrupted") or 0)
+                mcp_active_by_tool[tn] += int(st.get("running") or 0)
+                mcp_blocked_by_tool[tn] += int(st.get("blocked") or 0)
+                for ag in (st.get("agents") or []):
+                    mapped = _match_agent_node_id(str(ag))
+                    if mapped.startswith("L3_"):
+                        mcp_callers_by_tool.setdefault(tn, set()).add(mapped[3:])
+            elif cat_t != "native_builtin":
+                kali_calls[tn] += int(st.get("total") or 0)
+                kali_stat_meta[tn] = st
+                if int(st.get("running") or 0) > 0:
+                    kali_executing.add(tn)
+                for ag in (st.get("agents") or []):
+                    mapped = _match_agent_node_id(str(ag))
+                    if mapped.startswith("L3_"):
+                        kali_callers.setdefault(tn, set()).add(mapped[3:])
+    else:
+        for c in ctx["native_mcp_calls"]:
+            tn = str(c.get("tool") or "")
+            if not tn:
+                continue
+            if c.get("status") == "failed":
+                mcp_fail_by_tool[tn] += 1
+            else:
+                mcp_calls_by_tool[tn] += 1
+            mapped = _match_agent_node_id(str(c.get("agent_name") or ""))
             if mapped.startswith("L3_"):
-                kali_callers.setdefault(tok, set()).add(mapped[3:])
+                mcp_callers_by_tool.setdefault(tn, set()).add(mapped[3:])
+
+        for ex in ctx["dynamic_tool_executions"]:
+            tn = str(ex.get("tool_name") or "").strip()
+            if not tn:
+                continue
+            if tn.startswith(("strix_", "ctf_", "ctf100_")) or str(ex.get("tool_version") or "").startswith("mcp:"):
+                if int(ex.get("exit_code") or 0) == 0:
+                    mcp_calls_by_tool[tn] += 1
+                else:
+                    mcp_fail_by_tool[tn] += 1
+                ag = str(ex.get("agent") or ex.get("specialist_id") or ex.get("agent_name") or "")
+                if ag:
+                    mapped = _match_agent_node_id(ag)
+                    if mapped.startswith("L3_"):
+                        mcp_callers_by_tool.setdefault(tn, set()).add(mapped[3:])
+            else:
+                kali_calls[tn] += 1
+                ag = str(ex.get("agent") or ex.get("specialist_id") or ex.get("agent_name") or "")
+                if ag:
+                    mapped = _match_agent_node_id(ag)
+                    if mapped.startswith("L3_"):
+                        kali_callers.setdefault(tn, set()).add(mapped[3:])
+
+        for cmd_rec in ctx.get("native_exec_cmds") or []:
+            toks = list(cmd_rec.get("cli_tools") or [])
+            if not toks:
+                tok = str(cmd_rec.get("cli_tool") or "").strip().lower()
+                if tok:
+                    toks = [tok]
+            for tok in toks:
+                if not tok or tok == "shell":
+                    continue
+                kali_calls[tok] += 1
+                if str(cmd_rec.get("status") or "").lower() == "executing":
+                    kali_executing.add(tok)
+                mapped = _match_agent_node_id(str(cmd_rec.get("agent_name") or ""))
+                if mapped.startswith("L3_"):
+                    kali_callers.setdefault(tok, set()).add(mapped[3:])
 
     any_agent_executing = any(str(a.get("status") or "").lower() == "executing" for a in ctx["native_agents"])
     _run_st_low = str(ctx.get("run_status") or "").strip().lower()
@@ -790,6 +974,28 @@ def _build_full_graph(
     # 2. INTELLIGENCE ENGINES (`intelligence`)
     # ------------------------------------------------------------------
     decisions_list = list(ctx.get("decisions") or [])
+    mcp_calls_cnt = len(ctx.get("native_mcp_calls") or [])
+    tools_used_cnt = len(ctx.get("dynamic_tool_executions") or []) + len(ctx.get("native_exec_cmds") or [])
+    lc_tel = cl_v54.get("layer_c") or {}
+    lc_ns6 = lc_tel.get("namespaces_6") or {}
+    lc_hyg = lc_tel.get("hygiene") or {}
+    ko_tel = cl_v54.get("dual_kb_outcomes") or {}
+    ctf_tel = cl_v54.get("ctf_shared_knowledge") or {}
+    bm_tel = cl_v54.get("bounty_memory") or {}
+    ctf_mcp_active = any(mcp_calls_by_tool.get(t, 0) > 0 for t in ("ctf_status", "ctf_discover_tools", "ctf_query_knowledge", "ctf_solve_challenge"))
+    layer_c_active = bool(
+        int(learning["stats"]["assessments_completed"]) > 0
+        or int(lc_ns6.get("total_namespace_lessons") or 0) > 0
+        or int((lc_tel.get("technique_effectiveness") or {}).get("techniques_tracked") or 0) > 0
+    )
+    ctf_engine_active = bool(
+        ctf_tel.get("available")
+        and (
+            int(ctf_tel.get("total_lessons") or 0) > 0
+            or int(ctf_tel.get("ctf_native_ingested_runs") or 0) > 0
+            or ctf_mcp_active
+        )
+    )
     intel_defs = [
         ("intel:unified_brain", "UnifiedBrain Reasoning Hub", "nexus/unified_brain.py", "runtime_verified" if decisions_list else "connected", "completed" if decisions_list else "connected", len(decisions_list), ["architecture", "knowledge", "live"]),
         ("intel:task_planner", "Task Planner", "nexus/task_planner.py", "runtime_verified" if ctx["tasks"] else "connected", "completed" if ctx["tasks"] else "connected", len(ctx["tasks"]), ["architecture", "knowledge", "live"]),
@@ -800,9 +1006,64 @@ def _build_full_graph(
         ("intel:accuracy_guard", "Finding Accuracy Engine", "nexus/finding_accuracy.py", "runtime_verified" if ctx["findings"] else "connected", "completed" if ctx["findings"] else "connected", len(ctx["findings"]), ["architecture", "knowledge", "live"]),
         ("intel:ag12_guard", "AG-12 Independent Guard", "nexus/independent_verification.py", "runtime_verified" if ctx["verification_records"] else "connected", "independently_verified" if ctx["verification_records"] else "connected", len(ctx["verification_records"]), ["architecture", "knowledge", "live"]),
         ("intel:chain_engine", "Attack-Chain Engine", "nexus/attack_chain_engine.py", "runtime_verified" if ctx["attack_chains"] else "connected", "completed" if ctx["attack_chains"] else "connected", len(ctx["attack_chains"]), ["architecture", "knowledge", "live"]),
-        ("intel:memory_layer_c", "ThreeLayerMemory (Layer C)", "nexus/memory.py", "runtime_verified" if learning["stats"]["assessments_completed"] > 0 else "configured", "completed", int(learning["stats"]["assessments_completed"]), ["architecture", "knowledge"]),
+        ("intel:memory_layer_c", "ThreeLayerMemory (Layer C)", "nexus/memory.py", "runtime_verified" if layer_c_active else "configured", "completed", int(learning["stats"]["assessments_completed"]) + int(lc_ns6.get("global_reusable_total") or 0), ["architecture", "knowledge"]),
+        ("intel:dual_kb_brain", "Dual-KB & Crosswalk Brain", "nexus/dual_knowledge_brain.py", "runtime_verified", "completed", max(1, mcp_calls_cnt + int(ko_tel.get("active_outcome_events") or 0)), ["architecture", "knowledge"]),
+        (
+            "intel:ctf_knowledge_engine",
+            f"CTF Knowledge Engine ({int(ctf_tel.get('total_lessons') or 0)} lessons · {int(ctf_tel.get('learned_lessons_count') or 0)} learned)",
+            "ctf/memory_store.py",
+            "runtime_verified" if ctf_engine_active else "configured",
+            "completed" if ctf_engine_active else "connected",
+            int(ctf_tel.get("total_success_count") or 0) + int(ctf_tel.get("ctf_native_ingested_runs") or 0),
+            ["architecture", "knowledge"] + (["live"] if ctf_mcp_active else []),
+        ),
+        ("intel:tool_intel_engine", "Kali Tool Intelligence (90)", "nexus/kali_tool_intelligence.py", "runtime_verified" if tools_used_cnt > 0 else "connected", "completed" if tools_used_cnt > 0 else "connected", tools_used_cnt, ["architecture", "knowledge", "live"]),
+        ("intel:burpai_passive", "BurpAI Passive HTTP Intel", "nexus/burp_ai_passive_intel.py", "runtime_verified" if has_run else "connected", "completed" if has_run else "connected", max(1 if has_run else 0, len(ctx["endpoints"])), ["architecture", "knowledge", "live"]),
+        ("intel:anthropic_818", "Anthropic 818 Skills Mapper", "nexus/anthropic_skills_mapper.py", "runtime_verified", "completed", 818, ["architecture", "knowledge"]),
+        ("intel:phase49_defensive", "Phase 4.9 Defensive Validators (9)", "nexus/phase49_defensive_integrations.py", "runtime_verified", "completed", 9, ["architecture", "knowledge"]),
+        ("intel:extended_methods_200", "Extended Methodologies (+200 Online)", "nexus/extended_methodologies_200.py", "runtime_verified", "completed", 200, ["architecture", "knowledge"]),
+        ("intel:extended_ttps_200", "Extended TTP Playbooks (+200 ATT&CK/ATLAS/D3FEND)", "nexus/extended_ttps_200.py", "runtime_verified", "completed", 200, ["architecture", "knowledge"]),
+        ("intel:curated_500_enriched", "Enriched Curated Skills (500 · 14,616 xwalks)", "nexus/curated_500_skills_mapper.py", "runtime_verified", "completed", 500, ["architecture", "knowledge"]),
+        ("intel:github_repos_200", "Best 200 Cybersecurity GitHub Repos", "nexus/github_repos_200.py", "runtime_verified", "completed", 200, ["architecture", "knowledge"]),
+        ("intel:mcp_ecosystem_20", "MCP Security Ecosystem Server (20 Tools)", "mcp_ecosystem/strix_ecosystem_mcp_server.py", "runtime_verified" if sum(mcp_calls_by_tool.get(t["tool_name"], 0) for t in (mcp_cat.get("extended_tools") or []) if t.get("server_id") == "L4_SRV_strix_ecosystem_mcp") > 0 else "registered", "completed" if sum(mcp_calls_by_tool.get(t["tool_name"], 0) for t in (mcp_cat.get("extended_tools") or []) if t.get("server_id") == "L4_SRV_strix_ecosystem_mcp") > 0 else "registered", sum(mcp_calls_by_tool.get(t["tool_name"], 0) for t in (mcp_cat.get("extended_tools") or []) if t.get("server_id") == "L4_SRV_strix_ecosystem_mcp"), ["architecture", "knowledge"]),
+        ("intel:mcp_mobile_300", "MCP Mobile Security Server (6 Android+iOS Tools)", "mcp_mobile/mcp_mobile_server.py", "runtime_verified" if sum(mcp_calls_by_tool.get(t["tool_name"], 0) for t in (mcp_cat.get("extended_tools") or []) if t.get("server_id") == "L4_SRV_mcp_mobile") > 0 else "registered", "completed" if sum(mcp_calls_by_tool.get(t["tool_name"], 0) for t in (mcp_cat.get("extended_tools") or []) if t.get("server_id") == "L4_SRV_mcp_mobile") > 0 else "registered", sum(mcp_calls_by_tool.get(t["tool_name"], 0) for t in (mcp_cat.get("extended_tools") or []) if t.get("server_id") == "L4_SRV_mcp_mobile"), ["architecture", "knowledge"]),
+        ("intel:mobile_300_ecosystem", "Android & iOS 300 Ecosystem (300M/300T/300S)", "nexus/mobile_300_ecosystem.py", "runtime_verified", "completed", 900, ["architecture", "knowledge"]),
+        ("intel:kali_web_100", "Kali Web 100+ Tools (116/116 Functional · 34 Agents)", "nexus/kali_web_100_catalog.py", "runtime_verified", "completed", 116, ["architecture", "knowledge"]),
     ]
     for nid, lbl, fp, ast, lst, act, mds in intel_defs:
+        extra_intel_meta: dict[str, Any] = {}
+        if nid == "intel:memory_layer_c":
+            extra_intel_meta = {
+                "utilization_status": lc_tel.get("utilization_status", "initialized"),
+                "namespaces_6_counts": lc_ns6.get("counts_by_namespace") or {},
+                "global_reusable_lessons_count": int(lc_ns6.get("global_reusable_total") or 0),
+                "scoped_isolated_recall_count": int(lc_ns6.get("scoped_isolated_recall_total") or 0),
+                "techniques_tracked": int((lc_tel.get("technique_effectiveness") or {}).get("techniques_tracked") or 0),
+                "overall_technique_precision": float((lc_tel.get("technique_effectiveness") or {}).get("overall_precision") or 0.0),
+                "negative_knowledge_active_count": int((lc_tel.get("negative_knowledge") or {}).get("active_count") or 0),
+                "negative_knowledge_expired_count": int((lc_tel.get("negative_knowledge") or {}).get("expired_count") or 0),
+                "hygiene_ok": bool(lc_hyg.get("hygiene_ok", True)),
+                "leak_count": int(lc_hyg.get("leak_count") or 0),
+            }
+        elif nid == "intel:dual_kb_brain":
+            extra_intel_meta = {
+                "outcomes_utilization_status": ko_tel.get("utilization_status", "initialized"),
+                "active_outcome_events": int(ko_tel.get("active_outcome_events") or 0),
+                "expired_outcome_events": int(ko_tel.get("expired_outcome_events") or 0),
+                "positive_adjustments_count": int(ko_tel.get("positive_adjustments_count") or 0),
+                "negative_adjustments_count": int(ko_tel.get("negative_adjustments_count") or 0),
+                "active_adjusted_items_count": int(ko_tel.get("active_adjusted_items_count") or 0),
+            }
+        elif nid == "intel:ctf_knowledge_engine":
+            extra_intel_meta = {
+                "utilization_status": ctf_tel.get("utilization_status", "unavailable"),
+                "ctf_lessons_total": int(ctf_tel.get("total_lessons") or 0),
+                "seed_lessons_count": int(ctf_tel.get("seed_lessons_count") or 0),
+                "learned_lessons_count": int(ctf_tel.get("learned_lessons_count") or 0),
+                "total_success_count": int(ctf_tel.get("total_success_count") or 0),
+                "ctf_native_ingested_runs": int(ctf_tel.get("ctf_native_ingested_runs") or 0),
+                "categories_breakdown": ctf_tel.get("categories_breakdown") or {},
+            }
         add_node(
             nid, "intelligence", lbl, full_name=f"{lbl} ({fp})",
             arch_state=ast, live_state=lst, knowledge_scope="system_architecture",
@@ -812,6 +1073,7 @@ def _build_full_graph(
                 "observed_records": act,
                 "decisions_count": len(decisions_list) if nid == "intel:unified_brain" else None,
                 "negative_knowledge_count": len(ctx.get("negative_knowledge") or []) if nid == "intel:unified_brain" else None,
+                **extra_intel_meta,
             },
         )
 
@@ -830,6 +1092,13 @@ def _build_full_graph(
         ("intel:deep_investigation", "intel:accuracy_guard", "orchestrates", bool(ctx["findings"]), ["architecture", "knowledge", "live"]),
         ("intel:accuracy_guard", "intel:ag12_guard", "monitors", bool(ctx["verification_records"]), ["architecture", "knowledge", "live"]),
         ("intel:ag12_guard", "intel:chain_engine", "monitors", bool(ctx["attack_chains"]), ["architecture", "knowledge", "live"]),
+        ("intel:unified_brain", "intel:dual_kb_brain", "orchestrates", True, ["architecture", "knowledge"]),
+        ("core:native_bridge", "intel:ctf_knowledge_engine", "orchestrates", int(ctf_tel.get("ctf_native_ingested_runs") or 0) > 0 or ctf_mcp_active, ["architecture", "knowledge"] + (["live"] if ctf_mcp_active else [])),
+        ("intel:memory_layer_c", "intel:ctf_knowledge_engine", "recommends_methodology", layer_c_active and ctf_engine_active, ["architecture", "knowledge"]),
+        ("intel:task_planner", "intel:tool_intel_engine", "orchestrates", tools_used_cnt > 0, ["architecture", "knowledge", "live"]),
+        ("intel:discovery", "intel:burpai_passive", "orchestrates", has_run, ["architecture", "knowledge", "live"]),
+        ("intel:dual_kb_brain", "intel:anthropic_818", "recommends_methodology", True, ["architecture", "knowledge"]),
+        ("intel:accuracy_guard", "intel:phase49_defensive", "monitors", True, ["architecture", "knowledge"]),
     ]:
         add_edge(s, t, r, origin_source="strix_architecture_spine", operational=op, modes=ms)
 
@@ -1199,84 +1468,110 @@ def _build_full_graph(
             work_nodes_added += 1
 
     # ------------------------------------------------------------------
-    # 5 & 6. MCP INFRASTRUCTURE (4 `mcp_server` + 24 `mcp_tool`)
+    # 5 & 6. MCP INFRASTRUCTURE (All 7 `mcp_server` + 56 `mcp_tool`: 4 core + 3 extended)
     # ------------------------------------------------------------------
-    for srv in mcp_cat["servers"]:
+    _all_mcp_servers = list(mcp_cat.get("servers") or []) + list(mcp_cat.get("extended_servers") or [])
+    _all_mcp_tools = list(mcp_cat.get("tools") or []) + list(mcp_cat.get("extended_tools") or [])
+    for srv in _all_mcp_servers:
         snid = f"mcp_server:{_slug(srv['server_file'].replace('.py', ''))}"
         scalls = sum(mcp_calls_by_tool.get(t, 0) for t in srv["tools"])
         sfails = sum(mcp_fail_by_tool.get(t, 0) for t in srv["tools"])
-        if scalls > 0:
+        sact = sum(mcp_active_by_tool.get(t, 0) for t in srv["tools"])
+        sblk = sum(mcp_blocked_by_tool.get(t, 0) for t in srv["tools"])
+        is_ext_srv = bool(srv.get("activation_tier"))
+        if sact > 0:
+            ast, lst = "runtime_verified", "executing"
+        elif scalls > 0:
             ast, lst = "runtime_verified", "completed"
+        elif sblk > 0:
+            ast, lst = "failed", "blocked"
         elif sfails > 0:
             ast, lst = "failed", "failed"
-        elif srv["vapt_mounted"]:
+        elif srv.get("vapt_mounted"):
             ast, lst = ("underused" if has_run else "connected"), "connected"
         else:
             ast, lst = "registered", "registered"
-        mds = ["architecture"] + (["knowledge", "live"] if (scalls > 0 or sfails > 0) else ["knowledge"] if srv["vapt_mounted"] else [])
+        mds = ["architecture"] + (["knowledge", "live"] if (scalls > 0 or sfails > 0 or sact > 0 or sblk > 0) else ["knowledge"] if (srv.get("vapt_mounted") or is_ext_srv) else [])
         add_node(
             snid, "mcp_server", srv["server_file"].replace(".py", ""),
-            full_name=f"MCP Server: {srv['server_file']}",
+            full_name=f"MCP Server: {srv['server_file']}" + (f" ({srv.get('activation_tier')})" if is_ext_srv else ""),
             arch_state=ast, live_state=lst, knowledge_scope="system_architecture",
-            modes=mds, runtime_activity=scalls,
-            first_observed_at=run_ts if scalls > 0 else None,
+            modes=mds, runtime_activity=scalls + sfails + sact + sblk,
+            first_observed_at=run_ts if (scalls + sfails + sact + sblk) > 0 else None,
             meta={
                 "server_id": srv["server_id"],
                 "server_file": srv["server_file"],
-                "vapt_mounted": bool(srv["vapt_mounted"]),
+                "vapt_mounted": bool(srv.get("vapt_mounted")),
+                "activation_tier": str(srv.get("activation_tier") or "core"),
                 "tools_count": int(srv["tools_count"]),
                 "successful_calls": scalls,
                 "failed_calls": sfails,
+                "active_calls": sact,
+                "blocked_calls": sblk,
+                "observed_status": lst if (scalls + sfails + sact + sblk) > 0 else "unobserved",
+                "provenance": "observed_execution" if (scalls + sfails + sact + sblk) > 0 else "static_architecture",
             },
         )
         add_edge(
             "core:native_engine", snid, "invokes_mcp",
-            origin_source="strix_runs/.state/agents.db" if scalls > 0 else "nexus/native_bridge.py",
+            origin_source="strix_runs/.state/agents.db" if (scalls + sfails + sact) > 0 else "nexus/native_bridge.py",
             evidence_supporting=[f"mcp_calls={scalls}"] if scalls > 0 else [],
-            operational=scalls > 0 or bool(srv["vapt_mounted"]),
-            verification_status="verified" if (scalls > 0 or srv["vapt_mounted"]) else "inferred",
+            operational=(scalls + sact) > 0 or bool(srv.get("vapt_mounted")),
+            verification_status="verified" if ((scalls + sfails + sact) > 0 or srv.get("vapt_mounted")) else "inferred",
             modes=mds,
         )
 
-    for t in mcp_cat["tools"]:
+    for t in _all_mcp_tools:
         tn = str(t["tool_name"])
         tnid = f"mcp_tool:{_slug(tn)}"
         snid = f"mcp_server:{_slug(t['server_file'].replace('.py', ''))}"
         ok_c = int(mcp_calls_by_tool.get(tn, 0))
         fail_c = int(mcp_fail_by_tool.get(tn, 0))
+        act_c = int(mcp_active_by_tool.get(tn, 0))
+        blk_c = int(mcp_blocked_by_tool.get(tn, 0))
+        tot_c = ok_c + fail_c + act_c + blk_c
         callers = sorted(mcp_callers_by_tool.get(tn, set()))
-        if ok_c > 0:
+        if act_c > 0:
+            ast, lst = "runtime_verified", "executing"
+        elif ok_c > 0:
             ast, lst = "runtime_verified", "completed"
+        elif blk_c > 0:
+            ast, lst = "failed", "blocked"
         elif fail_c > 0:
             ast, lst = "failed", "failed"
-        elif t["vapt_mounted"]:
+        elif t.get("vapt_mounted"):
             ast, lst = ("underused" if has_run else "connected"), "connected"
         else:
             ast, lst = "registered", "registered"
         mds = ["architecture"]
-        if ok_c > 0 or fail_c > 0:
+        if tot_c > 0:
             mds.extend(["knowledge", "live"])
-        elif t["vapt_mounted"]:
+        elif t.get("vapt_mounted") or t.get("activation_tier"):
             mds.append("knowledge")
         add_node(
             tnid, "mcp_tool", tn.replace("strix_", ""), full_name=tn,
             arch_state=ast, live_state=lst, knowledge_scope="system_architecture",
-            modes=mds, runtime_activity=ok_c + fail_c,
-            first_observed_at=run_ts if (ok_c or fail_c) else None,
+            modes=mds, runtime_activity=tot_c,
+            first_observed_at=run_ts if tot_c > 0 else None,
             meta={
                 "tool_name": tn,
                 "server_file": t["server_file"],
-                "handler": t["handler_name"],
-                "vapt_mounted": bool(t["vapt_mounted"]),
+                "handler": t.get("handler_name") or "",
+                "vapt_mounted": bool(t.get("vapt_mounted")),
+                "activation_tier": str(t.get("activation_tier") or "core"),
                 "successful_calls": ok_c,
                 "failed_calls": fail_c,
+                "active_calls": act_c,
+                "blocked_calls": blk_c,
                 "calling_agents": callers,
+                "observed_status": lst if tot_c > 0 else "unobserved",
+                "provenance": "observed_execution" if tot_c > 0 else "static_architecture",
             },
         )
         add_edge(
             snid, tnid, "exposes_tool",
             origin_source=t["server_file"],
-            operational=ok_c > 0 or bool(t["vapt_mounted"]),
+            operational=tot_c > 0 or bool(t.get("vapt_mounted")),
             verification_status="verified",
             modes=mds,
         )
@@ -1320,7 +1615,7 @@ def _build_full_graph(
         is_exec = raw_st in ("EXECUTED", "COMPLETED", "VERIFIED", "COMPLETED_WITH_EVIDENCE")
         is_sel = bool(ms) or (mid in task_mids)
         has_prior = mid in by_m_priors and int((by_m_priors[mid] or {}).get("confirmed_tp") or 0) > 0
-        if include_all_methodologies or is_exec or (mid in task_mids) or has_prior:
+        if include_all_methodologies or is_exec or is_sel or (mid in task_mids) or has_prior:
             selected_mids.append(mid)
     # Ensure every specialist subagent has at least one of its registry-owned methodologies represented
     # so subagent methodology specialization is connected without inventing non-registry links
@@ -1421,26 +1716,58 @@ def _build_full_graph(
                 )
 
     # ------------------------------------------------------------------
-    # 8. KALI / SECURITY TOOLS (`kali_tool`)
+    # 8. KALI / CLI / ADAPTER TOOLS (`kali_tool`) — 100% of observed tools + baseline static catalog
     # ------------------------------------------------------------------
     base_kali = ["curl", "httpx", "nuclei", "ffuf", "katana", "subfinder", "amass", "dnsx", "whatweb", "sslyze", "nmap", "sqlmap"]
-    shown_kali = list(dict.fromkeys(list(kali_calls.keys()) + base_kali))[:22]
+    observed_kali_sorted = [k for k, _ in kali_calls.most_common() if k and k.lower() != "shell"]
+    shown_kali = list(dict.fromkeys(observed_kali_sorted + base_kali))
     for kt in shown_kali:
         cnt = int(kali_calls.get(kt, 0))
+        st_m = kali_stat_meta.get(kt) or {}
+        dom_st = str(st_m.get("dominant_status") or "")
         knid = f"kali:{_slug(kt)}"
-        ast = "runtime_verified" if cnt > 0 else ("underused" if has_run else "connected")
-        lst = "executing" if kt in kali_executing else ("completed" if cnt > 0 else "connected")
+        if kt in kali_executing or dom_st == "running":
+            ast, lst, obs_st = "runtime_verified", "executing", "running"
+        elif cnt > 0:
+            obs_st = dom_st if dom_st in ("completed", "failed", "blocked", "interrupted") else "completed"
+            ast = "failed" if obs_st in ("failed", "blocked") else "runtime_verified"
+            lst = obs_st
+        else:
+            ast = "underused" if has_run else "connected"
+            lst = "connected"
+            obs_st = "unobserved"
         mds = ["architecture", "knowledge"] + (["live"] if cnt > 0 else [])
         add_node(
-            knid, "kali_tool", f"{kt} ({cnt})" if cnt else kt, full_name=f"Kali Tool: {kt}",
+            knid, "kali_tool", f"{kt} ({cnt})" if cnt else kt, full_name=f"Kali / CLI Tool: {kt}",
             arch_state=ast, live_state=lst, knowledge_scope="system_architecture",
-            modes=mds, runtime_activity=cnt, first_observed_at=run_ts if cnt > 0 else None,
-            meta={"tool_name": kt, "run_invocations": cnt, "callers": sorted(kali_callers.get(kt, set()))},
+            modes=mds, runtime_activity=cnt,
+            first_observed_at=(st_m.get("first_seen") or run_ts) if cnt > 0 else None,
+            last_observed_at=(st_m.get("last_seen") or None) if cnt > 0 else None,
+            meta={
+                "tool_name": kt,
+                "category": str(st_m.get("category") or "kali_cli"),
+                "adapter_or_server": str(st_m.get("adapter_or_server") or "kali_cli"),
+                "run_invocations": cnt,
+                "observed_status": obs_st,
+                "status_breakdown": {
+                    "running": int(st_m.get("running") or 0),
+                    "completed": int(st_m.get("completed") or 0),
+                    "failed": int(st_m.get("failed") or 0),
+                    "blocked": int(st_m.get("blocked") or 0),
+                    "interrupted": int(st_m.get("interrupted") or 0),
+                },
+                "callers": sorted(kali_callers.get(kt, set())),
+                "raw_agents": list(st_m.get("agents") or [])[:15],
+                "sources": list(st_m.get("sources") or []),
+                "evidence_count": int(st_m.get("evidence_count") or 0),
+                "evidence_refs": list(st_m.get("evidence_refs") or [])[:10],
+                "provenance": "observed_execution" if cnt > 0 else "static_architecture",
+            },
         )
         add_edge(
             "core:native_engine", knid, "executes_tool",
-            origin_source="strix_runs/.state/agents.db" if cnt > 0 else "kali_toolchain_catalog",
-            evidence_supporting=[f"invocations={cnt}"] if cnt > 0 else [],
+            origin_source=(", ".join(st_m.get("sources") or []) or "state.db:dynamic_tool_executions") if cnt > 0 else "kali_toolchain_catalog",
+            evidence_supporting=[f"invocations={cnt}", f"status={obs_st}"] if cnt > 0 else [],
             operational=cnt > 0, verification_status="verified" if cnt > 0 else "inferred",
             modes=mds,
         )
@@ -1449,7 +1776,7 @@ def _build_full_graph(
             if cnid in nodes_map:
                 add_edge(
                     cnid, knid, "executes_tool",
-                    origin_source="strix_runs/.state/agents.db",
+                    origin_source="state.db:dynamic_tool_executions+agents.db",
                     evidence_supporting=[f"{csid} executed {kt} ({cnt}x)"],
                     operational=True, verification_status="verified",
                     modes=["architecture", "knowledge", "live"],
@@ -1806,11 +2133,20 @@ def _build_full_graph(
                 "evidence_type": str(ev.get("evidence_type") or ev.get("kind") or "runtime_artifact"),
                 "endpoint": str(ev.get("endpoint") or ""),
                 "sha256": str(ev.get("sha256") or ev.get("content_hash") or ""),
-                "source": str(ev.get("source") or ev.get("tool_name") or ""),
+                "source": str(ev.get("tool_used") or ev.get("source") or ev.get("tool_name") or ""),
                 "engagement_scoped_only": True,
             },
         )
-        tname = str(ev.get("tool_name") or ev.get("source") or "").strip()
+        raw_tname = str(ev.get("tool_used") or ev.get("tool_name") or ev.get("source") or "").strip()
+        if raw_tname.startswith("mcp:"):
+            tname = raw_tname.split(":")[-1].strip()
+        else:
+            tname = raw_tname
+        _tl_low = tname.lower()
+        if _tl_low == "httpx-toolkit":
+            tname = "httpx"
+        elif _tl_low == "testssl":
+            tname = "testssl.sh"
         if f"kali:{_slug(tname)}" in nodes_map:
             add_edge(
                 f"kali:{_slug(tname)}", evnid, "produces_evidence",
@@ -1908,22 +2244,41 @@ def _build_full_graph(
                 elif v_verd == "INCONCLUSIVE" and v_valid:
                     inconcl = True
         raw_cls_g = str(f.get("classification") or raw_f.get("classification") or "").strip().upper()
-        if not (accepted or rejected or inconcl) and raw_cls_g == "INCONCLUSIVE":
+        fl_map_by_fid = {str(fl.get("finding_id") or ""): fl for fl in (extra.get("finding_lifecycle") or []) if fl.get("finding_id")}
+        fl_rec = fl_map_by_fid.get(fid) or {}
+        fl_state_u = str(fl_rec.get("lifecycle_state") or "").strip().upper()
+        is_fp_finding = bool(
+            rejected
+            or raw_cls_g in ("FALSE POSITIVE", "FALSE_POSITIVE", "REJECTED", "NOT CONFIRMED")
+            or fl_state_u in ("FALSE POSITIVE", "FALSE_POSITIVE", "REJECTED", "NOT CONFIRMED")
+        )
+        if not (accepted or rejected or inconcl or is_fp_finding) and raw_cls_g == "INCONCLUSIVE":
             inconcl = True
         kscope = "independently_verified_finding" if accepted else "unverified_hypothesis"
         if accepted:
             lst = "independently_verified"
-        elif rejected:
-            lst = "failed"
+        elif is_fp_finding:
+            lst = "false_positive"
         elif inconcl:
             lst = "inconclusive"
         elif _graph_run_live:
             lst = "awaiting_verification"
         else:
             lst = _closed_unver_state
+        fp_reason_txt = str(
+            (latest_v.get("false_positive_reason") if latest_v else "")
+            or (latest_v.get("notes") if (latest_v and is_fp_finding) else "")
+            or (fl_rec.get("technical_explanation") if is_fp_finding else "")
+            or ("Rejected by AG-12 independent verification (suppressed from final report)" if is_fp_finding else "")
+        )[:600]
+        node_lbl = (
+            f"{fid} [FP] {str(f.get('title') or '')[:24]}"
+            if is_fp_finding
+            else f"{fid} [{f.get('severity') or '?'}] {str(f.get('title') or '')[:26]}"
+        )
         add_node(
-            fnid, "finding", f"{fid} [{f.get('severity') or '?'}] {str(f.get('title') or '')[:26]}",
-            full_name=f"{fid}: {f.get('title') or ''}",
+            fnid, "finding", node_lbl,
+            full_name=f"{'[FALSE POSITIVE] ' if is_fp_finding else ''}{fid}: {f.get('title') or ''}",
             arch_state="runtime_verified", live_state=lst,
             knowledge_scope=kscope,
             modes=["knowledge", "live"],
@@ -1935,7 +2290,7 @@ def _build_full_graph(
                 "title": str(f.get("title") or raw_f.get("title") or ""),
                 "endpoint": f_ep,
                 "cwe": str(raw_f.get("cwe") or f.get("cwe") or ""),
-                "classification": str(f.get("classification") or raw_f.get("classification") or ""),
+                "classification": "False Positive" if is_fp_finding else str(f.get("classification") or raw_f.get("classification") or ""),
                 "confidence": raw_f.get("confidence") if raw_f.get("confidence") is not None else f.get("confidence"),
                 "validation_method": str(f.get("validation_method") or raw_f.get("validation_method") or ""),
                 "original_agent": str(raw_f.get("agent_name") or f.get("agent_name") or "UNKNOWN"),
@@ -1945,7 +2300,12 @@ def _build_full_graph(
                 "evidence_ref": str(f.get("evidence_ref") or raw_f.get("evidence_ref") or ""),
                 "evidence_full": str(raw_f.get("evidence") or raw_f.get("proof") or f.get("evidence_ref") or "")[:1200],
                 "independently_verified": accepted,
-                "verification_verdict": str(latest_v.get("verdict") or "") if latest_v else "",
+                "is_false_positive": is_fp_finding,
+                "suppressed_from_report": is_fp_finding,
+                "false_positive_reason": fp_reason_txt,
+                "observed_behavior": str(latest_v.get("observed_behavior") or "")[:600] if latest_v else "",
+                "expected_secure_behavior": str(latest_v.get("expected_secure_behavior") or "")[:400] if latest_v else "",
+                "verification_verdict": str((latest_v or {}).get("verdict") or ("REJECTED" if is_fp_finding else "")) if (latest_v or is_fp_finding) else "",
                 "verifier_agent": str(latest_v.get("verifier_agent") or "") if latest_v else "",
                 "seal_sha256": str(latest_v.get("seal_sha256") or "") if latest_v else "",
                 "verification_count": len(vrecs),
@@ -2051,6 +2411,102 @@ def _build_full_graph(
                 modes=["knowledge", "live"],
             )
 
+    # Synthesize Brain visibility nodes for False Positives suppressed/pruned from final findings
+    _pruned_fp_seen: set[str] = set()
+    for fl in (extra.get("finding_lifecycle") or [])[:120]:
+        fl_st = str(fl.get("lifecycle_state") or "").strip().upper()
+        fl_id = str(fl.get("finding_id") or "").strip()
+        if not fl_id or fl_st not in ("FALSE POSITIVE", "FALSE_POSITIVE", "NOT CONFIRMED", "REJECTED"):
+            continue
+        if fl_id in finding_node_by_id or fl_id in _pruned_fp_seen:
+            continue
+        _pruned_fp_seen.add(fl_id)
+        fp_nid = f"finding:{_slug(fl_id)}"
+        finding_node_by_id[fl_id] = fp_nid
+        fp_ep = str(fl.get("endpoint") or fl.get("affected_asset") or "/")
+        fp_title = str(fl.get("testing_methodology") or fl.get("technical_explanation") or fl_id)[:80]
+        fp_reason = str(fl.get("technical_explanation") or f"Marked {fl_st} in finding lifecycle (suppressed from final report)")[:600]
+        add_node(
+            fp_nid, "finding", f"{fl_id} [FP] {fp_title[:24]}",
+            full_name=f"[FALSE POSITIVE] {fl_id}: {fp_title}",
+            arch_state="runtime_verified", live_state="false_positive",
+            knowledge_scope="unverified_hypothesis",
+            modes=["knowledge", "live"],
+            runtime_activity=2,
+            first_observed_at=fl.get("updated_at") or run_ts,
+            meta={
+                "finding_id": fl_id,
+                "severity": "FALSE_POSITIVE",
+                "title": fp_title,
+                "endpoint": fp_ep,
+                "classification": "False Positive",
+                "is_false_positive": True,
+                "suppressed_from_report": True,
+                "false_positive_reason": fp_reason,
+                "description": str(fl.get("technical_explanation") or "")[:800],
+                "evidence_full": str(fl.get("sanitized_evidence") or "")[:1200],
+                "remediation": str(fl.get("remediation") or "")[:600],
+                "verification_verdict": "REJECTED",
+                "verifier_agent": "AG-12 / Finding Lifecycle",
+                "independently_verified": False,
+            },
+        )
+        add_edge(
+            "intel:accuracy_guard", fp_nid, "monitors",
+            origin_source="state.db:finding_lifecycle",
+            evidence_supporting=[f"{fl_id}:{fl_st}"],
+            first_observed_at=fl.get("updated_at"), operational=True, verification_status="verified",
+            modes=["knowledge", "live"],
+        )
+
+    for v in (list(ctx.get("verification_records") or []) + list(extra.get("rejected_verifications") or []))[:160]:
+        if str(v.get("verdict") or "").upper() != "REJECTED":
+            continue
+        if str(v.get("target_type") or "finding").lower() != "finding":
+            continue
+        tid = str(v.get("target_id") or "").strip()
+        if not tid or tid in finding_node_by_id or tid in _pruned_fp_seen:
+            continue
+        _pruned_fp_seen.add(tid)
+        fp_nid = f"finding:{_slug(tid)}"
+        finding_node_by_id[tid] = fp_nid
+        fp_reason = str(v.get("false_positive_reason") or v.get("notes") or "Rejected by AG-12 independent verification (suppressed from final report)")[:600]
+        obs_b = str(v.get("observed_behavior") or "")[:600]
+        exp_b = str(v.get("expected_secure_behavior") or "")[:400]
+        add_node(
+            fp_nid, "finding", f"{tid} [FP] {fp_reason[:24]}",
+            full_name=f"[FALSE POSITIVE] {tid}: {fp_reason[:80]}",
+            arch_state="runtime_verified", live_state="false_positive",
+            knowledge_scope="unverified_hypothesis",
+            modes=["knowledge", "live"],
+            runtime_activity=2,
+            first_observed_at=v.get("created_at") or run_ts,
+            meta={
+                "finding_id": tid,
+                "severity": "FALSE_POSITIVE",
+                "title": f"Rejected Candidate {tid}",
+                "endpoint": "/",
+                "classification": "False Positive",
+                "original_agent": str(v.get("original_agent") or "UNKNOWN"),
+                "is_false_positive": True,
+                "suppressed_from_report": True,
+                "false_positive_reason": fp_reason,
+                "observed_behavior": obs_b,
+                "expected_secure_behavior": exp_b,
+                "verification_verdict": "REJECTED",
+                "verifier_agent": str(v.get("verifier_agent") or "AG-12"),
+                "seal_sha256": str(v.get("seal_sha256") or ""),
+                "independently_verified": False,
+            },
+        )
+        add_edge(
+            "intel:accuracy_guard", fp_nid, "monitors",
+            origin_source="state.db:verification_records",
+            evidence_supporting=[str(v.get("verification_id") or tid)],
+            first_observed_at=v.get("created_at"), operational=True, verification_status="verified",
+            modes=["knowledge", "live"],
+        )
+
     # Verification records (`verification`)
     for v in ctx["verification_records"][:80]:
         vid = str(v.get("verification_id") or "")
@@ -2059,7 +2515,7 @@ def _build_full_graph(
         vnid = f"ver:{_slug(vid)}"
         verdict = str(v.get("verdict") or "UNKNOWN").upper()
         indep = bool(v.get("independent_verified"))
-        lst = "independently_verified" if (verdict == "ACCEPTED" and indep) else ("failed" if verdict == "REJECTED" else ("awaiting_verification" if _graph_run_live else "inconclusive"))
+        lst = "independently_verified" if (verdict == "ACCEPTED" and indep) else ("false_positive" if verdict == "REJECTED" else ("awaiting_verification" if _graph_run_live else "inconclusive"))
         add_node(
             vnid, "verification", f"AG-12 {verdict} ({str(v.get('target_id') or '')[:14]})",
             full_name=f"{vid}: {verdict} -> {v.get('target_type')} {v.get('target_id')}",
@@ -2287,7 +2743,7 @@ def _build_full_graph(
                 )
 
     # ------------------------------------------------------------------
-    # 15. GLOBAL REUSABLE KNOWLEDGE (`knowledge`) — Strictly Anonymized Layer C
+    # 15. GLOBAL REUSABLE KNOWLEDGE (`knowledge`) — Strictly Anonymized Layer C & CTF Shared KB
     # ------------------------------------------------------------------
     for i, lesson in enumerate(learning["reusable_lessons"][:6]):
         knid = f"know:lesson_{i+1}"
@@ -2305,6 +2761,72 @@ def _build_full_graph(
             "intel:memory_layer_c", knid, "learned_from",
             origin_source="nexus_knowledge_memory.json",
             evidence_supporting=[f"assessments_completed={learning['stats']['assessments_completed']}"],
+            operational=True, verification_status="verified",
+            modes=["knowledge"],
+        )
+
+    # Phase 5.4: Project global reusable 6-namespace lessons (`general_security`, `technology_specific`, `methodology_specific` ONLY)
+    for ns_ls in (lc_ns6.get("global_lessons_preview") or [])[:8]:
+        lid_ns = str(ns_ls.get("lesson_id") or "")
+        vc_ns = str(ns_ls.get("vuln_class") or "security")
+        tech_ns = str(ns_ls.get("recommended_technique") or "")
+        knid_ns = f"know:ns_{_slug(lid_ns, 36)}"
+        add_node(
+            knid_ns, "knowledge", f"[{ns_ls.get('namespace','global')[:8]}] {vc_ns[:24]}",
+            full_name=f"{vc_ns} -> {tech_ns[:110]}",
+            arch_state="runtime_verified", live_state="completed",
+            knowledge_scope="global_reusable_knowledge",
+            modes=["knowledge"],
+            runtime_activity=max(1, int(ns_ls.get("reuse_count") or 0) + 1),
+            measured_confidence=float(ns_ls.get("confidence") or 0.75),
+            last_observed_at=ns_ls.get("updated_at") or learning.get("updated_at"),
+            meta={
+                "kind": "namespace_reusable_lesson",
+                "lesson_id": lid_ns,
+                "namespace": ns_ls.get("namespace"),
+                "vuln_class": vc_ns,
+                "recommended_technique": tech_ns,
+                "rationale": ns_ls.get("rationale"),
+                "technologies": ns_ls.get("technologies") or [],
+                "reuse_count": int(ns_ls.get("reuse_count") or 0),
+                "is_proof": False,
+                "client_isolated": True,
+            },
+        )
+        add_edge(
+            "intel:memory_layer_c", knid_ns, "learned_from",
+            origin_source=f"nexus_knowledge_memory.json:lessons_by_namespace.{ns_ls.get('namespace')}",
+            evidence_supporting=[f"vc={vc_ns}", f"reuse={ns_ls.get('reuse_count', 0)}"],
+            measured_confidence=float(ns_ls.get("confidence") or 0.75),
+            operational=True, verification_status="verified",
+            modes=["knowledge"],
+        )
+
+    # Phase 5.4: Project learned CTF `LESSON-*` nodes from `_shared_ctf_knowledge.db`
+    for ctf_ls in (ctf_tel.get("learned_lessons_preview") or [])[:6]:
+        clid = str(ctf_ls.get("lesson_id") or "")
+        ccat = str(ctf_ls.get("category") or "ctf")
+        csucc = int(ctf_ls.get("success_count") or 1)
+        knid_ctf = f"know:ctf_{_slug(clid, 36)}"
+        add_node(
+            knid_ctf, "knowledge", f"CTF {ccat[:18]} (x{csucc})",
+            full_name=f"{clid} [{ccat}]: {str(ctf_ls.get('reusable_lesson') or '')[:110]}",
+            arch_state="runtime_verified", live_state="completed",
+            knowledge_scope="global_reusable_knowledge",
+            modes=["knowledge"],
+            runtime_activity=max(1, csucc),
+            last_observed_at=ctf_ls.get("updated_at"),
+            meta={
+                "kind": "ctf_shared_lesson",
+                **ctf_ls,
+                "is_proof": False,
+                "client_isolated": True,
+            },
+        )
+        add_edge(
+            "intel:ctf_knowledge_engine", knid_ctf, "learned_from",
+            origin_source="ctf_projects/_shared_ctf_knowledge.db:ctf_lessons",
+            evidence_supporting=[clid, f"success_count={csucc}"],
             operational=True, verification_status="verified",
             modes=["knowledge"],
         )
@@ -2388,6 +2910,7 @@ def _build_full_graph(
         if is_cur:
             nodes_map[anid]["meta"]["is_target_anchor"] = True
             nodes_map[anid]["meta"]["target_url"] = ctx["target_url"]
+            nodes_map[anid]["meta"]["learning_checkpoint"] = run_learning_ckpt
             add_edge(
                 "core:native_bridge", anid, "orchestrates",
                 origin_source="state.db:assessment_runs",
@@ -2405,23 +2928,108 @@ def _build_full_graph(
     # ------------------------------------------------------------------
     # 17. DATABASES & STORES (`database`)
     # ------------------------------------------------------------------
+    ko_util = str(ko_tel.get("utilization_status") or "initialized")
+    ko_arch = "runtime_verified" if ko_util == "invoked" else ("configured" if ko_tel.get("available") else "registered")
+    ctf_arch = "runtime_verified" if ctf_tel.get("available") else "registered"
+    bm_arch = "runtime_verified" if bm_tel.get("available") else "configured"
     db_defs = [
         ("db:sqlite_state", f"SQLite state.db ({len(ctx['db_table_counts'])} tbls)", "enterprise_projects/*/state.db", "runtime_verified" if ctx["db_table_counts"] else "connected", len(ctx["db_table_counts"]), ["architecture", "knowledge", "live"]),
         ("db:native_agents_db", "Native agents.db (.state)", "strix_runs/*/.state/agents.db", "runtime_verified" if ctx["native_agents"] else "connected", len(ctx["native_agents"]), ["architecture", "live"]),
-        ("db:global_memory", f"Layer C Memory ({learning['stats']['assessments_completed']} runs)", "nexus_knowledge_memory.json", "runtime_verified", int(learning["stats"]["assessments_completed"]), ["architecture", "knowledge"]),
+        (
+            "db:global_memory",
+            f"Layer C Memory ({learning['stats']['assessments_completed']} runs · {int(lc_ns6.get('global_reusable_total') or 0)} global lessons)",
+            "nexus_knowledge_memory.json",
+            "runtime_verified" if layer_c_active else "configured",
+            int(learning["stats"]["assessments_completed"]) + int(lc_ns6.get("total_namespace_lessons") or 0),
+            ["architecture", "knowledge"],
+        ),
+        (
+            "db:knowledge_outcomes",
+            f"Dual-KB Outcomes ({int(ko_tel.get('active_outcome_events') or 0)} active · +{int(ko_tel.get('positive_adjustments_count') or 0)}/-{int(ko_tel.get('negative_adjustments_count') or 0)})",
+            "external_knowledge/normalized/knowledge_outcomes.json",
+            ko_arch,
+            int(ko_tel.get("active_outcome_events") or 0),
+            ["architecture", "knowledge"],
+        ),
+        (
+            "db:ctf_shared_knowledge",
+            f"CTF Shared KB ({int(ctf_tel.get('seed_lessons_count') or 0)} seed + {int(ctf_tel.get('learned_lessons_count') or 0)} learned · {int(ctf_tel.get('ctf_native_ingested_runs') or 0)} runs)",
+            "ctf_projects/_shared_ctf_knowledge.db",
+            ctf_arch,
+            int(ctf_tel.get("total_lessons") or 0) + int(ctf_tel.get("ctf_native_ingested_runs") or 0),
+            ["architecture", "knowledge"],
+        ),
+        (
+            "db:bounty_memory",
+            f"Bug Bounty Memory ({int(bm_tel.get('vrt_entries_count') or 0)} VRT · {int(bm_tel.get('public_patterns_count') or 0)} patterns)",
+            "bounty-memory/strix_bounty_memory.db",
+            bm_arch,
+            int(bm_tel.get("vrt_entries_count") or 0) + int(bm_tel.get("public_patterns_count") or 0),
+            ["architecture", "knowledge"],
+        ),
+        ("db:strix_kb", "Primary KB strix_kb.db (9,425 docs)", "knowledge-base/strix_kb.db", "runtime_verified", 9425, ["architecture", "knowledge"]),
+        ("db:dual_kb_index", "Dual-KB Index (38,220 recs · 3,019 xwalks)", "external_knowledge/dual_kb_index.db", "runtime_verified", 38220, ["architecture", "knowledge"]),
+        ("db:anthropic_burpai_index", "Anthropic 818 + BurpAI DB (826 recs · 4,937 xwalks)", "external_knowledge/anthropic_and_burpai_index.db", "runtime_verified", 826, ["architecture", "knowledge"]),
+        ("db:extended_200_methods_ttps", "Extended 200 Methods + 200 TTPs DB (400 recs · 2,509 xwalks)", "external_knowledge/extended_200_methods_ttps.db", "runtime_verified", 400, ["architecture", "knowledge"]),
+        ("db:curated_500_skills", "Curated 500 Skills Enriched DB (500 recs · 14,616 xwalks)", "external_knowledge/curated_500_skills_index.db", "runtime_verified", 500, ["architecture", "knowledge"]),
+        ("db:github_repos_200", "Best 200 GitHub Repos FTS5 DB (200 verified repos)", "external_knowledge/github_repos_200.db", "runtime_verified", 200, ["architecture", "knowledge"]),
+        ("db:mobile_300_ecosystem", "Mobile 300 Android+iOS DB (300M/300T/300S · 12 MITRE Tactics)", "external_knowledge/mobile_300_ecosystem.db", "runtime_verified", 900, ["architecture", "knowledge"]),
     ]
     for nid, lbl, fp, ast, act, mds in db_defs:
+        db_extra_meta: dict[str, Any] = {}
+        if nid == "db:global_memory":
+            db_extra_meta = {
+                "utilization_status": lc_tel.get("utilization_status", "initialized"),
+                "hygiene_ok": bool(lc_hyg.get("hygiene_ok", True)),
+                "leak_count": int(lc_hyg.get("leak_count") or 0),
+                "namespaces_6_counts": lc_ns6.get("counts_by_namespace") or {},
+                "global_reusable_total": int(lc_ns6.get("global_reusable_total") or 0),
+                "scoped_isolated_recall_total": int(lc_ns6.get("scoped_isolated_recall_total") or 0),
+            }
+        elif nid == "db:knowledge_outcomes":
+            db_extra_meta = dict(ko_tel)
+        elif nid == "db:ctf_shared_knowledge":
+            db_extra_meta = {k: v for k, v in ctf_tel.items() if k != "learned_lessons_preview"}
+        elif nid == "db:bounty_memory":
+            db_extra_meta = dict(bm_tel)
         add_node(
             nid, "database", lbl, full_name=f"Store: {fp}",
             arch_state=ast, live_state="completed" if ast == "runtime_verified" else "connected",
             knowledge_scope="system_architecture",
             modes=mds, runtime_activity=act,
-            meta={"path": fp, "read_only_enforced": True, "table_counts": ctx["db_table_counts"] if nid == "db:sqlite_state" else {}},
+            meta={"path": fp, "read_only_enforced": True, "table_counts": ctx["db_table_counts"] if nid == "db:sqlite_state" else {}, **db_extra_meta},
         )
     add_edge("intel:accuracy_guard", "db:sqlite_state", "persists_to", origin_source="enterprise/state.py", operational=bool(ctx["findings"]), modes=["architecture", "knowledge", "live"])
     add_edge("intel:chain_engine", "db:sqlite_state", "persists_to", origin_source="enterprise/state.py", operational=bool(ctx["attack_chains"]), modes=["architecture", "knowledge", "live"])
     add_edge("core:native_engine", "db:native_agents_db", "persists_to", origin_source="bin/strix.real", operational=bool(ctx["native_agents"]), modes=["architecture", "live"])
     add_edge("intel:memory_layer_c", "db:global_memory", "persists_to", origin_source="nexus/memory.py", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:dual_kb_brain", "db:knowledge_outcomes", "learned_from", origin_source="nexus/dual_knowledge_brain.py (mode=ro)", operational=ko_util == "invoked", modes=["architecture", "knowledge"])
+    add_edge("intel:ag12_guard", "db:knowledge_outcomes", "persists_to", origin_source="nexus/native_bridge.py:record_knowledge_outcome", operational=ko_util == "invoked", modes=["architecture", "knowledge"])
+    add_edge("intel:ctf_knowledge_engine", "db:ctf_shared_knowledge", "persists_to", origin_source="ctf/memory_store.py (mode=ro)", operational=bool(ctf_tel.get("available")), modes=["architecture", "knowledge"])
+    if "mcp_server:mcp_ctf_server" in nodes_map:
+        add_edge("mcp_server:mcp_ctf_server", "intel:ctf_knowledge_engine", "invokes_mcp", origin_source="mcp_ctf_server.py", operational=ctf_mcp_active, modes=["architecture", "knowledge"] + (["live"] if ctf_mcp_active else []))
+    add_edge("intel:dual_kb_brain", "db:bounty_memory", "learned_from", origin_source="bounty_memory.py (mode=ro)", operational=bool(bm_tel.get("available")), modes=["architecture", "knowledge"])
+    if "mcp_tool:strix_vrt_lookup" in nodes_map:
+        add_edge("mcp_tool:strix_vrt_lookup", "db:bounty_memory", "learned_from", origin_source="mcp_kb_server.py:strix_vrt_lookup", operational=mcp_calls_by_tool.get("strix_vrt_lookup", 0) > 0, modes=["architecture", "knowledge"])
+    add_edge("intel:dual_kb_brain", "db:strix_kb", "learned_from", origin_source="knowledge_base.py (mode=ro)", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:dual_kb_brain", "db:dual_kb_index", "learned_from", origin_source="nexus/dual_knowledge_brain.py (mode=ro)", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:anthropic_818", "db:anthropic_burpai_index", "learned_from", origin_source="nexus/anthropic_skills_mapper.py (mode=ro)", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:burpai_passive", "db:anthropic_burpai_index", "learned_from", origin_source="nexus/burp_ai_passive_intel.py (mode=ro)", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:extended_methods_200", "db:extended_200_methods_ttps", "learned_from", origin_source="nexus/extended_methodologies_200.py", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:extended_ttps_200", "db:extended_200_methods_ttps", "learned_from", origin_source="nexus/extended_ttps_200.py", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:curated_500_enriched", "db:curated_500_skills", "learned_from", origin_source="nexus/curated_500_skills_mapper.py", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:github_repos_200", "db:github_repos_200", "learned_from", origin_source="nexus/github_repos_200.py", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:extended_methods_200", "intel:unified_brain", "informs_hypothesis", origin_source="nexus/extended_methodologies_200.py", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:extended_ttps_200", "intel:unified_brain", "informs_hypothesis", origin_source="nexus/extended_ttps_200.py", operational=True, modes=["architecture", "knowledge"])
+    _eco_ops = sum(mcp_calls_by_tool.get(t["tool_name"], 0) for t in (mcp_cat.get("extended_tools") or []) if t.get("server_id") == "L4_SRV_strix_ecosystem_mcp") > 0
+    _mob_ops = sum(mcp_calls_by_tool.get(t["tool_name"], 0) for t in (mcp_cat.get("extended_tools") or []) if t.get("server_id") == "L4_SRV_mcp_mobile") > 0
+    add_edge("intel:mcp_ecosystem_20", "core:native_engine", "invokes_mcp", origin_source="mcp_ecosystem/strix_ecosystem_mcp_server.py", operational=_eco_ops, verification_status="verified" if _eco_ops else "inferred", modes=["architecture", "knowledge"])
+    add_edge("intel:mobile_300_ecosystem", "db:mobile_300_ecosystem", "learned_from", origin_source="nexus/mobile_300_ecosystem.py", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:mobile_300_ecosystem", "intel:unified_brain", "informs_hypothesis", origin_source="nexus/mobile_300_ecosystem.py", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:mcp_mobile_300", "intel:mobile_300_ecosystem", "invokes_mcp", origin_source="mcp_mobile/mcp_mobile_server.py", operational=_mob_ops, verification_status="verified" if _mob_ops else "inferred", modes=["architecture", "knowledge"])
+    add_edge("intel:mcp_mobile_300", "core:native_engine", "invokes_mcp", origin_source="mcp_mobile/mcp_mobile_server.py", operational=_mob_ops, verification_status="verified" if _mob_ops else "inferred", modes=["architecture", "knowledge"])
+    add_edge("intel:kali_web_100", "core:native_engine", "routes_tools", origin_source="nexus/kali_web_100_catalog.py", operational=True, modes=["architecture", "knowledge"])
+    add_edge("intel:kali_web_100", "intel:unified_brain", "informs_hypothesis", origin_source="nexus/kali_web_100_catalog.py", operational=True, modes=["architecture", "knowledge"])
     add_edge("db:sqlite_state", "core:visual_brain", "monitors", origin_source="nexus/visual_brain_telemetry.py (mode=ro)", operational=True, modes=["architecture"])
     add_edge("db:native_agents_db", "core:visual_brain", "monitors", origin_source="nexus/visual_brain_telemetry.py (mode=ro)", operational=bool(ctx["native_agents"]), modes=["architecture", "live"])
 
@@ -2465,9 +3073,16 @@ def _build_full_graph(
         "nodes": nodes_list,
         "edges": edges_list,
         "learning_summary": learning,
+        "closed_loop_learning_v54": cl_v54,
+        "learning_checkpoint": run_learning_ckpt,
         "historical_assessments": hist_assessments,
     })
-    _GRAPH_CACHE[cache_key] = (time.monotonic(), result, disk_fp)
+    with _GRAPH_CACHE_LOCK:
+        if len(_GRAPH_CACHE) >= 8 and cache_key not in _GRAPH_CACHE:
+            oldest_k = min(_GRAPH_CACHE, key=lambda k: _GRAPH_CACHE[k][0])
+            _GRAPH_CACHE.pop(oldest_k, None)
+        _GRAPH_CACHE[cache_key] = (time.monotonic(), result, disk_fp)
+    _maybe_trim_heap()
     return result
 
 
@@ -2483,7 +3098,8 @@ def _filter_graph(
     hide_inactive: bool = False,
     max_nodes: int = 3000,
 ) -> dict[str, Any]:
-    m = mode if mode in ("global", "architecture", "knowledge", "live", "ctf") else "global"
+    norm_mode = "live" if mode == "execution" else mode
+    m = norm_mode if norm_mode in ("global", "architecture", "knowledge", "live", "ctf") else "global"
     nt_set = {x.strip() for x in (node_types or []) if x.strip()}
     rel_set = {x.strip() for x in (relationships or []) if x.strip()}
     st_set = {x.strip() for x in (states or []) if x.strip()}
@@ -2540,6 +3156,8 @@ def _filter_graph(
         "node_type_metadata": NODE_TYPE_METADATA,
         "relationship_types": RELATIONSHIP_TYPES,
         "cluster_centers": {k: {"x": v[0], "y": v[1]} for k, v in CLUSTER_CENTERS.items()},
+        "closed_loop_learning_v54": full.get("closed_loop_learning_v54"),
+        "learning_checkpoint": full.get("learning_checkpoint"),
         "nodes": nodes,
         "edges": edges,
     }
@@ -2562,6 +3180,9 @@ def build_knowledge_graph_view(
     include_all_methodologies: bool = False,
     max_nodes: int = 3000,
     memory_path: Path | str | None = None,
+    outcomes_path: Path | str | None = None,
+    ctf_shared_db_path: Path | str | None = None,
+    bounty_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
     if mode == "ctf" or str(project_id or "").startswith("CTF:"):
         from nexus.ctf_brain_graph import build_ctf_full_graph
@@ -2571,6 +3192,9 @@ def build_knowledge_graph_view(
             project_id,
             include_all_methodologies=include_all_methodologies,
             memory_path=memory_path,
+            outcomes_path=outcomes_path,
+            ctf_shared_db_path=ctf_shared_db_path,
+            bounty_db_path=bounty_db_path,
         )
     filtered = _filter_graph(
         full,
@@ -2822,27 +3446,51 @@ def build_graph_history_view(
     tech_stack: str = "",
     limit_projects: int = 12,
     memory_path: Path | str | None = None,
+    outcomes_path: Path | str | None = None,
+    ctf_shared_db_path: Path | str | None = None,
+    bounty_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
+    from nexus.observability import inspect_run_learning_checkpoint
+
     ctx = _load_project_context(project_id)
     extra = _load_extra_project_tables(ctx.get("project_dir"), ctx.get("run_id") or "")
     techs = [x.strip() for x in tech_stack.split(",") if x.strip()] if tech_stack else _infer_tech_tokens(ctx, extra)
-    rec = CrossRunKnowledgeAdvisor.recommend_for_target(tech_stack=techs, memory_path=memory_path)
+    rec = CrossRunKnowledgeAdvisor.recommend_for_target(
+        tech_stack=techs,
+        memory_path=memory_path,
+        outcomes_path=outcomes_path,
+        ctf_shared_db_path=ctf_shared_db_path,
+        bounty_db_path=bounty_db_path,
+    )
+    cur_ckpt = inspect_run_learning_checkpoint(ctx.get("project_dir"), run_id=ctx.get("run_id") or "")
     hist = _read_historical_assessments_summary(limit=max(1, min(30, int(limit_projects))), current_project_id=ctx.get("project_id") or "")
 
     # Current assessment 4-bucket knowledge counts (strictly separated)
     verified_f = sum(1 for v in ctx["verification_records"] if v.get("target_type") == "finding" and str(v.get("verdict") or "").upper() == "ACCEPTED" and v.get("independent_verified"))
     unverified_h = len(extra["hypotheses"]) + max(0, len(ctx["findings"]) - verified_f)
+    cl_v54 = dict(rec.get("closed_loop_learning_v54") or {})
+    cl_v54["learning_checkpoint"] = cur_ckpt
+    ns_global_cnt = int(((cl_v54.get("layer_c") or {}).get("namespaces_6") or {}).get("global_reusable_total") or 0)
+    ctf_learned_cnt = int((cl_v54.get("ctf_shared_knowledge") or {}).get("learned_lessons_count") or 0)
     return _redact_graph_payload({
         "project_id": ctx["project_id"] or "UNKNOWN",
         "run_id": ctx["run_id"] or "UNKNOWN",
         "generated_at": _utc_now(),
         "knowledge_boundaries": {
-            "global_reusable_knowledge_entries": len(rec["reusable_lessons"]) + len(rec["validated_strategies"]) + len(rec["fp_feedback"]),
+            "global_reusable_knowledge_entries": (
+                len(rec["reusable_lessons"])
+                + ns_global_cnt
+                + ctf_learned_cnt
+                + len(rec["validated_strategies"])
+                + len(rec["fp_feedback"])
+            ),
             "engagement_specific_evidence_records": len(extra["evidence_records"]),
             "unverified_hypotheses_and_candidates": unverified_h,
             "independently_verified_findings": verified_f,
             "strict_isolation_enforced": True,
         },
+        "current_run_learning_checkpoint": cur_ckpt,
+        "closed_loop_learning_v54": cl_v54,
         "cross_run_learning": rec,
         "historical_assessments": hist,
     })

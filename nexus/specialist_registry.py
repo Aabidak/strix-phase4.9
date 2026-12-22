@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-STRIX Authoritative Unified Specialist Registry (`$STRIX_HOME/nexus/specialist_registry.py`).
+STRIX Authoritative Unified Specialist Registry (`$STRIX_CTF_HOME/nexus/specialist_registry.py`).
 
 Single source of truth for STRIX's hierarchical multi-agent taxonomy, preserving all
 existing AG-01..AG-16 Team Leads and 46 Leaf Subagents while eliminating contradictory
@@ -18,7 +18,6 @@ explicit delegation permissions, hierarchy depth bounds, and canonical alias res
 """
 
 from __future__ import annotations
-import os
 
 import re
 from pathlib import Path
@@ -26,9 +25,9 @@ from typing import Any
 
 from nexus.methodology_catalog import METHODOLOGY_BY_ID, METHODOLOGY_CATALOG
 
-STRIX_SKILLS_DIR = Path(str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "skills"))
+STRIX_SKILLS_DIR = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "skills")
 
-# Exact 67 user-selectable built-in skill names verified accepted by native `$STRIX_HOME/bin/strix.real` (v1.8.0)
+# Exact 67 user-selectable built-in skill names verified accepted by native `$STRIX_CTF_HOME/bin/strix.real` (v1.8.0)
 # (`strix.skills.validate_requested_skills()` / `--skills` / `create_agent` / `load_skill`).
 # Note: `strix.real` bundles 77 total skill `.md` files (excluding `README.md`), partitioning 10 under
 # `_INTERNAL_SKILL_CATEGORIES = {'analysis', 'coordination', 'scan_modes'}` for automatic prompt injection

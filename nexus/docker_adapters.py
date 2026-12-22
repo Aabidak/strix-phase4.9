@@ -27,7 +27,7 @@ from typing import Any
 from enterprise.safety import check_emergency_stop, is_in_scope, redact_sensitive, verify_target_consistency
 from enterprise.state import new_id, utc_now
 
-SANDBOX_SCRIPTS_DIR = Path(str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "sandbox"))
+SANDBOX_SCRIPTS_DIR = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "sandbox")
 DEFAULT_DOCKER_IMAGE = "ghcr.io/usestrix/strix-sandbox:1.4.2"
 
 _URL_RE = re.compile(r"^https?://[A-Za-z0-9._:-]+(?:/[^\s'\"<>]*)?$", re.I)
@@ -391,7 +391,7 @@ def run_docker_adapter(
 
     container_name = ""
     egress_unix = os.environ.get("STRIX_EGRESS_UNIX_SOCK", "").strip()
-    enforced_ep_host = Path(str(Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "sandbox/strix-enforced-entrypoint.sh"))
+    enforced_ep_host = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "sandbox/strix-enforced-entrypoint.sh")
     if in_docker:
         container_name = f"strix-adp-{new_id('DK').lower().replace('-', '')[:12]}"
         cmd = ["docker", "run", "--rm", "--name", container_name]
@@ -438,7 +438,7 @@ def run_docker_adapter(
 
     clean_env = {
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
-        "HOME": os.environ.get("HOME", "$HOME"),
+        "HOME": os.environ.get("HOME", "~"),
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
     }

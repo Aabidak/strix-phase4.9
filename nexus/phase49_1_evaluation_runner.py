@@ -2,7 +2,7 @@
 """
 STRIX Phase 4.9.1 — Comprehensive 21-Metric, Confusion-Matrix, Uncertainty-Interval,
 and Cold/Warm/Sustained Performance & Resource Evaluation Runner
-(`$STRIX_HOME/nexus/phase49_1_evaluation_runner.py`).
+(`$STRIX_CTF_HOME/nexus/phase49_1_evaluation_runner.py`).
 
 Operates strictly read-only against `dual_kb_index.db` and `strix_kb.db` with zero
 external network requests and zero production project database mutations.
@@ -26,7 +26,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-STRIX_ROOT = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_ROOT = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 if str(STRIX_ROOT) not in sys.path:
     sys.path.insert(0, str(STRIX_ROOT))
 
@@ -578,7 +578,7 @@ def run_phase49_1_evaluation(*, stage_label: str = "phase49_1_eval") -> dict[str
             "provenance_validation_cases": len(pv_cases),
             "malformed_input_cases": len(mi_cases),
             "reference_integrity_cases": len(ri_cases),
-            "total_cases": 430,
+            "total_cases": n_pos_q + len(neg_queries) + n_rc + len(fv_cases) + len(pv_cases) + len(mi_cases) + len(ri_cases),
         },
         "metrics_21": metrics_21,
         "uncertainty_95ci": uncertainty_95ci,

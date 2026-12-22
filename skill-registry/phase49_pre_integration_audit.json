@@ -1,0 +1,79 @@
+{
+  "schema_version": "strix-phase49-pre-integration-audit-v1",
+  "generated_at": "2026-12-08T09:54:00Z",
+  "installation_root": "~/.strix",
+  "source_and_runtime_layout": {
+    "source_repository_root": "~/.strix",
+    "native_orchestrator_binary": "~/.strix/bin/strix.real",
+    "cli_wrapper_entrypoint": "~/.strix/bin/strix",
+    "isolated_python_tools_venv": "~/.strix/tools-venv",
+    "local_tool_checkouts": "~/.strix/tools",
+    "projects_state_root": "~/.strix/enterprise_projects",
+    "skill_registry_dir": "~/.strix/skill-registry",
+    "active_services": [
+      "strix-g4f-api.service (127.0.0.1:1337)",
+      "strix-router.service (127.0.0.1:9092, 125 slots)",
+      "strix-skill-dashboard.service (127.0.0.1:9095 Control Center & 127.0.0.1:9096 Visual Brain)"
+    ],
+    "concurrent_strix_real_scans_running": 0
+  },
+  "registered_specialists_audit": {
+    "registry_module": "nexus/specialist_registry.py",
+    "total_registered_agents": 62,
+    "team_leads_count": 16,
+    "team_lead_ids": [
+      "AG-01", "AG-02", "AG-03", "AG-04", "AG-05", "AG-06", "AG-07", "AG-08",
+      "AG-09", "AG-10", "AG-11", "AG-12", "AG-13", "AG-14", "AG-15", "AG-16"
+    ],
+    "subagents_count": 46,
+    "required_specialist_domains_count": 17,
+    "methodologies_catalog_count": 180,
+    "pre_upgrade_gaps": [
+      "AG-13-A, AG-13-B, AG-14, AG-14-A, AG-14-B, AG-16, AG-16-A, AG-16-B had empty preferred_tools lists instead of explicit CVE intelligence / evidence processing / reporting utilities (searchsploit, sploitscan, jq, python3, uro, anew, gf).",
+      "Subagent flattened records in SPECIALIST_REGISTRY_BY_ID populated available_tools from preferred_tools without mirroring preferred_tools or explicit Section 6 primary/secondary capability tags.",
+      "Several of the 81 requested Phase 4.9 tools (e.g., alterx, chaos, puredns, findomain, xnlinkfinder, urlfinder, kiterunner, sstimap, tinja, crlfuzz, commix, wapiti, interactsh, corscanner, s3scanner, subjack, httpie, jwt_tool, graphql_cop, inql, mitmdump, schemathesis, jq, grpcurl, gitdumper, githound, secretfinder, gitxray, dumpsterdiver, searchsploit, sploitscan, bandit, seclists, gf, uro, anew, unfurl, qsreplace, notify, tmux, ripgrep) lacked explicit primary/secondary Section 6 capability bindings on the 62 canonical agents."
+    ]
+  },
+  "existing_tool_integrations_audit": {
+    "modules_inspected": [
+      "nexus/tool_registry.py (1978 lines, 15 ADAPTER_SCHEMAS + TOOL_CATALOG)",
+      "nexus/kali_tool_intelligence.py (4340 lines, KALI_TOOL_SIGNATURES across 14 categories, execute_kali_tool, SafeHttpVerificationClient, DynamicInvestigationOrchestrator)",
+      "mcp_tool_intel_server.py (4 JSON-RPC stdio MCP tools)",
+      "enterprise/executor.py (1039 lines, phase executor & checkpointing)"
+    ],
+    "host_81_tool_baseline": {
+      "requested_total": 81,
+      "pre_upgrade_installed_on_host": 63,
+      "pre_upgrade_missing_on_host": 18,
+      "critical_collision_detected": "~/.strix/tools-venv/bin/httpx is Python httpx CLI whereas /usr/bin/httpx-toolkit is ProjectDiscovery httpx; naive shutil.which('httpx') resolves the wrong binary unless signature-verified."
+    },
+    "identified_gaps": [
+      "No single schema-versioned 81-tool registry covering all 9 Section 3 categories (A-I) with all 23 Section 5 metadata fields.",
+      "No dedicated 9-state compatibility classifier distinguishing INSTALLED, MISSING, INCOMPATIBLE, DEPRECATED, INSTALLATION_FAILED, OPTIONAL, REQUIRES_API_KEY, REQUIRES_PRIVILEGE, and DISABLED_BY_POLICY.",
+      "Execution modes were binary (allow_intrusive True/False) instead of the 5 explicit Section 8 engagement modes (offline_analysis, passive_discovery, authorized_low_impact, controlled_lab_validation, restricted_approval_required).",
+      "Output parsers were bespoke per-command inside kali_tool_intelligence.py instead of a unified multi-format (JSON, JSONL, XML, CSV, SARIF, plain text, tool-specific) normalizer emitting all 12 Section 9 record classes with explicit PARSER_FAILURE accounting.",
+      "Asset tables (subdomain_assets, endpoint_inventory, evidence_records, verification_records) did not yet share a unified 13-entity deduplicated canonical asset/evidence ledger with multi-tool/agent/execution provenance.",
+      "Tool task scheduling lacked a dedicated dependency-aware DAG scheduler with pause/resume, cancellation propagation to child process groups, deadlock cycle detection, and SQLite checkpoint recovery.",
+      "Finding states used 6/14 internal labels without a direct canonical 9-state Section 12 verification state projection (DISCOVERED, SUSPECTED, AWAITING_VERIFICATION, VERIFIED, NOT_REPRODUCIBLE, FALSE_POSITIVE, INCONCLUSIVE, POLICY_BLOCKED, SUBMISSION_READY).",
+      "Dashboard (:9095 / :9096) and Reporting/Workbook lacked the complete 17 Section 13 DB-backed tool counters and 10 Section 14 tables."
+    ]
+  },
+  "frozen_invariants_to_preserve": {
+    "native_binaries_immutable": [
+      "~/.strix/bin/strix",
+      "~/.strix/bin/strix.real"
+    ],
+    "default_master_workbook_sheet_count": 35,
+    "default_enterprise_report_count": 15,
+    "specialist_registry_count": 62,
+    "methodology_catalog_count": 180,
+    "kali_tool_intelligence_legacy_category_count": 14,
+    "mcp_config_server_count": 2
+  },
+  "recoverable_backup": {
+    "backup_dir": "~/.strix/backup-phase49-cli-tool-engine-20261208",
+    "manifest_path": "~/.strix/backup-phase49-cli-tool-engine-20261208/MANIFEST_SHA256.json",
+    "rollback_script": "~/.strix/backup-phase49-cli-tool-engine-20261208/rollback.sh",
+    "files_backed_up": 13
+  }
+}

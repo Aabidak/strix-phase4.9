@@ -3,7 +3,7 @@
 STRIX — Advanced Bug Bounty Domain Intelligence, Out-of-the-Box Research,
 180-Methodology Applicability Matrix & Iterative Discovery Engine (`nexus/discovery_intelligence.py`).
 
-Preserves Native-First STRIX (`$STRIX_HOME/bin/strix.real` remains sole authoritative
+Preserves Native-First STRIX (`$STRIX_CTF_HOME/bin/strix.real` remains sole authoritative
 execution and orchestration engine) while upgrading target understanding, assumption-driven
 hypothesis generation, bug bounty program policy mapping, iterative methodology re-evaluation,
 and Control Center visibility.
@@ -801,6 +801,19 @@ def build_domain_intelligence_profile(
         probe_count += 1
         if live_root.get("ok"):
             probed_urls.append(_seed_no_frag)
+            try:
+                from nexus.burp_ai_passive_intel import analyze_http_exchange_passively as _burpai_passive
+                _burpai_passive(
+                    url=_seed_no_frag,
+                    method="GET",
+                    request_headers={},
+                    status_code=int(live_root.get("status") or 0),
+                    response_headers=dict(live_root.get("headers") or {}),
+                    response_body=str(live_root.get("body") or "")[:32768],
+                    record_in_kb=True,
+                )
+            except Exception:
+                pass
             base_clean = origin_base.rstrip("/")
             _root_body_s = str(live_root.get("body") or "")
             _root_ct = str((live_root.get("headers") or {}).get("content-type") or "").lower()

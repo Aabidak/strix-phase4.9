@@ -40,13 +40,23 @@ def _create_project(
     workflow: str = "full_enterprise_vapt",
 ) -> tuple[str, AssessmentStateStore]:
     host, root_dom, seed_url = normalize_host(target)
+    try:
+        from strix_paths import load_optional_module; _bb = load_optional_module('bugbounty.program_profile'); find_matching_engagement = getattr(_bb, 'find_matching_engagement', lambda _t: {'status': 'none', 'program': None})
+        matched_eng = find_matching_engagement(target)
+        if isinstance(matched_eng, dict) and matched_eng.get("excluded"):
+            raise PermissionError(f"Target '{target}' is explicitly EXCLUDED by persistent engagement policy ({matched_eng.get('program')})")
+    except PermissionError:
+        raise
+    except Exception:
+        pass
     pid = new_id("PRJ")
     tid = new_id("TGT")
-    subs = sorted({s.strip().lower() for s in subdomains if s.strip()} | ({host} if host != root_dom else set()))
+    eff_primary = root_dom if subdomains else host
+    subs = sorted({s.strip().lower() for s in subdomains if s.strip()} | ({host} if host != eff_primary else set()))
     manifest = ScopeManifest(
         project_id=pid,
         target_id=tid,
-        primary_domain=root_dom,
+        primary_domain=eff_primary,
         seed_url=seed_url,
         authorized_subdomains=subs,
         approved_ip_ranges=[x.strip() for x in ips if x.strip()],
@@ -83,7 +93,7 @@ def _interactive_wizard() -> int:
         if not target:
             print("Target is required.")
             return 2
-        from bugbounty.program_profile import find_matching_engagement
+        from strix_paths import load_optional_module; _bb = load_optional_module('bugbounty.program_profile'); find_matching_engagement = getattr(_bb, 'find_matching_engagement', lambda _t: {'status': 'none', 'program': None})
         eng_match = find_matching_engagement(target)
         m_status = eng_match.get("status")
         m_prog = eng_match.get("program")
@@ -152,9 +162,12 @@ def _interactive_wizard() -> int:
         if not projs:
             print("No existing projects found.")
             return 0
-        for i, p in enumerate(projs[:10], 1):
+        shown_projs = projs[:10]
+        for i, p in enumerate(shown_projs, 1):
             print(f"  {i}) {p['project_id']} | {p['primary_domain']} | status={p['status']} | done={len(p['completed_phases'])}/12")
-        pid = input("Enter Project ID to resume: ").strip()
+        pid = input("Enter Project ID (or 1-10) to resume: ").strip()
+        if pid.isdigit() and 1 <= int(pid) <= len(shown_projs):
+            pid = shown_projs[int(pid) - 1]["project_id"]
         mode_raw = input("Phase 06 Mode [strix / safe-audit] (default strix): ").strip().lower() or "strix"
         orch = EnterpriseOrchestrator(_resolve_store(pid))
         print(json.dumps(orch.run_all(strix_mode=mode_raw, resume=True), indent=2))

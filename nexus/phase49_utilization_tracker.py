@@ -2,7 +2,7 @@
 """
 STRIX Phase 4.9 / 4.9.1 — 17-State Repository Utilization, Evidence-Backed Integration
 Mechanism Classifier, 12-State Lightweight Defensive Utilization Telemetry & Read-Only
-Dashboard Telemetry Aggregator (`$STRIX_HOME/nexus/phase49_utilization_tracker.py`).
+Dashboard Telemetry Aggregator (`$STRIX_CTF_HOME/nexus/phase49_utilization_tracker.py`).
 
 Enforces Phase 4.9.1 Sections 5, 7, 8, 9, 16, and 24 strict truth rules:
   - Separates direct upstream library imports from CLI binaries, schemas, data, rules,
@@ -17,23 +17,27 @@ from __future__ import annotations
 import ast
 import datetime
 import json
+import fcntl
 import os
 import sqlite3
 import sys
+import tempfile
 import threading
-from collections import Counter
+from collections import Counter, OrderedDict
 from pathlib import Path
 from typing import Any
 
-STRIX_ROOT = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_ROOT = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 DUAL_KB_DB = STRIX_ROOT / "external_knowledge" / "dual_kb_index.db"
 STRIX_KB_DB = STRIX_ROOT / "knowledge-base" / "strix_kb.db"
 RESEARCH_P49 = STRIX_ROOT / "research" / "phase49"
 MANIFESTS_DIR = RESEARCH_P49 / "manifests"
 
-CONTROLLED_TELEMETRY_LOG = STRIX_ROOT / "logs" / "phase49_controlled_utilization.jsonl"
+_ENV_CTRL_LOG = str(os.environ.get("STRIX_P49_CONTROLLED_LOG", "")).strip()
+CONTROLLED_TELEMETRY_LOG = Path(_ENV_CTRL_LOG) if _ENV_CTRL_LOG else (STRIX_ROOT / "logs" / "phase49_controlled_utilization.jsonl")
 PRODUCTION_TELEMETRY_LOG = STRIX_ROOT / "logs" / "phase49_production_utilization.jsonl"
 _TELEMETRY_LOCK = threading.Lock()
+_CACHE_STATE_LOCK = threading.Lock()
 _IMPORTED_COMPONENTS: set[str] = set()
 
 UTILIZATION_17_STATES = (
@@ -335,23 +339,36 @@ _LOCALLY_INSTALLED_URLS = frozenset({
 def _detect_invocation_classification(explicit_context: str = "") -> str:
     """
     Strictly classify whether an invocation comes from a controlled test/evaluation or genuine production runtime.
-    Never classifies pytest, unittest, STRIX_TEST_MODE, or evaluation harnesses as `production`.
+    Never classifies pytest, unittest, STRIX_TEST_MODE, /tmp workspaces, or evaluation harnesses as `production`.
     """
     ctx = str(explicit_context or "").strip().lower()
     if ctx in ("controlled_test", "test", "evaluation", "synthetic", "benchmark"):
         return "controlled_test"
-    if os.environ.get("STRIX_TEST_MODE", "").strip() == "1":
+    if (
+        os.environ.get("STRIX_TEST_MODE", "").strip() == "1"
+        or os.environ.get("STRIX_TEST_ISOLATION", "").strip() == "1"
+    ):
+        return "controlled_test"
+    for _env_dir in ("STRIX_PROJECTS_DIR", "STRIX_PROJECTS_ROOT", "STRIX_HOME_OVERRIDE"):
+        if os.environ.get(_env_dir, "").strip().startswith(("/tmp/", "/var/tmp/")):
+            return "controlled_test"
+    _pid_u = os.environ.get("STRIX_ACTIVE_PROJECT_ID", "").strip().upper()
+    _rid_u = os.environ.get("STRIX_ACTIVE_RUN_ID", "").strip().upper()
+    _synth_prefixes = ("PRJ-TEST", "PRJ-DI-", "PRJ-MOCK", "PRJ-DEEP", "RUN-TEST", "RUN-DI-", "RUN-DEEP", "RUN-MOCK")
+    if _pid_u.startswith(_synth_prefixes) or _rid_u.startswith(_synth_prefixes):
         return "controlled_test"
     if "pytest" in sys.modules or "unittest" in sys.modules:
         return "controlled_test"
     try:
         frame = sys._getframe(1)
         depth = 0
-        while frame is not None and depth < 14:
+        while frame is not None and depth < 64:
             fn = str(frame.f_code.co_filename or "")
             base = os.path.basename(fn).lower()
             if (
                 base.startswith("test_")
+                or base.endswith("_test.py")
+                or "/tests/" in fn
                 or "evaluation_harness" in base
                 or "evaluation_runner" in base
                 or "/research/phase49" in fn
@@ -363,7 +380,7 @@ def _detect_invocation_classification(explicit_context: str = "") -> str:
         pass
     if ctx == "production":
         return "production"
-    return "controlled_test" if not os.environ.get("STRIX_ACTIVE_RUN_ID") else "production"
+    return "controlled_test" if not _rid_u else "production"
 
 
 def register_component_import(component_id: str) -> None:
@@ -415,21 +432,44 @@ def record_phase49_telemetry_event(
         from nexus.observability import rotate_jsonl_if_needed
 
         log_p.parent.mkdir(parents=True, exist_ok=True)
-        rotate_jsonl_if_needed(log_p, max_bytes=5 * 1024 * 1024, keep_files=2)
         line = json.dumps(rec, separators=(",", ":")) + "\n"
+        lock_p = log_p.parent / f".{log_p.name}.lock"
         with _TELEMETRY_LOCK:
-            with log_p.open("a", encoding="utf-8") as fh:
-                fh.write(line)
+            with lock_p.open("a+", encoding="utf-8") as lfh:
+                fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
+                try:
+                    rotate_jsonl_if_needed(log_p, max_bytes=5 * 1024 * 1024, keep_files=2)
+                    with log_p.open("a", encoding="utf-8") as fh:
+                        fh.write(line)
+                finally:
+                    fcntl.flock(lfh.fileno(), fcntl.LOCK_UN)
     except Exception:
         pass
     return rec
+
+
+_LOG_TAIL_CACHE: OrderedDict[str, tuple[int, int, int, list[dict[str, Any]]]] = OrderedDict()
+_LOG_TAIL_CACHE_MAX = 16
 
 
 def _read_telemetry_log_bounded(path: Path, max_lines: int = 4000) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     try:
-        raw_lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-max_lines:]
+        st = path.stat()
+        p_key = str(path)
+        with _CACHE_STATE_LOCK:
+            hit = _LOG_TAIL_CACHE.get(p_key)
+            if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size and hit[2] == max_lines:
+                _LOG_TAIL_CACHE.move_to_end(p_key)
+                return hit[3]
+        max_bytes = max(65536, int(max_lines) * 380)
+        with path.open("rb") as fh:
+            if st.st_size > max_bytes:
+                fh.seek(st.st_size - max_bytes)
+                _ = fh.readline()  # discard partial first line
+            raw_bytes = fh.read()
+        raw_lines = raw_bytes.decode("utf-8", errors="ignore").splitlines()[-max_lines:]
         out = []
         for ln in raw_lines:
             if ln.strip():
@@ -439,13 +479,25 @@ def _read_telemetry_log_bounded(path: Path, max_lines: int = 4000) -> list[dict[
                         out.append(obj)
                 except Exception:
                     pass
+        with _CACHE_STATE_LOCK:
+            _LOG_TAIL_CACHE[p_key] = (st.st_mtime_ns, st.st_size, max_lines, out)
+            _LOG_TAIL_CACHE.move_to_end(p_key)
+            while len(_LOG_TAIL_CACHE) > _LOG_TAIL_CACHE_MAX:
+                _LOG_TAIL_CACHE.popitem(last=False)
         return out
     except Exception:
         return []
 
 
+_CALL_GRAPH_SEED_CACHE = STRIX_ROOT / "nexus" / "p49_call_graph_cache.json"
+_CALL_GRAPH_DISK_CACHE = STRIX_ROOT / "run" / "p49_call_graph_cache.json"
+_CALL_GRAPH_CACHE: tuple[tuple[int, ...], dict[str, dict[str, Any]]] | None = None
+_TEL_SUMMARY_CACHE: tuple[tuple[int, ...], dict[str, Any]] | None = None
+
+
 def inspect_defensive_call_graph() -> dict[str, dict[str, Any]]:
     """AST-verify actual non-test vs test callers across the STRIX codebase for all 9 defensive components."""
+    global _CALL_GRAPH_CACHE
     scan_files = [
         "nexus/phase49_defensive_integrations.py",
         "nexus/phase49_knowledge_ingestor.py",
@@ -461,6 +513,21 @@ def inspect_defensive_call_graph() -> dict[str, dict[str, Any]]:
         "test_phase49_master_integration.py",
         "test_phase49_1_acceptance_assurance.py",
     ]
+    mtimes_sig = tuple(
+        int((STRIX_ROOT / rel).stat().st_mtime_ns) if (STRIX_ROOT / rel).is_file() else 0
+        for rel in scan_files
+    )
+    if _CALL_GRAPH_CACHE is not None and _CALL_GRAPH_CACHE[0] == mtimes_sig:
+        return _CALL_GRAPH_CACHE[1]
+    for _cache_path in (_CALL_GRAPH_DISK_CACHE, _CALL_GRAPH_SEED_CACHE):
+        if _cache_path.is_file():
+            try:
+                _dc = json.loads(_cache_path.read_text(encoding="utf-8"))
+                if isinstance(_dc, dict) and tuple(_dc.get("sig") or ()) == mtimes_sig and isinstance(_dc.get("graph"), dict):
+                    _CALL_GRAPH_CACHE = (mtimes_sig, _dc["graph"])
+                    return _dc["graph"]
+            except Exception:
+                pass
     graph: dict[str, dict[str, Any]] = {
         fn: {
             "defined_in": "nexus/phase49_defensive_integrations.py",
@@ -501,14 +568,43 @@ def inspect_defensive_call_graph() -> dict[str, dict[str, Any]]:
                         graph[cname]["test_and_eval_callers"].append(loc)
                     else:
                         graph[cname]["non_test_callers"].append(loc)
+    with _CACHE_STATE_LOCK:
+        _CALL_GRAPH_CACHE = (mtimes_sig, graph)
+    try:
+        _CALL_GRAPH_DISK_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_p = tempfile.mkstemp(prefix=".p49_cg_", suffix=".tmp", dir=str(_CALL_GRAPH_DISK_CACHE.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"sig": list(mtimes_sig), "graph": graph}))
+            os.replace(tmp_p, _CALL_GRAPH_DISK_CACHE)
+        except Exception:
+            try:
+                os.unlink(tmp_p)
+            except OSError:
+                pass
+    except Exception:
+        pass
     return graph
 
 
 def get_phase49_telemetry_summary() -> dict[str, Any]:
     """Summarize the 12 Section 9 telemetry states & per-component Section 24 dashboard statuses."""
+    global _TEL_SUMMARY_CACHE
+    c_st = CONTROLLED_TELEMETRY_LOG.stat() if CONTROLLED_TELEMETRY_LOG.is_file() else None
+    p_st = PRODUCTION_TELEMETRY_LOG.stat() if PRODUCTION_TELEMETRY_LOG.is_file() else None
+    call_graph = inspect_defensive_call_graph()
+    tel_sig = (
+        int(c_st.st_mtime_ns) if c_st else 0,
+        int(c_st.st_size) if c_st else 0,
+        int(p_st.st_mtime_ns) if p_st else 0,
+        int(p_st.st_size) if p_st else 0,
+        id(call_graph),
+        len(_IMPORTED_COMPONENTS),
+    )
+    if _TEL_SUMMARY_CACHE is not None and _TEL_SUMMARY_CACHE[0] == tel_sig:
+        return _TEL_SUMMARY_CACHE[1]
     ctrl_events = _read_telemetry_log_bounded(CONTROLLED_TELEMETRY_LOG)
     prod_events = _read_telemetry_log_bounded(PRODUCTION_TELEMETRY_LOG)
-    call_graph = inspect_defensive_call_graph()
 
     per_comp: dict[str, dict[str, Any]] = {}
     for fn in NINE_DEFENSIVE_COMPONENTS:
@@ -558,6 +654,11 @@ def get_phase49_telemetry_summary() -> dict[str, Any]:
 
     kb_ctrl = [e for e in ctrl_events if e.get("event_kind") == "knowledge_retrieval"]
     kb_prod = [e for e in prod_events if e.get("event_kind") == "knowledge_retrieval"]
+    prod_completed_sources = sorted({
+        str(e.get("source_id") or "").strip().lower()
+        for e in prod_events
+        if e.get("result_status") == "completed" and str(e.get("source_id") or "").strip()
+    })
 
     telemetry_12 = {
         "function_available": sum(1 for v in per_comp.values() if v["dashboard_states"]["available"]),
@@ -573,12 +674,15 @@ def get_phase49_telemetry_summary() -> dict[str, Any]:
         "production_utilization_observed": sum(v["production_completed"] for v in per_comp.values()) + len(kb_prod),
         "production_utilization_unknown": 0,
     }
-    return {
+    res_summary = {
         "telemetry_12_states": telemetry_12,
         "controlled_events_recorded": len(ctrl_events),
         "production_events_recorded": len(prod_events),
+        "production_completed_sources": prod_completed_sources,
         "defensive_components_9": per_comp,
     }
+    _TEL_SUMMARY_CACHE = (tel_sig, res_summary)
+    return res_summary
 
 
 def compute_phase49_utilization_and_observability() -> dict[str, Any]:
@@ -600,7 +704,10 @@ def compute_phase49_utilization_and_observability() -> dict[str, Any]:
     post_doc = json.loads(post_p.read_text(encoding="utf-8")) if post_p.is_file() else {}
     p491_pre = json.loads(p491_pre_p.read_text(encoding="utf-8")) if p491_pre_p.is_file() else {}
     p491_post = json.loads(p491_post_p.read_text(encoding="utf-8")) if p491_post_p.is_file() else {}
-    func_tested_ok = bool(json.loads(func_p.read_text(encoding="utf-8")).get("all_passed")) if func_p.is_file() else False
+    try:
+        func_tested_ok = bool(json.loads(func_p.read_text(encoding="utf-8")).get("all_passed")) if func_p.is_file() else False
+    except Exception:
+        func_tested_ok = False
 
     indexed_repo_urls: set[str] = set()
     kb_totals: dict[str, Any] = {
@@ -660,6 +767,16 @@ def compute_phase49_utilization_and_observability() -> dict[str, Any]:
 
     kb_totals["gross_combined_records"] = kb_totals["dual_kb_records"] + kb_totals["strix_kb_docs"]
     kb_totals["globally_deduplicated_content_hashes"] = len(dual_hashes | strix_hashes)
+    ext_idx_p = STRIX_ROOT / "external_knowledge" / "anthropic_and_burpai_index.db"
+    if ext_idx_p.is_file():
+        con3 = sqlite3.connect(f"file:{ext_idx_p}?mode=ro", uri=True)
+        try:
+            kb_totals["ext_anthropic_burpai_records"] = con3.execute("SELECT COUNT(*) FROM ext_knowledge_records").fetchone()[0]
+            kb_totals["total_all_3_stores_records"] = kb_totals["gross_combined_records"] + kb_totals["ext_anthropic_burpai_records"]
+        except Exception:
+            pass
+        finally:
+            con3.close()
 
     retrieved_source_ids: set[str] = set()
     for pq in (post_doc.get("per_query") or []):
@@ -685,6 +802,12 @@ def compute_phase49_utilization_and_observability() -> dict[str, Any]:
     ref_meth_repos = {m["source_repository"].lower().rstrip("/") for m in ref_meths}
     tel_summary = get_phase49_telemetry_summary()
     has_genuine_prod_usage = tel_summary["production_events_recorded"] > 0
+    prod_comp_map = tel_summary.get("defensive_components_9") or {}
+    prod_completed_fns = {
+        fn for fn, info in prod_comp_map.items()
+        if int((info or {}).get("production_completed") or 0) > 0
+    }
+    prod_completed_sources = set(tel_summary.get("production_completed_sources") or ())
 
     state_counts = {s: 0 for s in UTILIZATION_17_STATES}
     mechanism_counts: Counter[str] = Counter()
@@ -705,6 +828,18 @@ def compute_phase49_utilization_and_observability() -> dict[str, Any]:
         is_consumed_eval = bool(is_ret or is_ftested)
 
         dest_info = INTEGRATION_DESTINATIONS_BY_URL.get(u_low, {})
+        strix_comp_str = str(dest_info.get("strix_component") or "")
+        comp_fn = strix_comp_str.split("::", 1)[1].strip() if "::" in strix_comp_str else ""
+        repo_prod_obs = bool(
+            has_genuine_prod_usage
+            and (
+                (comp_fn and comp_fn in prod_completed_fns)
+                or (
+                    u_low == "https://github.com/json-schema-org/json-schema-spec"
+                    and any("jsonschema" in src for src in prod_completed_sources)
+                )
+            )
+        )
         mech = dest_info.get("integration_mechanism", "reference_knowledge_only" if is_idx else ("installed_upstream_cli" if u_low in _LOCALLY_INSTALLED_URLS else "not_integrated"))
         if is_integ:
             mechanism_counts[mech] += 1
@@ -723,7 +858,7 @@ def compute_phase49_utilization_and_observability() -> dict[str, Any]:
             "integrated": is_integ,
             "retrieved": is_ret,
             "consumed_by_controlled_evaluation": is_consumed_eval,
-            "production_utilization_observed": False if not has_genuine_prod_usage else False,
+            "production_utilization_observed": repo_prod_obs,
             "reference_only": dec == "reference_only",
             "rejected": dec == "rejected",
             "unavailable": not avail,
@@ -796,7 +931,12 @@ def compute_phase49_utilization_and_observability() -> dict[str, Any]:
             "Historical verification seals (sv=1/sv=2) remain unkeyed SHA-256 content digests (digest_only_unauthenticated) providing tamper-evidence against accidental corruption, whereas DSSE SLSA attestations verify asymmetric Ed25519/ECDSA/RSA signatures when a trusted public key is supplied.",
             "347 pre-Phase-4.9 Dual-KB records carry 12-char short SHAs or branch-date tags rather than 40-char immutable commit SHAs (99.09% 40-hex commit coverage); strix_kb.db legacy records carry version tags.",
             "Unlabeled Docker containers (angry_taussig, gallant_swartz, kind_kirch) lack explicit strix.project_id/run_id labels and are preserved untouched per active/ambiguous-workload safety rules.",
-            "Zero production utilization events have occurred for Phase 4.9 defensive validators; synthetic evaluation telemetry is strictly isolated from production adoption metrics.",
+            (
+                f"{tel_summary['production_events_recorded']} genuine production utilization event(s) observed across "
+                f"{len(prod_completed_fns)} defensive validator(s); synthetic evaluation telemetry remains strictly isolated from production adoption metrics."
+                if has_genuine_prod_usage
+                else "Zero production utilization events have occurred for Phase 4.9 defensive validators; synthetic evaluation telemetry is strictly isolated from production adoption metrics."
+            ),
         ],
         "repositories": repo_matrix,
     }

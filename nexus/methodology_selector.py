@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 if str(STRIX_HOME) not in sys.path:
     sys.path.insert(0, str(STRIX_HOME))
 
@@ -42,6 +42,18 @@ from nexus.methodology_catalog import (  # noqa: E402
     BUILT_IN_PRESETS,
     CATEGORIES,
     CATEGORY_SHORT_LABELS,
+    EXTENDED_CLOUD_SAST_METHODOLOGY_IDS,
+    EXTENDED_IMPLEMENTED_IDS,
+    EXTENDED_METHODOLOGY_BY_ID,
+    EXTENDED_METHODOLOGY_CATALOG,
+    EXTENDED_METHODOLOGY_IDS,
+    EXTENDED_MOBILE_METHODOLOGY_IDS,
+    FULL_ACTIVE_IDS,
+    FULL_ALL_IDS,
+    FULL_IMPLEMENTED_IDS,
+    FULL_METHODOLOGY_BY_ID,
+    FULL_METHODOLOGY_CATALOG,
+    FULL_PASSIVE_IDS,
     IMPLEMENTED_IDS,
     LEGACY_ID_ALIASES,
     METHODOLOGY_BY_ID,
@@ -50,6 +62,12 @@ from nexus.methodology_catalog import (  # noqa: E402
     RECOMMENDED_IDS,
     REGISTERED_TASK_HANDLERS,
     build_agent_team_for_methodology,
+    detect_target_surfaces,
+    filter_methodologies_by_surface,
+    get_extended_methodology_catalog,
+    get_full_runtime_methodology_catalog,
+    get_methodology_catalog_counts,
+    get_runtime_methodology_by_id,
 )
 
 SETTINGS_PROFILES_PATH = STRIX_HOME / "settings_profiles.json"
@@ -216,9 +234,9 @@ def get_methodology_completion_criteria(methodology_id: str) -> dict[str, Any]:
     Define explicit, verifiable completion criteria for any methodology.
     Active vulnerability methodologies NEVER become `active_completed` from passive/KB/modeling handlers alone.
     """
-    norm = normalize_methodology_ids([methodology_id])
+    norm = normalize_methodology_ids([methodology_id], include_extended=True)
     mid = norm[0] if norm else str(methodology_id or "").strip()
-    meta = METHODOLOGY_BY_ID.get(mid) or {}
+    meta = FULL_METHODOLOGY_BY_ID.get(mid) or {}
     if not meta or not meta.get("implemented", True):
         return {
             "methodology_id": mid,
@@ -256,25 +274,66 @@ def _utc_now() -> str:
 # 1. NORMALIZATION, DEPENDENCY RESOLUTION & PRESET SELECTION
 # ==============================================================================
 
-def normalize_methodology_ids(ids: list[str] | set[str]) -> list[str]:
+def normalize_methodology_ids(
+    ids: list[str] | set[str],
+    *,
+    include_extended: bool = True,
+) -> list[str]:
     """Expand legacy ID aliases cleanly and keep only valid catalog IDs in canonical order."""
+    lookup = FULL_METHODOLOGY_BY_ID if include_extended else METHODOLOGY_BY_ID
+    ordered_catalog = FULL_METHODOLOGY_CATALOG if include_extended else METHODOLOGY_CATALOG
     expanded: set[str] = set()
     for raw in ids:
         k = str(raw or "").strip()
-        if k in METHODOLOGY_BY_ID:
+        if k in lookup:
             expanded.add(k)
         elif k in LEGACY_ID_ALIASES:
             expanded.update(LEGACY_ID_ALIASES[k])
-    return [m["id"] for m in METHODOLOGY_CATALOG if m["id"] in expanded]
+    return [m["id"] for m in ordered_catalog if m["id"] in expanded]
 
 
-def ids_for_mode(mode: str, catalog: list[dict[str, Any]] | None = None) -> list[str]:
+def ids_for_mode(
+    mode: str,
+    catalog: list[dict[str, Any]] | None = None,
+    *,
+    include_extended: bool | None = None,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
+) -> list[str]:
     """Return eligible methodology IDs for a named mode or any of the 10 built-in presets."""
     m_low = (mode or "recommended").strip().lower()
-    cat = catalog if catalog is not None else resolve_methodology_catalog(None)
-    avail = {x["id"] for x in cat if x["available"]}
+    if catalog is None:
+        cat = resolve_methodology_catalog(
+            None,
+            include_extended=include_extended,
+            surface=surface,
+            target=target,
+        )
+    else:
+        cat = (
+            filter_methodologies_by_surface(
+                catalog,
+                surface=surface,
+                target=target,
+                include_extended=include_extended,
+            )
+            if (surface is not None or target or include_extended is not None)
+            else catalog
+        )
+    avail = {x["id"] for x in cat if x.get("available", True)}
+    has_ext = any(bool(x.get("is_extended") or x["id"] in EXTENDED_METHODOLOGY_IDS) for x in cat)
     if m_low in BUILT_IN_PRESETS:
-        return [x for x in normalize_methodology_ids(BUILT_IN_PRESETS[m_low]["selected_ids"]) if x in avail]
+        if m_low == "full_red_team" and has_ext:
+            return [x["id"] for x in cat if x["id"] in avail]
+        base = [x for x in normalize_methodology_ids(BUILT_IN_PRESETS[m_low]["selected_ids"], include_extended=has_ext) if x in avail]
+        if m_low == "supply_chain" and has_ext:
+            ext_supply = [
+                x["id"]
+                for x in cat
+                if x["id"] in EXTENDED_CLOUD_SAST_METHODOLOGY_IDS and x["id"] in avail
+            ]
+            return list(dict.fromkeys(base + ext_supply))
+        return base
     if m_low == "passive":
         return [x["id"] for x in cat if x["execution_mode"] == "passive" and x["id"] in avail]
     if m_low == "active":
@@ -284,26 +343,32 @@ def ids_for_mode(mode: str, catalog: list[dict[str, Any]] | None = None) -> list
     return [x["id"] for x in cat if x["recommended"] and x["id"] in avail]
 
 
-def resolve_dependencies(selected_ids: list[str] | set[str]) -> tuple[list[str], list[str]]:
+def resolve_dependencies(
+    selected_ids: list[str] | set[str],
+    *,
+    include_extended: bool = True,
+) -> tuple[list[str], list[str]]:
     """
     Resolve transitive prerequisite methodologies required to execute selected_ids.
     Returns (resolved_all_ids, auto_added_dependency_ids).
     """
-    explicit = set(normalize_methodology_ids(selected_ids))
+    lookup = FULL_METHODOLOGY_BY_ID if include_extended else METHODOLOGY_BY_ID
+    ordered_catalog = FULL_METHODOLOGY_CATALOG if include_extended else METHODOLOGY_CATALOG
+    explicit = set(normalize_methodology_ids(selected_ids, include_extended=include_extended))
     resolved = set(explicit)
     changed = True
     while changed:
         changed = False
         for mid in list(resolved):
-            meta = METHODOLOGY_BY_ID.get(mid)
+            meta = lookup.get(mid)
             if not meta:
                 continue
             for dep in meta.get("dependencies") or []:
-                if dep in METHODOLOGY_BY_ID and dep not in resolved:
+                if dep in lookup and dep not in resolved:
                     resolved.add(dep)
                     changed = True
-    auto_added = [m["id"] for m in METHODOLOGY_CATALOG if m["id"] in (resolved - explicit)]
-    ordered_all = [m["id"] for m in METHODOLOGY_CATALOG if m["id"] in resolved]
+    auto_added = [m["id"] for m in ordered_catalog if m["id"] in (resolved - explicit)]
+    ordered_all = [m["id"] for m in ordered_catalog if m["id"] in resolved]
     return ordered_all, auto_added
 
 
@@ -360,9 +425,13 @@ def resolve_methodology_catalog(
     *,
     run_id: str = "",
     fresh_run: bool = False,
+    include_extended: bool | None = None,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
 ) -> list[dict[str, Any]]:
     """
-    Annotate all 180 methodologies with live tool availability, honest 7-tier status
+    Annotate core 180 (and surface-matched or opt-in 48 extended = up to 228)
+    methodologies with live tool availability, honest 7-tier status
     (tested / integrated / available / requires_configuration / requires_approval /
     unavailable / not_implemented), and STRICTLY run-scoped execution progress.
     When `fresh_run=True`, prior-run completion states are NEVER loaded.
@@ -392,19 +461,68 @@ def resolve_methodology_catalog(
         evaluate_methodology_prerequisites = None  # type: ignore[assignment]
         is_methodology_approved = None  # type: ignore[assignment]
 
-    target_hint = str((cfg.get("external_inputs") or {}).get("authorized_target") or "").strip()
-    if not target_hint and store is not None:
+    target_hint = str(target or (cfg.get("external_inputs") or {}).get("authorized_target") or "").strip()
+    proj: Any = None
+    store_ext_ids: set[str] = set()
+    if store is not None:
         try:
             proj = store.load_project()
-            if isinstance(proj, dict) and proj.get("seed_url"):
-                target_hint = str(proj["seed_url"])
-            elif proj and getattr(proj, "seed_url", ""):
-                target_hint = str(proj.seed_url)
+            if not target_hint:
+                if isinstance(proj, dict) and proj.get("seed_url"):
+                    target_hint = str(proj["seed_url"])
+                elif proj and getattr(proj, "seed_url", ""):
+                    target_hint = str(proj.seed_url)
+        except Exception:
+            proj = None
+        try:
+            sel_ds = store.load_dataset("methodology_selection", {}) or {}
+            plan_ds = store.load_dataset("methodology_plan", {}) or {}
+            for x in list(sel_ds.get("selected_ids") or []) + list(plan_ds.get("selected_ids") or []):
+                sx = str(x or "").strip()
+                if sx in EXTENDED_METHODOLOGY_IDS:
+                    store_ext_ids.add(sx)
         except Exception:
             pass
+
+    cfg_for_surface = cfg if (store is not None or target or surface is not None) else None
+    surfaces = detect_target_surfaces(
+        target=target_hint,
+        surface=surface,
+        manifest=proj,
+        config=cfg_for_surface,
+    )
+    env_ext = os.environ.get("STRIX_INCLUDE_EXTENDED_METHODOLOGIES", "0").strip() == "1"
+
+    if include_extended is False:
+        base_catalog = list(METHODOLOGY_CATALOG)
+    elif include_extended is True:
+        base_catalog = get_full_runtime_methodology_catalog(
+            include_extended=True,
+            surface=surface,
+            target=target_hint,
+            manifest=proj,
+            config=cfg_for_surface,
+        )
+    elif surfaces["extended_surface_active"] or env_ext:
+        base_catalog = filter_methodologies_by_surface(
+            FULL_METHODOLOGY_CATALOG,
+            surface=surface,
+            target=target_hint,
+            include_extended=True if (env_ext and not surfaces["extended_surface_active"]) else None,
+            include_core=True,
+            manifest=proj,
+            config=cfg_for_surface,
+        )
+    elif store_ext_ids:
+        base_catalog = list(METHODOLOGY_CATALOG) + [
+            m for m in EXTENDED_METHODOLOGY_CATALOG if m["id"] in store_ext_ids
+        ]
+    else:
+        base_catalog = list(METHODOLOGY_CATALOG)
+
     resolved: list[dict[str, Any]] = []
 
-    for m in METHODOLOGY_CATALOG:
+    for m in base_catalog:
         rec = dict(m)
         mid = m["id"]
         unavail_reasons: list[str] = []
@@ -424,8 +542,28 @@ def resolve_methodology_catalog(
             else (not bool(m.get("approval_required")), "default")
         )
 
-        # Single authoritative prerequisite evaluation across remote_web / api / local_repo / container_image / infra_source
-        if evaluate_methodology_prerequisites is not None:
+        # Single authoritative prerequisite evaluation across remote_web / api / local_repo / container_image / infra_source / mobile / cloud_sast
+        if m.get("is_extended") or mid in EXTENDED_METHODOLOGY_IDS:
+            if mid in EXTENDED_MOBILE_METHODOLOGY_IDS:
+                if surfaces["has_android"] and not surfaces["has_ios"]:
+                    rec["execution_path"] = "mobile+apk"
+                elif surfaces["has_ios"] and not surfaces["has_android"]:
+                    rec["execution_path"] = "mobile+ipa"
+                else:
+                    rec["execution_path"] = "mobile"
+            else:
+                if surfaces["has_container"]:
+                    rec["execution_path"] = "container_image"
+                elif surfaces["has_iac"]:
+                    rec["execution_path"] = "infra_source"
+                elif surfaces["has_sast"]:
+                    rec["execution_path"] = "local_repo"
+                else:
+                    rec["execution_path"] = "cloud_sast"
+            rec["missing_input"] = ""
+            if m.get("requires_config"):
+                config_missing.append(str(m.get("config_hint") or "Target-specific configuration required."))
+        elif evaluate_methodology_prerequisites is not None:
             prereq_eval = evaluate_methodology_prerequisites(
                 mid,
                 m,
@@ -565,6 +703,7 @@ def save_scheduler_config(
     max_concurrency: int | None = None,
     per_agent_limit: int | None = None,
     sequential_only: bool | None = None,
+    sync_config: bool = True,
 ) -> dict[str, Any]:
     """Persist multi-agent team & scheduler settings cleanly across restarts."""
     st = load_settings_store()
@@ -579,6 +718,19 @@ def save_scheduler_config(
         cur["sequential_only"] = bool(sequential_only)
     st["scheduler"] = cur
     save_settings_store(st)
+    if sync_config:
+        try:
+            from nexus.config_manager import load_config, save_config
+            cfg = load_config()
+            ex = dict(cfg.get("execution") or {})
+            ex["agents_per_methodology"] = cur["agents_per_methodology"]
+            ex["max_concurrency"] = cur["max_concurrency"]
+            ex["per_agent_limit"] = cur["per_agent_limit"]
+            ex["sequential_only"] = cur["sequential_only"]
+            cfg["execution"] = ex
+            save_config(cfg)
+        except Exception:
+            pass
     return cur
 
 
@@ -590,7 +742,7 @@ def load_settings_store() -> dict[str, Any]:
             d = json.loads(SETTINGS_PROFILES_PATH.read_text(encoding="utf-8"))
             if isinstance(d, dict):
                 lu = d.get("last_used") or {}
-                sel = [x for x in normalize_methodology_ids(lu.get("selected_ids") or []) if METHODOLOGY_BY_ID[x]["implemented"]]
+                sel = [x for x in normalize_methodology_ids(lu.get("selected_ids") or [], include_extended=True) if FULL_METHODOLOGY_BY_ID[x]["implemented"]]
                 mode = str(lu.get("mode") or "full").lower()
                 if mode not in ASSESSMENT_MODES:
                     mode = "full"
@@ -610,7 +762,7 @@ def load_settings_store() -> dict[str, Any]:
                     for pname, pval in cprofs.items():
                         if not isinstance(pval, dict):
                             continue
-                        psel = [x for x in normalize_methodology_ids(pval.get("selected_ids") or []) if METHODOLOGY_BY_ID[x]["implemented"]]
+                        psel = [x for x in normalize_methodology_ids(pval.get("selected_ids") or [], include_extended=True) if FULL_METHODOLOGY_BY_ID[x]["implemented"]]
                         pmode = str(pval.get("mode") or "full").lower()
                         if pmode not in ASSESSMENT_MODES:
                             pmode = "full"
@@ -627,7 +779,7 @@ def load_settings_store() -> dict[str, Any]:
     if DEFAULTS_PATH.is_file():
         try:
             legacy = json.loads(DEFAULTS_PATH.read_text(encoding="utf-8"))
-            sel = [x for x in normalize_methodology_ids(legacy.get("selected_ids") or []) if METHODOLOGY_BY_ID[x]["implemented"]]
+            sel = [x for x in normalize_methodology_ids(legacy.get("selected_ids") or [], include_extended=True) if FULL_METHODOLOGY_BY_ID[x]["implemented"]]
             if sel:
                 base["last_used"]["selected_ids"] = sel
                 base["last_used"]["preset"] = str(legacy.get("preset") or "custom")
@@ -678,7 +830,7 @@ def save_user_defaults(
 ) -> dict[str, Any]:
     st = load_settings_store()
     m_clean = mode.lower() if mode.lower() in ASSESSMENT_MODES else "full"
-    sel_clean = [x for x in normalize_methodology_ids(selected_ids) if METHODOLOGY_BY_ID[x]["implemented"]]
+    sel_clean = [x for x in normalize_methodology_ids(selected_ids, include_extended=True) if FULL_METHODOLOGY_BY_ID[x]["implemented"]]
     st["last_used"] = {
         "mode": m_clean,
         "preset": preset,
@@ -698,7 +850,7 @@ def save_custom_profile(name: str, selected_ids: list[str], mode: str = "full", 
     m_clean = mode.lower() if mode.lower() in ASSESSMENT_MODES else "full"
     entry = {
         "mode": m_clean,
-        "selected_ids": [x for x in normalize_methodology_ids(selected_ids) if METHODOLOGY_BY_ID[x]["implemented"]],
+        "selected_ids": [x for x in normalize_methodology_ids(selected_ids, include_extended=True) if FULL_METHODOLOGY_BY_ID[x]["implemented"]],
         "description": description.strip()[:140],
         "updated_at": _utc_now(),
     }
@@ -749,7 +901,7 @@ def duplicate_custom_profile(source_name: str, new_name: str = "") -> tuple[str,
         suffix += 1
     entry = {
         "mode": base.get("mode", "full"),
-        "selected_ids": [x for x in normalize_methodology_ids(base.get("selected_ids") or []) if METHODOLOGY_BY_ID[x]["implemented"]],
+        "selected_ids": [x for x in normalize_methodology_ids(base.get("selected_ids") or [], include_extended=True) if FULL_METHODOLOGY_BY_ID[x]["implemented"]],
         "description": str(base.get("description") or f"Duplicated from {src_k}")[:140],
         "updated_at": _utc_now(),
     }
@@ -810,29 +962,55 @@ def build_execution_plan(
     allow_intrusive_approved: bool = False,
     run_id: str = "",
     is_resume: bool = False,
+    include_extended: bool | None = None,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
 ) -> dict[str, Any]:
     """
     Build real assessment execution plan from selected methodologies + required dependencies.
+    - Supports both core 180 methodologies and extended 48 Mobile MASVS / Cloud & SAST methodologies (228 total).
     - Unselected methodologies are strictly excluded.
     - Unimplemented (`NOT IMPLEMENTED`) and unavailable methodologies are reported honestly and NEVER scheduled.
     - PASSIVE MODE enforces passive_only=True so active checks never execute unintentionally.
     - Fresh Run Isolation (`is_resume=False`): NEVER inherits prior-run completed statuses!
     - Explicit Resume (`is_resume=True`): preserves ONLY verified completions belonging to `run_id`.
     """
-    catalog = resolve_methodology_catalog(store, run_id=run_id, fresh_run=not is_resume)
+    raw_sel_ext = [str(x or "").strip() for x in (selected_ids or []) if str(x or "").strip() in EXTENDED_METHODOLOGY_IDS]
+    eff_inc_ext = True if (include_extended is None and raw_sel_ext and surface is None and not target) else include_extended
+    catalog = resolve_methodology_catalog(
+        store,
+        run_id=run_id,
+        fresh_run=not is_resume,
+        include_extended=eff_inc_ext,
+        surface=surface,
+        target=target,
+    )
+    cat_has_ext = any(bool(m.get("is_extended") or m["id"] in EXTENDED_METHODOLOGY_IDS) for m in catalog) or bool(raw_sel_ext)
     mode_clean = (mode or "full").strip().lower()
     if mode_clean not in ASSESSMENT_MODES:
         mode_clean = "full"
 
-    explicit_ids = normalize_methodology_ids(selected_ids)
+    explicit_ids = normalize_methodology_ids(selected_ids, include_extended=cat_has_ext)
     if mode_clean == "passive":
-        explicit_ids = [mid for mid in explicit_ids if METHODOLOGY_BY_ID[mid]["execution_mode"] == "passive"]
+        explicit_ids = [mid for mid in explicit_ids if FULL_METHODOLOGY_BY_ID[mid]["execution_mode"] == "passive"]
 
-    resolved_ids, auto_deps = resolve_dependencies(explicit_ids)
+    resolved_ids, auto_deps = resolve_dependencies(explicit_ids, include_extended=cat_has_ext)
     if mode_clean == "passive":
-        resolved_ids = [mid for mid in resolved_ids if METHODOLOGY_BY_ID[mid]["execution_mode"] == "passive"]
+        resolved_ids = [mid for mid in resolved_ids if FULL_METHODOLOGY_BY_ID[mid]["execution_mode"] == "passive"]
         auto_deps = [mid for mid in auto_deps if mid in resolved_ids]
     sel_set = set(resolved_ids)
+    # Ensure any explicitly selected extended IDs are present in catalog even when partial surface filter ran
+    cat_ids_seen = {m["id"] for m in catalog}
+    missing_sel_ext = [mid for mid in resolved_ids if mid not in cat_ids_seen and mid in EXTENDED_METHODOLOGY_BY_ID]
+    if missing_sel_ext:
+        extra_resolved = resolve_methodology_catalog(
+            store,
+            run_id=run_id,
+            fresh_run=not is_resume,
+            include_extended=True,
+            surface="all",
+        )
+        catalog = list(catalog) + [m for m in extra_resolved if m["id"] in set(missing_sel_ext)]
 
     active_ids: list[str] = []
     already_completed_ids: list[str] = []
@@ -897,10 +1075,13 @@ def build_execution_plan(
         allowed_skills.update(m["skills"])
         selected_tools.update(m["required_tools"])
 
+    ext_in_cat = sum(1 for m in catalog if m.get("is_extended") or m["id"] in EXTENDED_METHODOLOGY_IDS)
+    ext_selected_ids = [mid for mid in resolved_ids if mid in EXTENDED_METHODOLOGY_IDS]
     plan = {
         "generated_at": _utc_now(),
         "run_id": run_id,
         "is_resume": bool(is_resume),
+        "allow_intrusive_approved": bool(allow_intrusive_approved),
         "assessment_mode": mode_clean,
         "passive_only": mode_clean == "passive",
         "no_silent_passive_fallback": mode_clean == "active",
@@ -914,8 +1095,12 @@ def build_execution_plan(
         "selected_ids": resolved_ids,
         "selected_count": len(resolved_ids),
         "user_selected_count": len(explicit_ids),
-        "total_methodologies": len(METHODOLOGY_CATALOG),
-        "implemented_methodologies": len(IMPLEMENTED_IDS),
+        "total_methodologies": len(catalog),
+        "implemented_methodologies": sum(1 for m in catalog if m.get("implemented", True)),
+        "core_methodologies_count": len(METHODOLOGY_CATALOG),
+        "extended_methodologies_count": ext_in_cat,
+        "full_runtime_catalog_count": len(FULL_METHODOLOGY_CATALOG),
+        "extended_selected_ids": ext_selected_ids,
         "active_ids": active_ids,
         "running_ids": running_ids,
         "already_completed_ids": already_completed_ids,
@@ -950,15 +1135,19 @@ def build_execution_plan(
         prog: dict[str, Any] = {}
         if is_resume:
             if run_id and hasattr(store, "get_run_methodology_states"):
-                prog = store.get_run_methodology_states(run_id)
+                prog = dict(store.get_run_methodology_states(run_id) or {})
             else:
-                prog = store.load_dataset("methodology_progress", {}) or {}
+                prog = dict(store.load_dataset("methodology_progress", {}) or {})
         unavail_map = {u["id"]: u["reason"] for u in unavailable_selected}
         notimpl_set = {u["id"] for u in not_implemented_selected}
         for m in catalog:
             mid = m["id"]
             cur = prog.get(mid) or {}
-            if is_resume and cur.get("status") in ("completed", "running") and (not run_id or cur.get("run_id") == run_id):
+            if (
+                is_resume
+                and cur.get("status") in ("completed", "passive_completed", "active_completed", "verified", "running")
+                and (not run_id or cur.get("run_id") in ("", run_id))
+            ):
                 continue
             if mid not in sel_set:
                 st_out = "not_implemented" if m["availability_status"] == "not_implemented" else "excluded"
@@ -992,7 +1181,7 @@ def apply_settings_to_active_session(
     """Save settings persistently AND apply them safely to an active session's pending tasks (same run)."""
     save_user_defaults(selected_ids, preset=preset, mode=mode, profile_name=profile_name)
     eff_rid = run_id or (store.get_active_run_id() if hasattr(store, "get_active_run_id") else "")
-    return build_execution_plan(
+    plan = build_execution_plan(
         selected_ids,
         store,
         preset=preset,
@@ -1000,8 +1189,31 @@ def apply_settings_to_active_session(
         profile_name=profile_name,
         allow_intrusive_approved=allow_intrusive_approved,
         run_id=eff_rid,
-        is_resume=bool(eff_rid),
+        is_resume=True,
     )
+    if store is not None and eff_rid:
+        try:
+            from enterprise.safety import load_run_scoped_manifest
+            from nexus.native_bridge import compile_native_methodology_package
+
+            run_rec = store.get_assessment_run(eff_rid) if hasattr(store, "get_assessment_run") else None
+            rstat = str((run_rec or {}).get("status") or "").strip().lower()
+            r_manifest = load_run_scoped_manifest(store.project_dir, eff_rid)
+            r_plan_file = store.project_dir / "runs" / eff_rid / "methodology_plan.json"
+            if r_manifest is not None and r_plan_file.is_file() and rstat not in {"completed", "failed", "stopped", "cancelled"}:
+                eff_prof = str((run_rec or {}).get("profile") or (store.load_dataset("universal_profile", {}) or {}).get("profile") or "bugbounty")
+                compile_native_methodology_package(
+                    store,
+                    r_manifest,
+                    plan,
+                    eff_prof,
+                    run_id=eff_rid,
+                    is_resume=True,
+                    passive_only=(str(plan.get("assessment_mode") or "").lower() == "passive"),
+                )
+        except Exception:
+            pass
+    return plan
 
 
 def update_methodology_status(
@@ -1037,8 +1249,8 @@ def update_methodology_status(
         ev_list_in.insert(0, evidence_ref)
 
     for raw_mid in methodology_ids:
-        for mid in normalize_methodology_ids([raw_mid]):
-            meta = METHODOLOGY_BY_ID.get(mid)
+        for mid in normalize_methodology_ids([raw_mid], include_extended=True):
+            meta = FULL_METHODOLOGY_BY_ID.get(mid)
             if not meta or not meta.get("implemented", True):
                 continue
             if sel_set and mid not in sel_set and status != "excluded":
@@ -1059,10 +1271,19 @@ def update_methodology_status(
             started_ts = prev.get("started_at") or (
                 now if status in ("running", "completed", "passive_completed", "active_completed", "verified", "failed") else ""
             )
-            completed_ts = now if status in (
-                "completed", "passive_completed", "active_completed", "verified",
-                "failed", "skipped", "blocked_unavailable", "blocked_approval", "blocked_config",
-            ) else prev.get("completed_at", "")
+            if (
+                prev.get("run_id") == eff_run
+                and prev.get("completed_at")
+                and status in _rank
+                and prev_st in _rank
+                and _rank[status] <= _rank[prev_st]
+            ):
+                completed_ts = str(prev.get("completed_at") or now)
+            else:
+                completed_ts = now if status in (
+                    "completed", "passive_completed", "active_completed", "verified",
+                    "failed", "skipped", "blocked_unavailable", "blocked_approval", "blocked_config",
+                ) else prev.get("completed_at", "")
             merged_evs = list(dict.fromkeys(list(prev.get("evidence_refs") or []) + ev_list_in))
             primary_ev = merged_evs[0] if merged_evs else (evidence_ref or prev.get("evidence_ref", ""))
             out_payload = structured_output if structured_output is not None else (prev.get("structured_output") or {})
@@ -1112,6 +1333,8 @@ def update_methodology_status(
                     provenance=provenance or prev.get("provenance", ""),
                     note=note[:240],
                 )
+    if eff_run and hasattr(store, "save_run_dataset"):
+        store.save_run_dataset(eff_run, "methodology_progress", prog)
     store.save_dataset("methodology_progress", prog)
     store.save_dataset("nexus_provenance_log", prov_log[-250:])
     write_live_methodology_file(store)
@@ -1126,11 +1349,11 @@ def validate_methodology_input(
     config: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
     """Deterministic pre-execution input & governance validation for any methodology."""
-    norm = normalize_methodology_ids([methodology_id])
+    norm = normalize_methodology_ids([methodology_id], include_extended=True)
     if not norm:
         return False, f"unknown_methodology:{methodology_id}"
     mid = norm[0]
-    meta = METHODOLOGY_BY_ID[mid]
+    meta = FULL_METHODOLOGY_BY_ID[mid]
     cfg = config or {}
 
     if not meta.get("implemented", True):
@@ -1159,20 +1382,29 @@ def validate_methodology_input(
             miss_k = prereq.get("missing_input") or "local_source_dir"
             return False, f"blocked_config:{miss_k}_required"
 
-    resolved = {m["id"]: m for m in resolve_methodology_catalog(store)}
+    resolved = {m["id"]: m for m in resolve_methodology_catalog(store, include_extended=(True if mid in EXTENDED_METHODOLOGY_IDS else None), target=t)}
     if not resolved[mid]["available"]:
         return False, f"blocked_unavailable:{resolved[mid]['unavailable_reason']}"
     return True, "ok"
 
 
-def get_methodology_interface(methodology_id: str, store: Any | None = None) -> dict[str, Any]:
+def get_methodology_interface(
+    methodology_id: str,
+    store: Any | None = None,
+    *,
+    include_extended: bool = True,
+    _resolved_map: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Return the standardized execution interface contract for a methodology."""
-    norm = normalize_methodology_ids([methodology_id])
+    norm = normalize_methodology_ids([methodology_id], include_extended=include_extended)
     if not norm:
         raise KeyError(f"Unknown methodology_id: {methodology_id}")
     mid = norm[0]
-    cat_map = {m["id"]: m for m in resolve_methodology_catalog(store)}
-    m = cat_map[mid]
+    if _resolved_map is not None and mid in _resolved_map:
+        m = _resolved_map[mid]
+    else:
+        cat_map = {m["id"]: m for m in resolve_methodology_catalog(store, include_extended=(True if mid in EXTENDED_METHODOLOGY_IDS else None))}
+        m = cat_map[mid]
     prog = (store.load_dataset("methodology_progress", {}) if store is not None else {}).get(mid) or {}
     raw_st = str(prog.get("status") or m.get("session_status") or "selected")
     ev_refs = list(prog.get("evidence_refs") or ([] if not prog.get("evidence_ref") else [prog["evidence_ref"]]))
@@ -1234,21 +1466,51 @@ def get_methodology_interface(methodology_id: str, store: Any | None = None) -> 
     }
 
 
-def list_methodology_interfaces(store: Any | None = None) -> list[dict[str, Any]]:
-    """Return the complete 180-methodology execution interface matrix."""
-    return [get_methodology_interface(m["id"], store=store) for m in METHODOLOGY_CATALOG]
+def list_methodology_interfaces(
+    store: Any | None = None,
+    *,
+    include_extended: bool = False,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
+) -> list[dict[str, Any]]:
+    """Return the execution interface matrix (180 core by default; 228 when include_extended=True)."""
+    cat = resolve_methodology_catalog(
+        store,
+        include_extended=include_extended,
+        surface=surface,
+        target=target,
+    )
+    resolved_map = {m["id"]: m for m in cat}
+    return [
+        get_methodology_interface(m["id"], store=store, include_extended=include_extended, _resolved_map=resolved_map)
+        for m in cat
+    ]
 
 
-def reset_progress_for_fresh_run(store: Any, run_id: str = "") -> None:
+def reset_progress_for_fresh_run(
+    store: Any,
+    run_id: str = "",
+    *,
+    include_extended: bool | None = None,
+) -> None:
     """Clear stale prior-run methodology completion states so a fresh run executes cleanly."""
     if store is None:
         return
     plan = store.load_dataset("methodology_plan", {})
     sel_set = set(plan.get("selected_ids") or [])
     unavail_map = {u["id"]: u["reason"] for u in (plan.get("unavailable_selected") or [])}
+    has_ext = bool(include_extended) if include_extended is not None else (
+        any(mid in EXTENDED_METHODOLOGY_IDS for mid in sel_set)
+        or int(plan.get("extended_methodologies_count") or 0) > 0
+    )
+    catalog_iter = (
+        list(METHODOLOGY_CATALOG) + [m for m in EXTENDED_METHODOLOGY_CATALOG if include_extended or m["id"] in sel_set]
+        if has_ext
+        else list(METHODOLOGY_CATALOG)
+    )
     now = _utc_now()
     prog: dict[str, Any] = {}
-    for m in METHODOLOGY_CATALOG:
+    for m in catalog_iter:
         mid = m["id"]
         if not m.get("implemented", True):
             prog[mid] = {"status": "not_implemented", "note": "NOT IMPLEMENTED", "run_id": run_id, "updated_at": now}
@@ -1258,6 +1520,8 @@ def reset_progress_for_fresh_run(store: Any, run_id: str = "") -> None:
             prog[mid] = {"status": "blocked_unavailable", "note": unavail_map[mid], "run_id": run_id, "updated_at": now}
         else:
             prog[mid] = {"status": "scheduled", "note": "Scheduled for fresh run", "run_id": run_id, "updated_at": now}
+    if run_id and hasattr(store, "save_run_dataset"):
+        store.save_run_dataset(run_id, "methodology_progress", prog)
     store.save_dataset("methodology_progress", prog)
     write_live_methodology_file(store)
 
@@ -1274,14 +1538,22 @@ def reset_selected_for_rerun(store: Any, methodology_ids: list[str], run_id: str
     pid = str((proj or {}).get("project_id") or "PRJ")
     tgt = str(((proj or {}).get("manifest") or {}).get("seed_url") or (proj or {}).get("primary_domain") or "")
     prog = (
-        store.get_run_methodology_states(eff_run)
-        if (eff_run and hasattr(store, "get_run_methodology_states"))
-        else (store.load_dataset("methodology_progress", {}) or {})
+        (
+            store.load_run_dataset(eff_run, "methodology_progress", {})
+            if (eff_run and hasattr(store, "load_run_dataset"))
+            else {}
+        )
+        or (
+            store.get_run_methodology_states(eff_run)
+            if (eff_run and hasattr(store, "get_run_methodology_states"))
+            else {}
+        )
+        or (store.load_dataset("methodology_progress", {}) or {})
     )
     now = _utc_now()
     task_types_to_reset: set[str] = set()
-    for mid in normalize_methodology_ids(methodology_ids):
-        m = METHODOLOGY_BY_ID.get(mid)
+    for mid in normalize_methodology_ids(methodology_ids, include_extended=True):
+        m = FULL_METHODOLOGY_BY_ID.get(mid)
         if not m or not m.get("implemented", True):
             continue
         att_no = 2
@@ -1317,6 +1589,7 @@ def finalize_session_methodologies(
     is_local_dir: bool = False,
     has_auth_profile: bool = False,
     active_run_interrupted: bool = False,
+    include_extended: bool | None = None,
 ) -> dict[str, int]:
     """
     Guarantee NO selected methodology remains indefinitely 'pending'/'scheduled' after an assessment finishes.
@@ -1339,7 +1612,15 @@ def finalize_session_methodologies(
         "not_implemented", "unsupported", "skipped", "excluded",
     }
 
-    for m in METHODOLOGY_CATALOG:
+    ext_active = set(sel_set & EXTENDED_METHODOLOGY_IDS) | set(set(prog.keys()) & EXTENDED_METHODOLOGY_IDS)
+    if include_extended is True:
+        catalog_iter = list(FULL_METHODOLOGY_CATALOG)
+    elif include_extended is False or (not ext_active and int(plan.get("extended_methodologies_count") or 0) == 0):
+        catalog_iter = list(METHODOLOGY_CATALOG)
+    else:
+        catalog_iter = list(METHODOLOGY_CATALOG) + [m for m in EXTENDED_METHODOLOGY_CATALOG if m["id"] in ext_active]
+
+    for m in catalog_iter:
         mid = m["id"]
         rec = prog.get(mid) or {}
         if not m.get("implemented", True):
@@ -1406,6 +1687,8 @@ def finalize_session_methodologies(
                 note=reason,
             )
 
+    if eff_run and hasattr(store, "save_run_dataset"):
+        store.save_run_dataset(eff_run, "methodology_progress", prog)
     store.save_dataset("methodology_progress", prog)
     write_live_methodology_file(store)
     counts: dict[str, int] = {}
@@ -1427,7 +1710,7 @@ def is_methodology_selected(store: Any | None, methodology_id: str) -> bool:
     if not ids:
         return True
     sel_set = set(ids)
-    candidates = set(normalize_methodology_ids([methodology_id])) | {methodology_id}
+    candidates = set(normalize_methodology_ids([methodology_id], include_extended=True)) | {methodology_id}
     return bool(candidates & sel_set)
 
 
@@ -1439,7 +1722,7 @@ def is_any_methodology_selected(store: Any | None, methodology_ids: list[str]) -
     if not ids:
         return True
     sel_set = set(ids)
-    candidates = set(normalize_methodology_ids(methodology_ids)) | set(methodology_ids)
+    candidates = set(normalize_methodology_ids(methodology_ids, include_extended=True)) | set(methodology_ids)
     return bool(candidates & sel_set)
 
 
@@ -1453,7 +1736,7 @@ def is_task_type_allowed(store: Any | None, task_type: str) -> bool:
         return True
     if task_type in set(allowed):
         return True
-    governed = {tt for m in METHODOLOGY_CATALOG for tt in m["task_types"]}
+    governed = {tt for m in FULL_METHODOLOGY_CATALOG for tt in m["task_types"]}
     return task_type not in governed
 
 
@@ -1475,8 +1758,8 @@ def write_live_methodology_file(store: Any) -> Path:
     for mid, rec in prog.items():
         st = str(rec.get("status") or "pending")
         counts[st] = counts.get(st, 0) + 1
-        if st == "running" and mid in METHODOLOGY_BY_ID:
-            running_labels.append(METHODOLOGY_BY_ID[mid]["label"])
+        if st == "running" and mid in FULL_METHODOLOGY_BY_ID:
+            running_labels.append(FULL_METHODOLOGY_BY_ID[mid]["label"])
     sel_cnt = int(plan.get("selected_count") or 0)
     cov_pct = round((counts["completed"] / sel_cnt) * 100.0, 1) if sel_cnt > 0 else 0.0
     snap = {
@@ -1556,25 +1839,45 @@ def get_live_control_snapshot(
         if (current_run_id and hasattr(store, "load_run_dataset"))
         else {}
     ) or {}
-    try:
-        bound_dir = str((run_rec or {}).get("native_run_dir") or "")
-        if bound_dir and Path(bound_dir).is_dir():
-            native_tel = sync_native_run_telemetry(store, bound_dir, run_id=current_run_id)
-        else:
-            rbase = Path(runs_dir).expanduser() if runs_dir else (Path.cwd() / "strix_runs")
-            if not rbase.is_dir():
-                rbase = Path.home() / "strix_runs"
-            seed = str(manifest_d.get("seed_url") or proj_meta.get("primary_domain") or "")
-            if seed and rbase.is_dir():
-                from nexus.universal_hook import _find_matching_strix_run
-                h, rd, _ = normalize_host(seed)
-                mrun = _find_matching_strix_run(rbase, h, rd, baseline=None)
-                if mrun:
-                    cand_tel = sync_native_run_telemetry(store, mrun, run_id=current_run_id)
-                    if not cand_tel.get("ownership_rejected"):
-                        native_tel = cand_tel
-    except Exception:
-        pass
+    is_ro_store = bool(getattr(store, "read_only", False))
+    run_st_low = str((run_rec or {}).get("status") or "").strip().lower()
+    is_terminal_run = bool(
+        (run_rec or {}).get("ended_at")
+        or (run_rec or {}).get("finished_at")
+        or (run_rec or {}).get("completed_at")
+        or run_st_low in {"completed", "done", "finished", "failed", "interrupted", "cancelled", "stopped", "timed_out"}
+    )
+    # Avoid expensive read-write re-ingestion of 7,000+ row agents.db on read-only dashboard polls or already-synced completed runs
+    global _LIVE_SYNC_TTL_CACHE
+    if "_LIVE_SYNC_TTL_CACHE" not in globals():
+        _LIVE_SYNC_TTL_CACHE = {}
+    _sync_cache_k = (str(getattr(store, "project_dir", "")), str(current_run_id or ""))
+    _now_sync_m = time.monotonic()
+    _last_sync_hit = _LIVE_SYNC_TTL_CACHE.get(_sync_cache_k)
+    _recently_synced = bool(_last_sync_hit and (_now_sync_m - _last_sync_hit[0]) < 45.0 and native_tel)
+    if not is_ro_store and not (is_terminal_run and native_tel) and not _recently_synced:
+        try:
+            bound_dir = str((run_rec or {}).get("native_run_dir") or "")
+            if bound_dir and Path(bound_dir).is_dir():
+                if not is_ro_store:
+                    native_tel = sync_native_run_telemetry(store, bound_dir, run_id=current_run_id)
+                    _LIVE_SYNC_TTL_CACHE[_sync_cache_k] = (time.monotonic(), True)
+            elif not is_ro_store:
+                rbase = Path(runs_dir).expanduser() if runs_dir else (Path.cwd() / "strix_runs")
+                if not rbase.is_dir():
+                    rbase = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "strix_runs")
+                seed = str(manifest_d.get("seed_url") or proj_meta.get("primary_domain") or "")
+                if seed and rbase.is_dir():
+                    from nexus.universal_hook import _find_matching_strix_run
+                    h, rd, _ = normalize_host(seed)
+                    mrun = _find_matching_strix_run(rbase, h, rd, baseline=None)
+                    if mrun:
+                        cand_tel = sync_native_run_telemetry(store, mrun, run_id=current_run_id)
+                        if not cand_tel.get("ownership_rejected"):
+                            native_tel = cand_tel
+                            _LIVE_SYNC_TTL_CACHE[_sync_cache_k] = (time.monotonic(), True)
+        except Exception:
+            pass
 
     catalog = resolve_methodology_catalog(store, run_id=current_run_id, fresh_run=False)
     plan = (
@@ -1806,12 +2109,38 @@ def trigger_live_control_action(
             subprocess.run([str(toggle_sh), pause_file, pane_id, sock or "-", act], check=False, capture_output=True)
             paused = Path(pause_file).is_file() and "PAUSED" in Path(pause_file).read_text(encoding="utf-8", errors="ignore")
             return {"ok": True, "action": act, "paused": paused, "message": "Native STRIX PAUSED safely (SIGSTOP)." if paused else "Native STRIX RESUMED cleanly (SIGCONT)."}
+        # Never signal global live interactive TUI sessions during automated tests unless explicit pause_file+pane_id were passed
+        if os.environ.get("STRIX_TEST_MODE", "") == "1":
+            return {
+                "ok": False,
+                "action": act,
+                "test_isolated": True,
+                "message": "Skipped global live-session pause/resume during STRIX_TEST_MODE.",
+            }
         # Check BOTH canonical /tmp/strix-session-*.meta (created by bin/strix) and legacy strix-pause-*.meta
         meta_files = sorted(set(list(Path("/tmp").glob("strix-session-*.meta")) + list(Path("/tmp").glob("strix-pause-*.meta"))))
         if meta_files and toggle_sh.is_file():
             hit = 0
+            target_pdir = str(store.project_dir.resolve()) if store is not None else ""
             for mf in meta_files:
                 try:
+                    # Scope signaling strictly to sessions matching `store.project_dir` when `store` is supplied
+                    if target_pdir and mf.name.startswith("strix-session-") and mf.name.endswith(".meta"):
+                        sess_pid = mf.name[len("strix-session-"):-len(".meta")]
+                        from strix_paths import get_run_dir
+                        sess_json_p = get_run_dir() / f"strix-interactive-{sess_pid}.json"
+                        if sess_json_p.is_file():
+                            sj = json.loads(sess_json_p.read_text(encoding="utf-8", errors="ignore") or "{}")
+                            bound_pdirs = {
+                                str(Path(str(sj.get("project_dir"))).resolve())
+                                for _ in [1]
+                                if sj.get("project_dir")
+                            }
+                            for br in (sj.get("bound_runs") or []):
+                                if isinstance(br, dict) and br.get("project_dir"):
+                                    bound_pdirs.add(str(Path(str(br["project_dir"])).resolve()))
+                            if bound_pdirs and target_pdir not in bound_pdirs:
+                                continue
                     parts = mf.read_text(encoding="utf-8", errors="ignore").strip().split("|")
                     if len(parts) >= 2:
                         sf, tp = parts[0], parts[1]
@@ -1833,22 +2162,23 @@ def trigger_live_control_action(
             scope_tokens.append(str(store.project_dir))
             if store.project_dir.name:
                 scope_tokens.append(store.project_dir.name)
-        # Strictly scope SIGTERM to strix.real processes belonging to THIS project (never kill unrelated scans!)
-        try:
-            r_pg = subprocess.run(["pgrep", "-x", "strix.real"], capture_output=True, text=True, check=False)
-            pids = [p.strip() for p in r_pg.stdout.splitlines() if p.strip().isdigit()]
-            for pid_s in pids:
-                try:
-                    if scope_tokens:
-                        cmdline = Path(f"/proc/{pid_s}/cmdline").read_bytes().decode("utf-8", errors="ignore").replace("\x00", " ")
-                        if not any(tok in cmdline for tok in scope_tokens):
-                            continue
-                    os.kill(int(pid_s), 15)  # SIGTERM for graceful native shutdown
-                    signaled = True
-                except OSError:
-                    pass
-        except Exception:
-            pass
+        # Strictly scope SIGTERM to strix.real processes belonging to THIS project (never kill unrelated scans or live sessions during tests!)
+        if not (os.environ.get("STRIX_TEST_MODE", "") == "1" and not scope_tokens):
+            try:
+                r_pg = subprocess.run(["pgrep", "-x", "strix.real"], capture_output=True, text=True, check=False)
+                pids = [p.strip() for p in r_pg.stdout.splitlines() if p.strip().isdigit()]
+                for pid_s in pids:
+                    try:
+                        if scope_tokens:
+                            cmdline = Path(f"/proc/{pid_s}/cmdline").read_bytes().decode("utf-8", errors="ignore").replace("\x00", " ")
+                            if not any(tok in cmdline for tok in scope_tokens):
+                                continue
+                        os.kill(int(pid_s), 15)  # SIGTERM for graceful native shutdown
+                        signaled = True
+                    except OSError:
+                        pass
+            except Exception:
+                pass
         if store is None and not signaled:
             return {"ok": False, "action": "stop", "message": "No active project store or native strix.real process found to stop."}
         return {
@@ -1958,7 +2288,7 @@ class SettingsUIController:
         self.sock = sock
 
         self.selected: set[str] = {
-            x for x in normalize_methodology_ids(initial_selected)
+            x for x in normalize_methodology_ids(initial_selected, include_extended=True)
             if x in self.by_id
         }
         self.mode: str = initial_mode if initial_mode in ASSESSMENT_MODES else "full"
@@ -1984,7 +2314,8 @@ class SettingsUIController:
 
     def refresh_catalog(self) -> None:
         """Reload live readiness, approval policy, and AuthSessionManager statuses while preserving selections."""
-        self.catalog = resolve_methodology_catalog(self.store)
+        had_ext = any(bool(m.get("is_extended") or m["id"] in EXTENDED_METHODOLOGY_IDS) for m in self.catalog)
+        self.catalog = resolve_methodology_catalog(self.store, include_extended=(True if had_ext else None))
         self.by_id = {m["id"]: m for m in self.catalog}
 
     def readiness_summary_counts(self) -> dict[str, int]:
@@ -2756,9 +3087,9 @@ def _run_curses_settings_center(
                     return ctrl.result_payload("saved" if ctrl.saved_only else "cancel")
                 continue
 
-            resolved_all, auto_deps = resolve_dependencies(ctrl.selected)
+            resolved_all, auto_deps = resolve_dependencies(ctrl.selected, include_extended=True)
             if ctrl.mode == "passive":
-                resolved_all = [x for x in resolved_all if METHODOLOGY_BY_ID[x]["execution_mode"] == "passive"]
+                resolved_all = [x for x in resolved_all if FULL_METHODOLOGY_BY_ID[x]["execution_mode"] == "passive"]
                 auto_deps = [x for x in auto_deps if x in resolved_all]
 
             # ---- ROW 0: CYBERPUNK HEADER BAR ----
@@ -3403,6 +3734,157 @@ def _run_curses_settings_center(
         os.close(tty_fd)
 
 
+def get_runtime_methodology_counts(
+    store: Any | None = None,
+    *,
+    include_extended: bool | None = None,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
+) -> dict[str, Any]:
+    """Return consistent runtime methodology counts across core (180), extended (48), and full (228)."""
+    active_cat = resolve_methodology_catalog(
+        store,
+        include_extended=include_extended,
+        surface=surface,
+        target=target,
+    )
+    active_ext = [m for m in active_cat if m.get("is_extended") or m["id"] in EXTENDED_METHODOLOGY_IDS]
+    return {
+        "core_count": len(METHODOLOGY_CATALOG),
+        "extended_count": len(EXTENDED_METHODOLOGY_CATALOG),
+        "mobile_masvs_count": len(EXTENDED_MOBILE_METHODOLOGY_IDS),
+        "cloud_sast_count": len(EXTENDED_CLOUD_SAST_METHODOLOGY_IDS),
+        "full_runtime_count": len(FULL_METHODOLOGY_CATALOG),
+        "active_catalog_count": len(active_cat),
+        "active_extended_count": len(active_ext),
+        "active_mobile_masvs_count": sum(1 for m in active_ext if m["id"] in EXTENDED_MOBILE_METHODOLOGY_IDS),
+        "active_cloud_sast_count": sum(1 for m in active_ext if m["id"] in EXTENDED_CLOUD_SAST_METHODOLOGY_IDS),
+    }
+
+
+def select_methodologies(
+    *,
+    mode: str = "full",
+    target: str = "",
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target_types: list[str] | set[str] | tuple[str, ...] | None = None,
+    categories: list[str] | set[str] | tuple[str, ...] | None = None,
+    stages: list[str] | set[str] | tuple[str, ...] | None = None,
+    include_extended: bool | None = None,
+    include_core: bool = True,
+    resolve_deps: bool = True,
+    store: Any | None = None,
+    manifest: Any | None = None,
+    config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """
+    Surface-aware runtime methodology selector supporting core 180 + 48 extended (36 Mobile MASVS + 12 Cloud/SAST = 228).
+      - Pure web targets select core methodologies only (no mobile/cloud/SAST pollution).
+      - Mobile targets (`mobile`/`apk`/`ipa`/`android`/`ios`) activate matching MASVS methodologies.
+      - Cloud/SAST/IaC/Container/Source targets activate matching Cloud & SAST methodologies.
+      - `include_extended=True` opts into all 48 extended methodologies (228 total when unrestricted by surface).
+    """
+    eff_target = str(target or (getattr(manifest, "seed_url", "") if manifest is not None else "") or "").strip()
+    eff_surface: Any = surface
+    if target_types is not None:
+        tt_list = [str(x).strip() for x in target_types if str(x).strip()]
+        if eff_surface is None:
+            eff_surface = tt_list
+        elif isinstance(eff_surface, (list, tuple, set, frozenset)):
+            eff_surface = list(eff_surface) + tt_list
+        else:
+            eff_surface = [eff_surface] + tt_list
+
+    surfaces = detect_target_surfaces(
+        target=eff_target,
+        surface=eff_surface,
+        manifest=manifest,
+        config=config,
+    )
+    resolved_catalog = resolve_methodology_catalog(
+        store,
+        include_extended=include_extended,
+        surface=eff_surface,
+        target=eff_target,
+    )
+    by_id = {m["id"]: m for m in resolved_catalog}
+
+    mode_low = (mode or "full").strip().lower()
+    mode_ids = ids_for_mode(mode_low, resolved_catalog)
+
+    cat_filter = {str(c).strip() for c in (categories or []) if str(c).strip()}
+    stage_filter = {str(s).strip().lower() for s in (stages or []) if str(s).strip()}
+
+    filtered_ids: list[str] = []
+    for mid in mode_ids:
+        m = by_id.get(mid)
+        if not m:
+            continue
+        is_ext = bool(m.get("is_extended") or mid in EXTENDED_METHODOLOGY_IDS)
+        if not include_core and not is_ext:
+            continue
+        if cat_filter and not (
+            m.get("category") in cat_filter
+            or m.get("domain") in cat_filter
+            or m.get("extended_category") in cat_filter
+        ):
+            continue
+        if stage_filter and not (
+            str(m.get("stage") or "").lower() in stage_filter
+            or str(m.get("operational_category") or "").lower() in stage_filter
+        ):
+            continue
+        filtered_ids.append(mid)
+
+    has_ext_selected = any(mid in EXTENDED_METHODOLOGY_IDS for mid in filtered_ids)
+    if resolve_deps and filtered_ids:
+        resolved_all, auto_deps = resolve_dependencies(filtered_ids, include_extended=True)
+        if mode_low == "passive":
+            resolved_all = [x for x in resolved_all if (FULL_METHODOLOGY_BY_ID.get(x) or {}).get("execution_mode") == "passive"]
+            auto_deps = [x for x in auto_deps if x in resolved_all]
+        if not include_core:
+            resolved_all = [x for x in resolved_all if x in EXTENDED_METHODOLOGY_IDS]
+            auto_deps = [x for x in auto_deps if x in resolved_all]
+    else:
+        resolved_all = filtered_ids
+        auto_deps = []
+
+    selected_methodologies = [by_id.get(mid) or dict(FULL_METHODOLOGY_BY_ID[mid]) for mid in resolved_all if mid in FULL_METHODOLOGY_BY_ID]
+    core_selected = [mid for mid in resolved_all if mid in METHODOLOGY_BY_ID]
+    ext_selected = [mid for mid in resolved_all if mid in EXTENDED_METHODOLOGY_IDS]
+    mob_selected = [mid for mid in ext_selected if mid in EXTENDED_MOBILE_METHODOLOGY_IDS]
+    cld_selected = [mid for mid in ext_selected if mid in EXTENDED_CLOUD_SAST_METHODOLOGY_IDS]
+
+    stage_groups: dict[str, list[str]] = {}
+    category_groups: dict[str, list[str]] = {}
+    for m in selected_methodologies:
+        stage_groups.setdefault(str(m.get("stage") or "passive_analysis"), []).append(m["id"])
+        category_groups.setdefault(str(m.get("category") or "Web Application Security"), []).append(m["id"])
+
+    return {
+        "mode": mode_low,
+        "target": eff_target,
+        "include_extended": include_extended,
+        "surfaces": surfaces,
+        "selected_ids": resolved_all,
+        "auto_dependencies": auto_deps,
+        "selected_methodologies": selected_methodologies,
+        "core_selected_ids": core_selected,
+        "extended_selected_ids": ext_selected,
+        "mobile_selected_ids": mob_selected,
+        "cloud_sast_selected_ids": cld_selected,
+        "selected_count": len(resolved_all),
+        "core_selected_count": len(core_selected),
+        "extended_selected_count": len(ext_selected),
+        "core_catalog_count": len(METHODOLOGY_CATALOG),
+        "extended_catalog_count": len(EXTENDED_METHODOLOGY_CATALOG),
+        "full_runtime_catalog_count": len(FULL_METHODOLOGY_CATALOG),
+        "total_catalog_count": len(resolved_catalog),
+        "stage_groups": stage_groups,
+        "category_groups": category_groups,
+    }
+
+
 def select_methodologies_for_session(
     store: Any,
     manifest: Any,
@@ -3410,16 +3892,29 @@ def select_methodologies_for_session(
     non_interactive: bool = False,
     run_id: str = "",
     is_resume: bool = False,
+    include_extended: bool | None = None,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
 ) -> dict[str, Any] | None:
     """
     Entry point called inside `strix -t <target>` pre-flight:
       - Interactive TTY: opens the Cyberpunk Red Team Control Center.
       - Non-interactive / STRIX_METHODOLOGIES / STRIX_ASSESSMENT_MODE / STRIX_NO_METHODOLOGY_UI=1:
         compiles the execution plan cleanly from env overrides or saved persistent settings.
+      - Surface-aware: activates extended Mobile MASVS / Cloud & SAST methodologies when target
+        surface matches mobile/apk/ipa or cloud/sast/source/iac/container (or `include_extended=True`).
       - Strictly isolated per `run_id`: fresh assessments (`is_resume=False`) NEVER inherit
         prior-run methodology completions!
     """
-    catalog = resolve_methodology_catalog(store, run_id=run_id, fresh_run=not is_resume)
+    eff_target = str(target or (getattr(manifest, "seed_url", "") if manifest is not None else "") or "").strip()
+    catalog = resolve_methodology_catalog(
+        store,
+        run_id=run_id,
+        fresh_run=not is_resume,
+        include_extended=include_extended,
+        surface=surface,
+        target=eff_target,
+    )
     env_mode = os.environ.get("STRIX_ASSESSMENT_MODE", "").strip().lower()
     env_sel = os.environ.get("STRIX_METHODOLOGIES", "").strip()
 
@@ -3446,18 +3941,21 @@ def select_methodologies_for_session(
             preset = "full"
             mode_eff = "full"
         else:
-            chosen = normalize_methodology_ids([x.strip() for x in env_sel.split(",") if x.strip()])
+            chosen = normalize_methodology_ids([x.strip() for x in env_sel.split(",") if x.strip()], include_extended=True)
             preset = "custom"
         return build_execution_plan(
             chosen, store, preset=preset, mode=mode_eff, profile_name=preset.title(),
             allow_intrusive_approved=bool(getattr(manifest, "allow_intrusive_testing", False)),
             run_id=run_id,
             is_resume=is_resume,
+            include_extended=include_extended,
+            surface=surface,
+            target=eff_target,
         )
 
     sess_sel = store.load_dataset("methodology_selection", {})
     if sess_sel.get("selected_ids"):
-        init_ids = set(normalize_methodology_ids(sess_sel.get("user_selected_ids") or sess_sel["selected_ids"]))
+        init_ids = set(normalize_methodology_ids(sess_sel.get("user_selected_ids") or sess_sel["selected_ids"], include_extended=True))
         init_mode = str(sess_sel.get("mode") or "full")
         init_preset = str(sess_sel.get("preset") or "custom")
         init_prof = str(sess_sel.get("profile_name") or init_preset.title())
@@ -3467,6 +3965,12 @@ def select_methodologies_for_session(
         init_mode = str(saved.get("mode") or "full")
         init_preset = str(saved.get("preset") or "recommended")
         init_prof = str(saved.get("profile_name") or init_preset.title())
+        # Surface-aware inclusion: when target/surface triggers extended methodologies, add matching surface checks cleanly
+        if include_extended is not False:
+            for m in catalog:
+                if m.get("is_extended") or m["id"] in EXTENDED_METHODOLOGY_IDS:
+                    if init_mode != "passive" or m.get("execution_mode") == "passive":
+                        init_ids.add(m["id"])
 
     avail_map = {m["id"]: m["available"] or (is_resume and m["session_status"] in ("completed", "running")) for m in catalog}
     init_ids = {x for x in init_ids if avail_map.get(x, False)}
@@ -3504,6 +4008,9 @@ def select_methodologies_for_session(
         allow_intrusive_approved=bool(getattr(manifest, "allow_intrusive_testing", False)),
         run_id=run_id,
         is_resume=is_resume,
+        include_extended=include_extended,
+        surface=surface,
+        target=eff_target,
     )
 
 

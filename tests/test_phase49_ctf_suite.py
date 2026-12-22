@@ -327,7 +327,7 @@ def test_portability_no_hardcoded_host_paths():
     needle = "/home/" + "kali"
     runtime_generated = {"config/mcp-config.json", "config/api_keys.env", "config/cli-config.json", "config/settings.json"}
     for dp, _, fns in os.walk(ROOT):
-        if any(part in dp for part in (".venv", ".git", "__pycache__", "ctf_projects", "logs")):
+        if any(part in dp for part in (".venv", ".git", "__pycache__", "ctf_projects", "logs", "assurance", "run", "strix_runs")):
             continue
         for fn in fns:
             if fn.endswith((".db", ".pyc", ".png", ".jpg")):

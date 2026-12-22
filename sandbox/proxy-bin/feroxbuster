@@ -9,7 +9,7 @@ IFS=":"
 for _d in $PATH /home/pentester/go/bin /home/pentester/.local/bin /app/.venv/bin /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
     [ -z "$_d" ] && continue
     [ "$_d" = "/run/strix-proxy-bin" ] && continue
-    [ "$_d" = "${STRIX_HOME:-$HOME/.strix-phase49}/sandbox/proxy-bin" ] && continue
+    [ "$_d" = "$STRIX_CTF_HOME/sandbox/proxy-bin" ] && continue
     if [ -x "$_d/$_NAME" ]; then
         _REAL="$_d/$_NAME"
         break

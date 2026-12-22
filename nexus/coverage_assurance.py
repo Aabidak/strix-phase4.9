@@ -2,10 +2,10 @@
 """
 STRIX Phase 4.7 Final Remediation — Assessment Coverage, Dynamic Workflow,
 Discovered Asset Management, Authorization Profiles & 62-Specialist Assurance
-(`$STRIX_HOME/nexus/coverage_assurance.py`).
+(`$STRIX_CTF_HOME/nexus/coverage_assurance.py`).
 
 Design invariants:
-  - Preserves Native-First architecture (`$STRIX_HOME/bin/strix.real` remains sole engine).
+  - Preserves Native-First architecture (`$STRIX_CTF_HOME/bin/strix.real` remains sole engine).
   - Zero new SQLite databases (reuses existing `state.db` non-destructively).
   - Zero new background daemons or competing orchestration frameworks.
   - Zero new offensive techniques or automated exploitation capabilities.
@@ -14,8 +14,6 @@ Design invariants:
 """
 
 from __future__ import annotations
-import os
-from pathlib import Path
 
 import datetime
 import hashlib
@@ -38,7 +36,7 @@ from enterprise.safety import (
 )
 from enterprise.state import AssessmentStateStore, new_id, utc_now
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 
 # ==============================================================================
 # 1. CANONICAL 9-STATE ASSESSMENT COVERAGE LEDGER
@@ -292,22 +290,69 @@ def build_coverage_ledger(
     termination_reason: str = "",
     budget_exhausted: bool = False,
     coverage_gaps: list[dict[str, Any]] | None = None,
-    total_catalog: int = 180,
+    total_catalog: int | None = None,
+    include_extended: bool | None = None,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
 ) -> dict[str, Any]:
     """
     Build the authoritative 9-category Assessment Coverage Ledger.
+    Supports both core 180 methodologies and surface-aware / opt-in 48 extended
+    (36 Mobile MASVS + 12 Cloud/SAST = 228 total) runtime methodologies.
     Guarantees:
       - Every category has an explicit count and methodology list.
       - Every skipped/blocked/deferred/interrupted/failed/not_evaluated item carries an explicit reason.
       - Explicitly flags `absence_of_findings_proves_evaluation = False`.
     """
+    from nexus.methodology_catalog import (
+        EXTENDED_CLOUD_SAST_METHODOLOGY_IDS,
+        EXTENDED_METHODOLOGY_CATALOG,
+        EXTENDED_METHODOLOGY_IDS,
+        EXTENDED_MOBILE_METHODOLOGY_IDS,
+        FULL_METHODOLOGY_BY_ID,
+        FULL_METHODOLOGY_CATALOG,
+        METHODOLOGY_CATALOG,
+        detect_target_surfaces,
+        get_full_runtime_methodology_catalog,
+    )
+
     st_low = str(run_status or "").strip().lower()
     run_interrupted = st_low in ("interrupted", "stopped", "cancelled", "emergency_stopped", "stale_crashed") or "interrupt" in str(termination_reason).lower()
     run_terminated = st_low in ("completed", "completed_full", "completed_partial_coverage", "failed", "error", "interrupted", "stopped", "cancelled", "budget_exhausted", "emergency_stopped", "stale_crashed")
 
+    rec_keys = set((records or {}).keys())
+    rec_mob = rec_keys & EXTENDED_MOBILE_METHODOLOGY_IDS
+    rec_cld = rec_keys & EXTENDED_CLOUD_SAST_METHODOLOGY_IDS
+    surfaces = detect_target_surfaces(target=target, surface=surface)
+
+    if include_extended is True:
+        active_cat = get_full_runtime_methodology_catalog(include_extended=True, surface=surface, target=target)
+    elif include_extended is False:
+        active_cat = list(METHODOLOGY_CATALOG)
+    elif surface is not None or target:
+        active_cat = (
+            get_full_runtime_methodology_catalog(include_extended=True, surface=surface, target=target)
+            if surfaces["extended_surface_active"]
+            else list(METHODOLOGY_CATALOG)
+        )
+    elif rec_mob or rec_cld:
+        active_cat = list(METHODOLOGY_CATALOG)
+        if rec_mob:
+            active_cat.extend(m for m in EXTENDED_METHODOLOGY_CATALOG if m["id"] in EXTENDED_MOBILE_METHODOLOGY_IDS)
+        if rec_cld:
+            active_cat.extend(m for m in EXTENDED_METHODOLOGY_CATALOG if m["id"] in EXTENDED_CLOUD_SAST_METHODOLOGY_IDS)
+    else:
+        active_cat = list(METHODOLOGY_CATALOG)
+
+    eff_total_catalog = int(total_catalog) if total_catalog is not None else len(active_cat)
+    ext_active_count = sum(1 for m in active_cat if m.get("is_extended") or m["id"] in EXTENDED_METHODOLOGY_IDS)
+
     buckets: dict[str, list[dict[str, Any]]] = {k: [] for k in COVERAGE_LEDGER_STATES_9}
     counts: dict[str, int] = {k: 0 for k in COVERAGE_LEDGER_STATES_9}
     explicit_skip_reasons: list[dict[str, str]] = []
+    source_breakdown: dict[str, int] = {"core_180": 0, "mobile_masvs": 0, "cloud_and_sast": 0}
+    stage_breakdown: dict[str, int] = {}
+    category_breakdown: dict[str, int] = {}
 
     for mid, rec in sorted((records or {}).items()):
         if not isinstance(rec, dict):
@@ -318,10 +363,20 @@ def build_coverage_ledger(
             run_interrupted=run_interrupted,
             budget_exhausted=budget_exhausted,
         )
+        m_meta = FULL_METHODOLOGY_BY_ID.get(mid) or {}
+        cat_src = str(m_meta.get("catalog_source") or "core_180")
+        source_breakdown[cat_src] = source_breakdown.get(cat_src, 0) + 1
+        stg = str(m_meta.get("stage") or "unknown")
+        stage_breakdown[stg] = stage_breakdown.get(stg, 0) + 1
+        cat_nm = str(m_meta.get("category") or "Uncategorized")
+        category_breakdown[cat_nm] = category_breakdown.get(cat_nm, 0) + 1
         entry = {
             "methodology_id": mid,
             "bucket": bucket,
             "reason": reason,
+            "catalog_source": cat_src,
+            "stage": stg,
+            "category": cat_nm,
             "evidence_ref": str(rec.get("evidence_ref") or ""),
             "coverage_records": int(rec.get("coverage_records") or 0),
             "verified_findings": int(rec.get("verified_findings") or 0),
@@ -356,7 +411,17 @@ def build_coverage_ledger(
         "schema_version": "strix-coverage-ledger-9-v1",
         "run_id": run_id,
         "generated_at": utc_now(),
-        "total_catalog": int(total_catalog),
+        "total_catalog": eff_total_catalog,
+        "core_catalog_total": len(METHODOLOGY_CATALOG),
+        "extended_catalog_total": ext_active_count,
+        "full_runtime_catalog_total": len(FULL_METHODOLOGY_CATALOG),
+        "extended_enabled": ext_active_count > 0,
+        "extended_tracked": len(rec_mob | rec_cld),
+        "mobile_masvs_tracked": len(rec_mob),
+        "cloud_sast_tracked": len(rec_cld),
+        "source_breakdown": source_breakdown,
+        "stage_breakdown": stage_breakdown,
+        "category_breakdown": category_breakdown,
         "total_tracked": sum(counts.values()),
         "applicable_total": applicable_total,
         "applicable_completion_pct": completion_pct,
@@ -975,7 +1040,7 @@ class DiscoveredAssetManager:
 def _scan_historical_instantiations() -> tuple[Counter[str], Counter[str]]:
     """Read-only scan of historical strix_runs/.state/agents.json and enterprise_projects/*/state.db."""
     native_counts: Counter[str] = Counter()
-    for rr in (Path.home() / "strix_runs", STRIX_HOME / "strix_runs"):
+    for rr in ((__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "strix_runs"), STRIX_HOME / "strix_runs"):
         if not rr.is_dir():
             continue
         for d in rr.iterdir():
@@ -989,12 +1054,13 @@ def _scan_historical_instantiations() -> tuple[Counter[str], Counter[str]]:
                 except Exception:
                     pass
     db_counts: Counter[str] = Counter()
-    ep_root = STRIX_HOME / "enterprise_projects"
+    ep_root = STRIX_HOME / "ctf_projects"
     if ep_root.is_dir():
         for pdir in ep_root.iterdir():
             dbp = pdir / "state.db"
             if not dbp.is_file():
                 continue
+            c = None
             try:
                 c = sqlite3.connect(f"file:{dbp}?mode=ro", uri=True, timeout=1.0)
                 tbls = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -1004,9 +1070,14 @@ def _scan_historical_instantiations() -> tuple[Counter[str], Counter[str]]:
                             db_counts[str(nm).strip()] += 1
                         if rid:
                             db_counts[str(rid).strip()] += 1
-                c.close()
             except Exception:
                 pass
+            finally:
+                if c is not None:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
     return native_counts, db_counts
 
 
@@ -1036,8 +1107,8 @@ def audit_all_62_specialists(*, scan_history: bool = True) -> dict[str, Any]:
         "AG-04-B", "AG-06-D", "AG-06-E",
         "AG-08-C", "AG-09-B", "AG-09-C",
         "AG-10", "AG-10-A", "AG-10-B", "AG-10-C",
-        "AG-11-B", "AG-11-C", "AG-13", "AG-13-A", "AG-13-B", "AG-13-C",
-        "AG-14", "AG-14-A", "AG-14-B", "AG-14-C",
+        "AG-11-B", "AG-11-C", "AG-13", "AG-13-A", "AG-13-B",
+        "AG-14", "AG-14-A", "AG-14-B",
     }
 
     records: list[dict[str, Any]] = []
@@ -1259,10 +1330,56 @@ def validate_specialist_lifecycle_synthetic(
     }
 
 
-def build_complete_coverage_inventory(*, scan_history: bool = True) -> dict[str, Any]:
+def get_runtime_methodology_coverage_summary(
+    *,
+    include_extended: bool = True,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
+) -> dict[str, Any]:
+    """
+    Fast, read-only runtime summary reconciling core (180), extended (36 MASVS + 12 Cloud/SAST = 48),
+    and full runtime (228) methodologies alongside bound handler counts.
+    """
+    from nexus.methodology_catalog import (
+        EXTENDED_CLOUD_SAST_METHODOLOGY_CATALOG,
+        EXTENDED_METHODOLOGY_CATALOG,
+        EXTENDED_MOBILE_METHODOLOGY_CATALOG,
+        FULL_METHODOLOGY_CATALOG,
+        METHODOLOGY_CATALOG,
+        REGISTERED_TASK_HANDLERS,
+        get_full_runtime_methodology_catalog,
+    )
+
+    active_cat = get_full_runtime_methodology_catalog(
+        include_extended=include_extended,
+        surface=surface,
+        target=target,
+    )
+    active_bound = [m["id"] for m in active_cat if set(m.get("task_types") or []) & REGISTERED_TASK_HANDLERS]
+    ext_bound = [m["id"] for m in EXTENDED_METHODOLOGY_CATALOG if set(m.get("task_types") or []) & REGISTERED_TASK_HANDLERS]
+    return {
+        "core_total": len(METHODOLOGY_CATALOG),
+        "extended_total": len(EXTENDED_METHODOLOGY_CATALOG),
+        "mobile_masvs_total": len(EXTENDED_MOBILE_METHODOLOGY_CATALOG),
+        "cloud_sast_total": len(EXTENDED_CLOUD_SAST_METHODOLOGY_CATALOG),
+        "full_runtime_total": len(FULL_METHODOLOGY_CATALOG),
+        "active_total": len(active_cat),
+        "active_bound_to_handlers": len(active_bound),
+        "extended_bound_to_handlers": len(ext_bound),
+        "zero_duplicate_ids": len({m["id"] for m in FULL_METHODOLOGY_CATALOG}) == len(FULL_METHODOLOGY_CATALOG),
+    }
+
+
+def build_complete_coverage_inventory(
+    *,
+    scan_history: bool = True,
+    include_extended: bool = False,
+    surface: str | list[str] | set[str] | tuple[str, ...] | dict[str, Any] | None = None,
+    target: str = "",
+) -> dict[str, Any]:
     """
     Reconcile all STRIX subsystems honestly, separating documented vs implemented vs runtime-verified:
-      - 180 methodologies
+      - 180 core methodologies (+ 48 extended = 228 runtime when extended/surface enabled)
       - 139 registered skills
       - 62 specialist definitions
       - 12 intelligence engines
@@ -1271,19 +1388,37 @@ def build_complete_coverage_inventory(*, scan_history: bool = True) -> dict[str,
       - Knowledge repositories & vulnerability classifications
     """
     from nexus.kali_tool_intelligence import ADAPTER_SCHEMAS, KALI_TOOL_SIGNATURES, discover_kali_tools
-    from nexus.methodology_catalog import METHODOLOGY_CATALOG
+    from nexus.methodology_catalog import (
+        EXTENDED_CLOUD_SAST_METHODOLOGY_CATALOG,
+        EXTENDED_METHODOLOGY_CATALOG,
+        EXTENDED_MOBILE_METHODOLOGY_CATALOG,
+        FULL_METHODOLOGY_CATALOG,
+        METHODOLOGY_CATALOG,
+        detect_target_surfaces,
+        get_full_runtime_methodology_catalog,
+    )
     from nexus.methodology_selector import REGISTERED_TASK_HANDLERS
     from nexus.specialist_registry import SPECIALIST_REGISTRY_BY_ID
     from nexus.tool_registry import load_cached_tool_health
 
-    # 1. Methodologies (180)
-    catalog_ids = {m["id"] for m in METHODOLOGY_CATALOG}
-    meth_with_handler = [m["id"] for m in METHODOLOGY_CATALOG if set(m.get("task_types") or []) & REGISTERED_TASK_HANDLERS]
-    meth_without_handler = [m["id"] for m in METHODOLOGY_CATALOG if not (set(m.get("task_types") or []) & REGISTERED_TASK_HANDLERS)]
+    surfaces = detect_target_surfaces(target=target, surface=surface)
+    eff_ext = bool(include_extended or surfaces["extended_surface_active"])
+    active_catalog = (
+        get_full_runtime_methodology_catalog(include_extended=True, surface=surface, target=target)
+        if eff_ext
+        else list(METHODOLOGY_CATALOG)
+    )
+
+    # 1. Methodologies (180 core; 228 when extended enabled)
+    catalog_ids = {m["id"] for m in active_catalog}
+    meth_with_handler = [m["id"] for m in active_catalog if set(m.get("task_types") or []) & REGISTERED_TASK_HANDLERS]
+    meth_without_handler = [m["id"] for m in active_catalog if not (set(m.get("task_types") or []) & REGISTERED_TASK_HANDLERS)]
+    ext_with_handler = [m["id"] for m in EXTENDED_METHODOLOGY_CATALOG if set(m.get("task_types") or []) & REGISTERED_TASK_HANDLERS]
+    full_with_handler = [m["id"] for m in FULL_METHODOLOGY_CATALOG if set(m.get("task_types") or []) & REGISTERED_TASK_HANDLERS]
     # Check methodologies with historical execution evidence in state.db methodology_runs (strictly canonical catalog IDs)
     hist_exec_meths: set[str] = set()
-    if scan_history and (STRIX_HOME / "enterprise_projects").is_dir():
-        for pdir in (STRIX_HOME / "enterprise_projects").iterdir():
+    if scan_history and (STRIX_HOME / "ctf_projects").is_dir():
+        for pdir in (STRIX_HOME / "ctf_projects").iterdir():
             dbp = pdir / "state.db"
             if not dbp.is_file():
                 continue
@@ -1307,13 +1442,13 @@ def build_complete_coverage_inventory(*, scan_history: bool = True) -> dict[str,
     reg = json.loads(reg_p.read_text(encoding="utf-8", errors="ignore")) if reg_p.is_file() else {}
     s_raw = reg.get("skills") if isinstance(reg, dict) else reg
     s_list = list(s_raw.values()) if isinstance(s_raw, dict) else list(s_raw or [])
-    meth_skills = {sk for m in METHODOLOGY_CATALOG for sk in (m.get("skills") or [])}
+    meth_skills = {sk for m in active_catalog for sk in (m.get("skills") or [])}
     spec_skills = {sk for sp in SPECIALIST_REGISTRY_BY_ID.values() for sk in (sp.get("required_skills") or [])}
     ref_skills = meth_skills | spec_skills
 
     loaded_native_skills: set[str] = set()
     if scan_history:
-        for rr in (Path.home() / "strix_runs", STRIX_HOME / "strix_runs"):
+        for rr in ((__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "strix_runs"), STRIX_HOME / "strix_runs"):
             if not rr.is_dir():
                 continue
             for d in rr.iterdir():
@@ -1386,12 +1521,20 @@ def build_complete_coverage_inventory(*, scan_history: bool = True) -> dict[str,
     return {
         "generated_at": utc_now(),
         "methodologies": {
-            "total": len(METHODOLOGY_CATALOG),
+            "total": len(active_catalog),
             "bound_to_registered_handlers": len(meth_with_handler),
             "missing_handler": meth_without_handler,
+            "core_total": len(METHODOLOGY_CATALOG),
+            "extended_total": len(EXTENDED_METHODOLOGY_CATALOG),
+            "mobile_masvs_total": len(EXTENDED_MOBILE_METHODOLOGY_CATALOG),
+            "cloud_sast_total": len(EXTENDED_CLOUD_SAST_METHODOLOGY_CATALOG),
+            "full_runtime_total": len(FULL_METHODOLOGY_CATALOG),
+            "extended_bound_to_registered_handlers": len(ext_with_handler),
+            "full_runtime_bound_to_registered_handlers": len(full_with_handler),
+            "extended_included": eff_ext,
             "historically_executed_count": len(hist_exec_meths),
-            "never_executed_historically_count": len(METHODOLOGY_CATALOG) - len(hist_exec_meths),
-            "sample_never_executed": sorted(m["id"] for m in METHODOLOGY_CATALOG if m["id"] not in hist_exec_meths)[:25],
+            "never_executed_historically_count": len(active_catalog) - len(hist_exec_meths),
+            "sample_never_executed": sorted(m["id"] for m in active_catalog if m["id"] not in hist_exec_meths)[:25],
         },
         "skills": {
             "total_registered": len(s_list),
@@ -1423,11 +1566,26 @@ def build_complete_coverage_inventory(*, scan_history: bool = True) -> dict[str,
             "host_safe_wrappers": len(ADAPTER_SCHEMAS),
             "verified_working_on_host": sum(1 for t in ((load_cached_tool_health() or {}).get("tools") or []) if t.get("operational_status") == "working"),
         },
+        "phase49_1_dynamic_reasoning": {
+            "cli_tool_engine_module": "nexus/cli_tool_engine.py",
+            "dynamic_tool_knowledge_module": "nexus/dynamic_tool_knowledge.py",
+            "dynamic_reasoning_engine_module": "nexus/dynamic_reasoning_engine.py",
+            "centralized_cli_tools_registered": 81,
+            "standards_covered_count": 12,
+            "standards_mapped_methodologies": 204,
+            "coverage_states_supported": 8,
+            "completion_states_supported": 7,
+            "failure_classifications_supported": 13,
+            "section18_specialists_integrated": sum(
+                1 for s in SPECIALIST_REGISTRY_BY_ID.values()
+                if "evidence-driven security assessment specialist" in str(s.get("runtime_agent_instructions") or "")
+            ),
+        },
         "knowledge_repositories": kb_summary,
         "disconnected_components_summary": [
             f"{len(never_loaded_skills)}/{len(s_list)} registered skills are neither referenced in METHODOLOGY_CATALOG/SPECIALIST_REGISTRY nor loaded in historical native runs (routed only via keyword skill_selector).",
             f"{spec_audit['historically_unobserved_count']}/62 specialist definitions (primarily Level-2 subagents + conditional cloud/supply-chain teams) were never instantiated in historical native runs.",
-            f"{len(METHODOLOGY_CATALOG) - len(hist_exec_meths)}/180 cataloged methodologies have no historical native execution record (either surface-conditional, prerequisite-blocked, or terminated before dispatch).",
+            f"{len(active_catalog) - len(hist_exec_meths)}/{len(active_catalog)} cataloged methodologies have no historical native execution record (either surface-conditional, prerequisite-blocked, or terminated before dispatch).",
             "11/12 intelligence engines execute on-demand via MCP/hook calls; redstack/hacktricks/nuclei/semgrep KB rows are indexed & searchable but had 0 direct MCP calls in recent native strix.real runs unless prompted via task_planner.",
         ],
     }

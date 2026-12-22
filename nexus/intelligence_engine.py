@@ -6,11 +6,10 @@ Upgrades application understanding, 10-state finding lifecycle, 7-dimension vali
 8-rule false-positive reduction, evidence-based CVSS v3.1/VRT severity calibration,
 cross-run intelligence memory diffing, MCP/VRT knowledge attribution, and Control Center
 intelligence visibility — strictly preserving the Native-First architecture where
-`$STRIX_HOME/bin/strix.real` remains the sole authoritative execution engine.
+`$STRIX_CTF_HOME/bin/strix.real` remains the sole authoritative execution engine.
 """
 
 from __future__ import annotations
-import os
 
 import datetime
 import hashlib
@@ -22,7 +21,7 @@ from typing import Any
 from enterprise.safety import ScopeManifest, is_in_scope, redact_sensitive
 from enterprise.state import AssessmentStateStore, utc_now
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent)
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 MCP_TELEMETRY_LOG = STRIX_HOME / "logs" / "mcp_telemetry.jsonl"
 
 # ==============================================================================

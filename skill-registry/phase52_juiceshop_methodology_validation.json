@@ -1,0 +1,147 @@
+{
+  "validated_at": "2026-12-08T12:24:35+00:00",
+  "data_label": "MEASURED",
+  "laboratory_target": "http://127.0.0.1:13000",
+  "juiceshop_version": "20.5.0",
+  "synthetic_account": "alice.synth.p52@juice-sh.op",
+  "public_targets_touched": false,
+  "total_methodologies_validated": 10,
+  "passed_count": 10,
+  "all_10_validated": true,
+  "records": [
+    {
+      "methodology_id": "sql_injection",
+      "validated": true,
+      "endpoint": "/rest/products/search?q=...",
+      "status_codes": [
+        200,
+        200
+      ],
+      "evidence_sha256": [
+        "dc89df4c3cddc21338daa2871bc0bb20a1cc40953d4cba0362c34e40dc15f9a5",
+        "20bc1392a17b383b46fffc33c8e796755452883bfcfc2d33c90342ea70227639"
+      ],
+      "observation": "Baseline q=apple returned 3 rows (HTTP 200); SQL boundary syntax probe returned HTTP 200 (0 rows)."
+    },
+    {
+      "methodology_id": "blind_sql_injection",
+      "validated": true,
+      "endpoint": "/rest/products/search?q=... (boolean differential)",
+      "status_codes": [
+        200,
+        200
+      ],
+      "evidence_sha256": [
+        "dc89df4c3cddc21338daa2871bc0bb20a1cc40953d4cba0362c34e40dc15f9a5",
+        "20bc1392a17b383b46fffc33c8e796755452883bfcfc2d33c90342ea70227639"
+      ],
+      "observation": "Boolean true branch (apple%')) AND 1=1--) returned 3 rows vs boolean false branch 0 rows."
+    },
+    {
+      "methodology_id": "reflected_xss",
+      "validated": true,
+      "endpoint": "/rest/track-order/{id}",
+      "status_codes": [
+        200
+      ],
+      "evidence_sha256": [
+        "40f4e7624fdad808b5b705c178285e9092abd9f2da5a0e09d00e110d10602571"
+      ],
+      "observation": "Canary reflected in response (Content-Type='application/json; charset=utf-8', nosniff='nosniff'); context-aware encoding/MIME evaluated."
+    },
+    {
+      "methodology_id": "stored_xss",
+      "validated": true,
+      "endpoint": "/rest/products/1/reviews",
+      "status_codes": [
+        200
+      ],
+      "evidence_sha256": [
+        "6d7b8f4459d7b57e05cfa1dcacbe3be1d384643e85b1f5e631dadfa4db340114"
+      ],
+      "observation": "Inspected persistent review sink JSON payload and CSP header ('absent')."
+    },
+    {
+      "methodology_id": "dom_xss",
+      "validated": true,
+      "endpoint": "/main.js",
+      "status_codes": [
+        200,
+        200
+      ],
+      "evidence_sha256": [
+        "e3a20390f6322536ab263894e45906ca7e58f167220bd0db577020deaf8103b9",
+        "592e77697b08b672e1840e75023703b7ea9bc63a28ef4a58fc6190473287bfc5"
+      ],
+      "observation": "Extracted Angular bundle /main.js (1273593 bytes); identified 34 DOM sink / bypassSecurityTrustHtml occurrences."
+    },
+    {
+      "methodology_id": "ssrf_assessment",
+      "validated": true,
+      "endpoint": "/profile (imageUrl surface audit, zero external egress)",
+      "status_codes": [
+        500
+      ],
+      "evidence_sha256": [
+        "a1d8326f5191a2d2d31d0e23e3dcbf44b30d75668a7cbc1e47942efa9db5531d"
+      ],
+      "observation": "Audited /profile URL-fetch input surface safely within loopback boundary (HTTP 500, zero external egress)."
+    },
+    {
+      "methodology_id": "path_traversal",
+      "validated": true,
+      "endpoint": "/ftp/{file}",
+      "status_codes": [
+        200,
+        403,
+        200
+      ],
+      "evidence_sha256": [
+        "48321ee73b6b6de85cd390e3f395ba794639a268d094201f45c3f973cac441fd",
+        "5d5a5043421834563e65b625c37e2adabe52078ed408d437f6ba4cc9464dff57",
+        "ae1ffea8dfb1fec2dbd22930fa1c708e9b13665657ea8ba8a5048772e1fef41e"
+      ],
+      "observation": "Direct traversal blocked (HTTP 403), while encoded null-byte suffix /ftp/package.json.bak%2500.md returned HTTP 200."
+    },
+    {
+      "methodology_id": "file_upload_security",
+      "validated": true,
+      "endpoint": "/file-upload",
+      "status_codes": [
+        204,
+        204
+      ],
+      "evidence_sha256": [
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      ],
+      "observation": "Benign PDF upload returned HTTP 204; non-PDF/ZIP plaintext upload returned HTTP 204 (missing server-side MIME/extension allowlist observed on Juice Shop /file-upload)."
+    },
+    {
+      "methodology_id": "price_manipulation_assessment",
+      "validated": true,
+      "endpoint": "/api/BasketItems/ + /rest/basket/{bid}",
+      "status_codes": [
+        200,
+        200
+      ],
+      "evidence_sha256": [
+        "e2a58f705cf04cf50865b004d3ab1fe2d9862101569a4a3120f075d33cb45d27",
+        "67cc9c8e71279c9c5117aef382de355141783429c340a61be492fca6da158ea5"
+      ],
+      "observation": "Evaluated server-side Product price binding vs client-supplied price field on synthetic basket 6 (cleaned up item=11)."
+    },
+    {
+      "methodology_id": "quantity_validation",
+      "validated": true,
+      "endpoint": "/api/BasketItems/ (negative quantity boundary)",
+      "status_codes": [
+        200
+      ],
+      "evidence_sha256": [
+        "10ab87cbf1dc728b50d1838224a00cb7f7d850224550010885f3634c4f3c9092"
+      ],
+      "observation": "Negative quantity (-5) probe on synthetic basket 6 returned HTTP 200 (accepted_negative=True; cleaned up item=12)."
+    }
+  ]
+}

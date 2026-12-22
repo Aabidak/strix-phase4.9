@@ -3,7 +3,7 @@
 STRIX GAP-B Docker Engine Policy Controller (`nexus/docker_egress_controller.py`).
 
 Local Unix-socket Docker Engine API policy proxy wired via `DOCKER_HOST=unix://...`
-for compiled `$STRIX_HOME/bin/strix.real` and ALL child/adapter containers.
+for compiled `$STRIX_CTF_HOME/bin/strix.real` and ALL child/adapter containers.
 
 Enforces deterministically at the Docker Engine API boundary (NOT env-var-only!):
   1. On EVERY `POST /.../containers/create`:
@@ -13,7 +13,7 @@ Enforces deterministically at the Docker Engine API boundary (NOT env-var-only!)
          from `CapAdd`, and forces `Privileged = False`.
        - Bind-mounts host `egress_guard.py` Unix socket dir -> `/run/strix-egress`,
          per-container Caido Unix dir -> `/run/strix-caido`, and read-only
-         `$STRIX_HOME/sandbox/strix-enforced-entrypoint.sh`.
+         `$STRIX_CTF_HOME/sandbox/strix-enforced-entrypoint.sh`.
        - Wraps container `Entrypoint`+`Cmd` through `/usr/local/bin/strix-enforced-entrypoint.sh`
          so ONLY `127.0.0.1:18080 -> /run/strix-egress/egress.sock -> host egress_guard.py`
          can exit the `--network none` container.
@@ -51,15 +51,15 @@ import urllib.parse
 from pathlib import Path
 from typing import Any
 
-STRIX_ROOT = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
+STRIX_ROOT = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 if str(STRIX_ROOT) not in sys.path:
     sys.path.insert(0, str(STRIX_ROOT))
 
 from enterprise.safety import check_emergency_stop
 
-ENFORCED_ENTRYPOINT_HOST = Path(str(Path(os.environ.get("STRIX_HOME") or Path.home() / ".strix-phase49") / "sandbox/strix-enforced-entrypoint.sh"))
+ENFORCED_ENTRYPOINT_HOST = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "sandbox/strix-enforced-entrypoint.sh")
 ENFORCED_ENTRYPOINT_CONT = "/usr/local/bin/strix-enforced-entrypoint.sh"
-PROXY_BIN_HOST = Path(str(Path(os.environ.get("STRIX_HOME") or Path.home() / ".strix-phase49") / "sandbox/proxy-bin"))
+PROXY_BIN_HOST = (__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "sandbox/proxy-bin")
 PROXY_BIN_CONT = "/run/strix-proxy-bin"
 DEFAULT_SANDBOX_PATH = "/home/pentester/go/bin:/home/pentester/.local/bin:/home/pentester/.npm-global/bin:/app/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 REAL_DOCKER_SOCK = "/var/run/docker.sock"
@@ -168,9 +168,9 @@ def _read_full_body(sock: socket.socket, hdr_map: dict[str, str], leftover: byte
 def _docker_raw_call(real_sock: str, method: str, path: str, body: bytes = b"") -> tuple[int, dict[str, str], bytes]:
     """Perform a single internal HTTP/1.1 call against the real Docker Unix socket."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(15)
-    s.connect(real_sock)
     try:
+        s.settimeout(15)
+        s.connect(real_sock)
         req = (
             f"{method} {path} HTTP/1.1\r\n"
             f"Host: docker\r\n"
@@ -297,10 +297,48 @@ class DockerEgressController:
             else:
                 eff_net = "bridge"
         self.network_mode = eff_net
+        # Extract strictly authorized loopback ports when target is host 127.0.0.1/localhost/::1
+        # so the sandbox container can bridge 127.0.0.2:<port> -> 127.0.0.1:18080 (egress_guard -> host 127.0.0.1:<port>)
+        # allowing Caido, Playwright browser, curl, and raw-socket tools to reach loopback-only services with ZERO 502s.
+        _lb_ports: list[int] = []
+        try:
+            _mf_dict: dict[str, Any] = {}
+            for _cand_mf in (
+                (self.project_dir / "runs" / self.run_id / "scope_manifest.json") if self.run_id else None,
+                self.project_dir / "scope_manifest.json",
+            ):
+                if _cand_mf is not None and _cand_mf.is_file():
+                    _md = json.loads(_cand_mf.read_text(encoding="utf-8", errors="ignore"))
+                    _mf_dict = (_md.get("manifest") if isinstance(_md.get("manifest"), dict) else _md) or {}
+                    if _mf_dict:
+                        break
+            _prim_lb = str(_mf_dict.get("primary_domain") or "").strip().lower().strip("[]")
+            _cli_lb = str(_mf_dict.get("cli_target") or _mf_dict.get("seed_url") or os.environ.get("STRIX_CLI_TARGET", "") or "").strip()
+            _p_lb = urllib.parse.urlparse(_cli_lb) if _cli_lb.startswith(("http://", "https://")) else None
+            _cli_h_lb = ((_p_lb.hostname or "").lower().strip("[]") if _p_lb else "")
+            if _prim_lb in ("127.0.0.1", "localhost", "::1") or _cli_h_lb in ("127.0.0.1", "localhost", "::1"):
+                _cand_ports: list[int] = []
+                if _mf_dict.get("strict_port"):
+                    _cand_ports.append(int(_mf_dict["strict_port"]))
+                if _p_lb is not None:
+                    _cand_ports.append(int(_p_lb.port or (443 if _p_lb.scheme.lower() == "https" else 80)))
+                for _ap in (_mf_dict.get("approved_ports") or []):
+                    try:
+                        _cand_ports.append(int(_ap))
+                    except Exception:
+                        pass
+                for _pt in _cand_ports:
+                    if 1 <= _pt <= 65535 and _pt not in (18080, 48080) and _pt not in _lb_ports:
+                        _lb_ports.append(_pt)
+                        if len(_lb_ports) >= 12:
+                            break
+        except Exception:
+            _lb_ports = []
+        self.loopback_relay_ports: list[int] = _lb_ports
         self.log_path = self.project_dir / "logs" / "docker_egress_controller.jsonl"
         self._caido_root = Path(tempfile.mkdtemp(prefix="strix_caido_bridges_"))
         try:
-            os.chmod(self._caido_root, 0o755)
+            os.chmod(self._caido_root, 0o700)
         except OSError:
             pass
 
@@ -579,6 +617,8 @@ class DockerEgressController:
                 "NO_PROXY=localhost,127.0.0.1,::1",
                 "no_proxy=localhost,127.0.0.1,::1",
             ])
+            if self.loopback_relay_ports:
+                env_list.append("STRIX_LOOPBACK_RELAY_PORTS=" + ",".join(str(p) for p in self.loopback_relay_ports))
         else:
             _disable_proxy_val = "1" if (self.caido_mode == "passthrough" or orig_disable_proxy == "1") else "0"
             _no_proxy_val = "localhost,127.0.0.1,::1" if is_bridge_mode else ""

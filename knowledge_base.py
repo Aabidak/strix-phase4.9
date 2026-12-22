@@ -26,7 +26,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
-STRIX_DIR = Path(os.environ.get("STRIX_HOME") or (Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox") else Path(__file__).resolve().parent))
+STRIX_DIR = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent)))
 SOURCES_DIR = STRIX_DIR / "skill-sources"
 THREAT_CATALOGS_DIR = STRIX_DIR / "threat-models" / "catalogs"
 SKILLS_DIR = STRIX_DIR / "skills"
@@ -39,10 +39,21 @@ DOMAINS = (
     "web_application_security",
     "api_security",
     "authentication",
+    "identity_ad_authentication",
     "authorization",
     "business_logic",
     "infrastructure",
+    "network_transport_security",
+    "endpoint_edr_hardening",
     "cloud_security",
+    "container_kubernetes_iac",
+    "supply_chain_devsecops",
+    "ai_llm_security",
+    "soc_detection_siem",
+    "dfir_forensics",
+    "cryptography_pki",
+    "mobile_iot_firmware",
+    "grc_compliance_privacy",
     "vulnerability_research",
     "offensive_validation",
     "attack_path_analysis",
@@ -461,7 +472,7 @@ def build_kb() -> dict[str, Any]:
     if vrt_json.is_file():
         try:
             sys.path.insert(0, str(STRIX_DIR))
-            from bugbounty.program_profile import load_bugcrowd_vrt_entries
+            from strix_paths import load_optional_module; _bb = load_optional_module('bugbounty.program_profile'); load_bugcrowd_vrt_entries = getattr(_bb, 'load_bugcrowd_vrt_entries', lambda: [])
             vrt_entries = load_bugcrowd_vrt_entries()
             vrt_pinned_ver = _git_short_rev(vrt_dir, "2026-07-08")
             for ve in vrt_entries:
@@ -978,94 +989,99 @@ def search_kb(
     if not or_q:
         return []
     and_q = _safe_fts_query(query, mode="and")
-    conn = sqlite3.connect(str(KB_DB))
+    conn = sqlite3.connect(f"file:{KB_DB}?mode=ro", uri=True, timeout=5.0)
     conn.row_factory = sqlite3.Row
+    try:
+        def _run_fts(fts_expr: str, lim: int) -> list[dict[str, Any]]:
+            sql = """
+                SELECT d.doc_key, d.content_hash, d.title, d.domain, d.kind, d.external_id,
+                       d.source_repo, d.source_url, d.source_version, d.source_path,
+                       d.license, d.trust_level, d.indexed_at,
+                       snippet(docs_fts, 4, '[', ']', '...', 32) AS snippet,
+                       bm25(docs_fts, 6.0, 8.0, 2.0, 1.5, 1.0) AS rank
+                FROM docs_fts
+                JOIN docs d ON d.id = docs_fts.rowid
+                WHERE docs_fts MATCH ?
+            """
+            params: list[Any] = [fts_expr]
+            if domain:
+                sql += " AND d.domain = ?"
+                params.append(domain)
+            if kind:
+                sql += " AND d.kind = ?"
+                params.append(kind)
+            if source_repo:
+                sql += " AND lower(d.source_repo) LIKE ?"
+                params.append(f"%{source_repo.strip().lower()}%")
+            sql += " ORDER BY rank LIMIT ?"
+            params.append(lim)
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
-    def _run_fts(fts_expr: str, lim: int) -> list[dict[str, Any]]:
-        sql = """
-            SELECT d.doc_key, d.content_hash, d.title, d.domain, d.kind, d.external_id,
-                   d.source_repo, d.source_url, d.source_version, d.source_path,
-                   d.license, d.trust_level, d.indexed_at,
-                   snippet(docs_fts, 4, '[', ']', '...', 32) AS snippet,
-                   bm25(docs_fts, 6.0, 8.0, 2.0, 1.5, 1.0) AS rank
-            FROM docs_fts
-            JOIN docs d ON d.id = docs_fts.rowid
-            WHERE docs_fts MATCH ?
-        """
-        params: list[Any] = [fts_expr]
-        if domain:
-            sql += " AND d.domain = ?"
-            params.append(domain)
-        if kind:
-            sql += " AND d.kind = ?"
-            params.append(kind)
-        if source_repo:
-            sql += " AND lower(d.source_repo) LIKE ?"
-            params.append(f"%{source_repo.strip().lower()}%")
-        sql += " ORDER BY rank LIMIT ?"
-        params.append(lim)
-        return [dict(r) for r in conn.execute(sql, params).fetchall()]
-
-    rows: list[dict[str, Any]] = []
-    seen_keys: set[str] = set()
-    if and_q:
-        for r in _run_fts(and_q, limit):
-            seen_keys.add(r["doc_key"])
-            rows.append(r)
-    if len(rows) < limit:
-        for r in _run_fts(or_q, limit * 2):
-            if r["doc_key"] not in seen_keys:
+        rows: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+        if and_q:
+            for r in _run_fts(and_q, limit):
                 seen_keys.add(r["doc_key"])
                 rows.append(r)
-                if len(rows) >= limit:
-                    break
-    conn.close()
-    return rows
+        if len(rows) < limit:
+            for r in _run_fts(or_q, limit * 2):
+                if r["doc_key"] not in seen_keys:
+                    seen_keys.add(r["doc_key"])
+                    rows.append(r)
+                    if len(rows) >= limit:
+                        break
+        return rows
+    finally:
+        conn.close()
 
 
 def list_sources() -> list[dict[str, Any]]:
     if not KB_DB.is_file():
         return []
-    conn = sqlite3.connect(str(KB_DB))
+    conn = sqlite3.connect(f"file:{KB_DB}?mode=ro", uri=True, timeout=5.0)
     conn.row_factory = sqlite3.Row
-    rows = [
-        dict(r)
-        for r in conn.execute(
-            """
-            SELECT source_repo, COUNT(*) AS doc_count,
-                   MIN(license) AS license, MIN(source_version) AS source_version
-            FROM docs
-            GROUP BY source_repo
-            ORDER BY doc_count DESC
-            """
-        ).fetchall()
-    ]
-    conn.close()
-    return rows
+    try:
+        return [
+            dict(r)
+            for r in conn.execute(
+                """
+                SELECT source_repo, COUNT(*) AS doc_count,
+                       MIN(license) AS license, MIN(source_version) AS source_version
+                FROM docs
+                GROUP BY source_repo
+                ORDER BY doc_count DESC
+                """
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
 
 
 def lookup_external_id(ext_id: str) -> list[dict[str, Any]]:
     if not KB_DB.is_file():
         return []
-    conn = sqlite3.connect(str(KB_DB))
+    conn = sqlite3.connect(f"file:{KB_DB}?mode=ro", uri=True, timeout=5.0)
     conn.row_factory = sqlite3.Row
-    rows = [
-        dict(r)
-        for r in conn.execute(
-            "SELECT doc_key, content_hash, title, domain, kind, external_id, source_repo, source_url, source_version, source_path, license, trust_level, indexed_at, substr(body, 1, 1800) AS body FROM docs WHERE upper(external_id) = upper(?) LIMIT 5",
-            (ext_id.strip(),),
-        ).fetchall()
-    ]
-    conn.close()
-    return rows
+    try:
+        return [
+            dict(r)
+            for r in conn.execute(
+                "SELECT doc_key, content_hash, title, domain, kind, external_id, source_repo, source_url, source_version, source_path, license, trust_level, indexed_at, substr(body, 1, 1800) AS body FROM docs WHERE upper(external_id) = upper(?) LIMIT 5",
+                (ext_id.strip(),),
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
 
 
 def get_stats() -> dict[str, Any]:
     if not KB_DB.is_file():
         return {"error": "KB not built"}
-    conn = sqlite3.connect(str(KB_DB))
-    meta = dict(conn.execute("SELECT k, v FROM kb_meta").fetchall())
-    conn.close()
+    conn = sqlite3.connect(f"file:{KB_DB}?mode=ro", uri=True, timeout=5.0)
+    try:
+        meta = dict(conn.execute("SELECT k, v FROM kb_meta").fetchall())
+    finally:
+        conn.close()
     st = json.loads(meta.get("stats", "{}"))
     st["built_at"] = meta.get("built_at", "")
     st["db_path"] = str(KB_DB)

@@ -1766,3 +1766,43 @@ def correlate_multi_file_secrets(artifact_paths: list[str]) -> list[tuple[str, s
                 except Exception:
                     pass
     return out_blobs
+
+
+# Convenience re-exports from `intelligence.category_analyzers` (optional guarded load)
+try:
+    from intelligence.category_analyzers import (
+        analyze_aes_with_companion_keys,
+        analyze_apk_or_dex,
+        analyze_crash_dump_and_cyclic,
+        analyze_crypto_artifacts,
+        analyze_elf_capstone_xor,
+        analyze_forensics_or_stego_artifact,
+        analyze_misc_artifact,
+        analyze_pcap_deep,
+        analyze_pyc_bytecode,
+        analyze_re_artifact,
+        analyze_rsa_suite,
+        analyze_wav_lsb_and_morse,
+        audit_cloud_container_config,
+        carve_raw_disk_magic,
+        carve_sqlite_and_wal,
+        convert_exif_gps_and_correlate,
+        decode_baconian,
+        decode_base58,
+        decode_polybius,
+        decrypt_affine,
+        decrypt_columnar_transposition,
+        dh_bsgs,
+        inspect_ooxml_or_zip_metadata,
+        inspect_pdf_deep,
+        inspect_png_ihdr_and_lsb,
+        interpret_brainfuck_ook,
+        parse_java_class,
+        parse_wasm_module,
+        recover_lcg_params,
+        scan_git_repository,
+        solve_modular_crt,
+        solve_modular_polynomial,
+    )
+except Exception:
+    pass

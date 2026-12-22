@@ -86,7 +86,7 @@ def archive_finding_evidence(
     burpai_counts: dict[str, int] = {"cookies_stripped": 0, "tokens_redacted": 0, "hosts_anonymized": 0}
     tripwire_audit: dict[str, Any] | None = None
     try:
-        from nexus.burp_ai_passive_intel import HttpPrivacyRedactor, PrivacyMode, SecretTripwire
+        from nexus.burp_ai_passive_intel import SECRET_SHAPES, HttpPrivacyRedactor, PrivacyMode, SecretTripwire
 
         b_red = HttpPrivacyRedactor.apply(redacted, PrivacyMode.BALANCED)
         redacted = str(b_red.get("redacted_text") or redacted)
@@ -94,6 +94,9 @@ def archive_finding_evidence(
         tw = SecretTripwire.scan(redacted)
         if tw.matched:
             tripwire_audit = SecretTripwire.build_no_leak_audit_payload(tw, path="evidence_archiver", session_id=eff_run_id or "none")
+            # Actively scrub surviving secret shapes before persisting to disk (`ENT-04`)
+            for _lbl, _rx in SECRET_SHAPES:
+                redacted = _rx.sub("[TRIPWIRE_QUARANTINED_SECRET]", redacted)
     except Exception:
         pass
 
@@ -143,3 +146,25 @@ def inspect_evidence_artifact_defensively(
     from nexus.phase49_defensive_integrations import inspect_artifact_safely
 
     return inspect_artifact_safely(artifact_data, filename=filename, invocation_context=invocation_context)
+
+
+def archive_unified_evidence_contract(
+    store: AssessmentStateStore,
+    record: Any,
+    *,
+    phase_id: str = "validation_evidence",
+    target: str = "",
+    endpoint: str = "/",
+    http_method: str = "",
+) -> dict[str, Any]:
+    """Validate and persist a Phase 6.4.1-V 18-field UnifiedEvidenceRecord into `store`."""
+    from nexus.evidence_contract import persist_unified_evidence_to_store
+
+    return persist_unified_evidence_to_store(
+        store,
+        record,
+        phase_id=phase_id,
+        target=target,
+        endpoint=endpoint,
+        http_method=http_method,
+    )

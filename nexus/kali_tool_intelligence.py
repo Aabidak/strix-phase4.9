@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
 STRIX — Dynamic Kali Tool Intelligence & Finding-Driven Deep Investigation Engine
-(`$STRIX_HOME/nexus/kali_tool_intelligence.py`).
+(`$STRIX_CTF_HOME/nexus/kali_tool_intelligence.py`).
 
-Preserves STRIX's Native-First architecture (`$STRIX_HOME/bin/strix.real` remains
+Preserves STRIX's Native-First architecture (`$STRIX_CTF_HOME/bin/strix.real` remains
 the sole authoritative orchestrator) while turning the installed Kali Linux environment
 into a live, dynamically discovered, evidence-driven security research toolkit:
 
@@ -49,8 +49,8 @@ from nexus.config_manager import load_config
 from nexus.methodology_catalog import METHODOLOGY_BY_ID
 from nexus.tool_registry import ADAPTER_SCHEMAS, _isolated_env
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
-INVENTORY_CACHE_PATH = STRIX_HOME / "skill-registry" / "kali_tool_inventory.json"
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
+INVENTORY_CACHE_PATH = STRIX_HOME / "run" / "kali_tool_inventory.json"
 INSTALL_AUDIT_LOG = STRIX_HOME / "logs" / "tool_install_audit.jsonl"
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -382,7 +382,7 @@ KALI_TOOL_SIGNATURES: dict[str, dict[str, Any]] = {
         "capabilities": ["xss_analysis", "parameter_reflection_check"],
         "input_formats": ["url", "url_list"],
         "output_formats": ["json", "text"],
-        "version_args": ["version"],
+        "version_args": ["--help"],
         "approval_level": "intrusive",
         "apt_package": "dalfox",
         "dependencies": [],
@@ -643,6 +643,1222 @@ KALI_TOOL_SIGNATURES: dict[str, dict[str, Any]] = {
         "apt_package": "git",
         "dependencies": [],
     },
+    # 15. Extended High-Signal Recon, API, GraphQL, JS, Cloud & Verification Tools
+    "interactsh-client": {
+        "categories": ["vulnerability_scanning", "web_application"],
+        "capabilities": ["oob_verification", "blind_ssrf_confirm", "oast_telemetry"],
+        "input_formats": ["oast_server"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-version"],
+        "approval_level": "read_only",
+        "apt_package": "interactsh-client",
+        "dependencies": ["network"],
+    },
+    "schemathesis": {
+        "categories": ["api_security", "web_application"],
+        "capabilities": ["openapi_schema_audit", "graphql_schema_audit", "property_based_api_testing"],
+        "input_formats": ["openapi_spec", "url"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "active_authorized",
+        "apt_package": "schemathesis",
+        "dependencies": ["python3"],
+    },
+    "grpcurl": {
+        "categories": ["api_security"],
+        "capabilities": ["grpc_reflection", "grpc_service_enum"],
+        "input_formats": ["host_port", "proto"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-version"],
+        "approval_level": "read_only",
+        "apt_package": "",
+        "dependencies": ["network"],
+    },
+    "graphql-cop": {
+        "categories": ["api_security"],
+        "capabilities": ["graphql_audit", "introspection_check", "batching_check"],
+        "input_formats": ["url"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-h"],
+        "approval_level": "active_authorized",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "clairvoyance": {
+        "categories": ["api_security"],
+        "capabilities": ["graphql_schema_audit", "field_suggestion_check"],
+        "input_formats": ["url"],
+        "output_formats": ["json"],
+        "version_args": ["--help"],
+        "approval_level": "active_authorized",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "wscat": {
+        "categories": ["api_security", "web_application"],
+        "capabilities": ["websocket_inspection", "cswsh_check"],
+        "input_formats": ["ws_url"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "active_authorized",
+        "apt_package": "",
+        "dependencies": ["nodejs"],
+    },
+    "mitmdump": {
+        "categories": ["auth_session", "api_security"],
+        "capabilities": ["http_proxy_capture", "session_diff_replay"],
+        "input_formats": ["http_flow"],
+        "output_formats": ["flow", "text"],
+        "version_args": ["--version"],
+        "approval_level": "read_only",
+        "apt_package": "mitmproxy",
+        "dependencies": ["python3"],
+    },
+    "xnLinkFinder": {
+        "categories": ["javascript_analysis", "http_probing_crawling"],
+        "capabilities": ["js_endpoint_extraction", "parameter_discovery", "link_discovery"],
+        "input_formats": ["url", "local_dir"],
+        "output_formats": ["text"],
+        "version_args": ["--help"],
+        "approval_level": "read_only",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "sourcemapper": {
+        "categories": ["javascript_analysis", "source_code_analysis"],
+        "capabilities": ["sourcemap_unpacking", "frontend_source_audit"],
+        "input_formats": ["url", "local_file"],
+        "output_formats": ["local_dir"],
+        "version_args": ["-h"],
+        "approval_level": "read_only",
+        "apt_package": "",
+        "dependencies": [],
+    },
+    "mantra": {
+        "categories": ["javascript_analysis", "source_code_analysis"],
+        "capabilities": ["js_secret_detection", "api_key_audit"],
+        "input_formats": ["url_list"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "read_only",
+        "apt_package": "",
+        "dependencies": [],
+    },
+    "retire": {
+        "categories": ["javascript_analysis", "dependency_container"],
+        "capabilities": ["js_library_cve_audit", "sca_vuln_scan"],
+        "input_formats": ["local_dir"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": ["nodejs"],
+    },
+    "git-dumper": {
+        "categories": ["source_code_analysis", "web_application"],
+        "capabilities": ["exposed_git_audit"],
+        "input_formats": ["url"],
+        "output_formats": ["local_dir"],
+        "version_args": ["--help"],
+        "approval_level": "active_authorized",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "kxss": {
+        "categories": ["web_application"],
+        "capabilities": ["reflected_char_probe", "xss_triage"],
+        "input_formats": ["url_list"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "active_authorized",
+        "apt_package": "",
+        "dependencies": ["network"],
+    },
+    "corsy": {
+        "categories": ["web_application"],
+        "capabilities": ["cors_posture_audit"],
+        "input_formats": ["url", "url_list"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-h"],
+        "approval_level": "read_only",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "wcvs": {
+        "categories": ["web_application"],
+        "capabilities": ["web_cache_audit", "cache_deception_check"],
+        "input_formats": ["url"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--help"],
+        "approval_level": "active_authorized",
+        "apt_package": "",
+        "dependencies": ["network"],
+    },
+    "nomore403": {
+        "categories": ["web_application", "auth_session"],
+        "capabilities": ["access_control_header_audit", "proxy_normalization_check"],
+        "input_formats": ["url"],
+        "output_formats": ["text"],
+        "version_args": ["--help"],
+        "approval_level": "active_authorized",
+        "apt_package": "",
+        "dependencies": ["network"],
+    },
+    "crlfuzz": {
+        "categories": ["web_application"],
+        "capabilities": ["crlf_header_audit"],
+        "input_formats": ["url", "url_list"],
+        "output_formats": ["text"],
+        "version_args": ["-V"],
+        "approval_level": "active_authorized",
+        "apt_package": "crlfuzz",
+        "dependencies": ["network"],
+    },
+    "smuggler": {
+        "categories": ["web_application"],
+        "capabilities": ["http_desync_check"],
+        "input_formats": ["url"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "restricted_approval",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "sstimap": {
+        "categories": ["web_application"],
+        "capabilities": ["ssti_detection"],
+        "input_formats": ["url"],
+        "output_formats": ["text"],
+        "version_args": ["--help"],
+        "approval_level": "active_authorized",
+        "apt_package": "sstimap",
+        "dependencies": ["python3"],
+    },
+    "subzy": {
+        "categories": ["dns_subdomain", "reconnaissance_osint"],
+        "capabilities": ["subdomain_takeover_audit"],
+        "input_formats": ["domain_list"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--help"],
+        "approval_level": "read_only",
+        "apt_package": "",
+        "dependencies": ["network"],
+    },
+    "subjack": {
+        "categories": ["dns_subdomain", "reconnaissance_osint"],
+        "capabilities": ["subdomain_takeover_audit"],
+        "input_formats": ["domain_list"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "read_only",
+        "apt_package": "subjack",
+        "dependencies": ["network"],
+    },
+    "alterx": {
+        "categories": ["dns_subdomain", "reconnaissance_osint"],
+        "capabilities": ["subdomain_permutation"],
+        "input_formats": ["domain_list"],
+        "output_formats": ["text"],
+        "version_args": ["-version"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": [],
+    },
+    "puredns": {
+        "categories": ["dns_subdomain"],
+        "capabilities": ["wildcard_filtered_dns_resolve"],
+        "input_formats": ["domain_list"],
+        "output_formats": ["text"],
+        "version_args": ["--help"],
+        "approval_level": "read_only",
+        "apt_package": "",
+        "dependencies": ["network"],
+    },
+    "cdncheck": {
+        "categories": ["reconnaissance_osint", "network_security"],
+        "capabilities": ["cdn_waf_origin_classification"],
+        "input_formats": ["ip_list", "host_list"],
+        "output_formats": ["jsonl", "text"],
+        "version_args": ["-version"],
+        "approval_level": "read_only",
+        "apt_package": "",
+        "dependencies": ["network"],
+    },
+    "asnmap": {
+        "categories": ["reconnaissance_osint", "network_security"],
+        "capabilities": ["asn_cidr_mapping"],
+        "input_formats": ["domain", "ip", "asn"],
+        "output_formats": ["jsonl", "text"],
+        "version_args": ["-version"],
+        "approval_level": "read_only",
+        "apt_package": "",
+        "dependencies": ["network"],
+    },
+    "mapcidr": {
+        "categories": ["network_security", "reconnaissance_osint"],
+        "capabilities": ["cidr_scope_expansion"],
+        "input_formats": ["cidr"],
+        "output_formats": ["text"],
+        "version_args": ["-version"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": [],
+    },
+    "urlfinder": {
+        "categories": ["http_probing_crawling", "reconnaissance_osint"],
+        "capabilities": ["passive_url_discovery"],
+        "input_formats": ["domain"],
+        "output_formats": ["jsonl", "text"],
+        "version_args": ["-version"],
+        "approval_level": "read_only",
+        "apt_package": "",
+        "dependencies": ["network"],
+    },
+    "uro": {
+        "categories": ["http_probing_crawling", "reporting_evidence"],
+        "capabilities": ["url_deduplication", "noise_filtering"],
+        "input_formats": ["url_list"],
+        "output_formats": ["text"],
+        "version_args": ["--help"],
+        "approval_level": "local_static",
+        "apt_package": "uro",
+        "dependencies": ["python3"],
+    },
+    "anew": {
+        "categories": ["reporting_evidence", "http_probing_crawling"],
+        "capabilities": ["line_deduplication", "pipeline_merge"],
+        "input_formats": ["text"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": [],
+    },
+    "gf": {
+        "categories": ["http_probing_crawling", "reporting_evidence"],
+        "capabilities": ["pattern_triage", "param_classification"],
+        "input_formats": ["url_list", "text"],
+        "output_formats": ["text"],
+        "version_args": ["-list"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": [],
+    },
+    "qsreplace": {
+        "categories": ["http_probing_crawling", "web_application"],
+        "capabilities": ["query_param_templating"],
+        "input_formats": ["url_list"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "local_static",
+        "apt_package": "qsreplace",
+        "dependencies": [],
+    },
+    "unfurl": {
+        "categories": ["http_probing_crawling", "reporting_evidence"],
+        "capabilities": ["url_component_extraction"],
+        "input_formats": ["url_list"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": [],
+    },
+    "gowitness": {
+        "categories": ["http_probing_crawling", "reconnaissance_osint"],
+        "capabilities": ["visual_http_triage", "screenshot_capture"],
+        "input_formats": ["url", "url_list"],
+        "output_formats": ["sqlite", "png"],
+        "version_args": ["version"],
+        "approval_level": "read_only",
+        "apt_package": "gowitness",
+        "dependencies": ["chromium"],
+    },
+    "rustscan": {
+        "categories": ["port_service_enum"],
+        "capabilities": ["fast_port_discovery"],
+        "input_formats": ["host", "ip"],
+        "output_formats": ["text", "greppable"],
+        "version_args": ["--version"],
+        "approval_level": "active_authorized",
+        "apt_package": "rustscan",
+        "dependencies": ["nmap"],
+    },
+    "cloud_enum": {
+        "categories": ["reconnaissance_osint", "dependency_container"],
+        "capabilities": ["cloud_storage_posture_audit"],
+        "input_formats": ["keyword"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "read_only",
+        "apt_package": "cloud-enum",
+        "dependencies": ["python3"],
+    },
+    "s3scanner": {
+        "categories": ["reconnaissance_osint", "dependency_container"],
+        "capabilities": ["s3_bucket_acl_audit"],
+        "input_formats": ["bucket_list"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--help"],
+        "approval_level": "read_only",
+        "apt_package": "s3scanner",
+        "dependencies": ["network"],
+    },
+    "zaproxy": {
+        "categories": ["web_application", "vulnerability_scanning"],
+        "capabilities": ["dast_proxy_audit", "openapi_scan"],
+        "input_formats": ["url", "openapi_spec"],
+        "output_formats": ["json", "html"],
+        "version_args": [],
+        "approval_level": "active_authorized",
+        "apt_package": "zaproxy",
+        "dependencies": ["java"],
+    },
+    "ROPgadget": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["static_binary_gadget_audit"],
+        "input_formats": ["local_binary"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "ropgadget",
+        "dependencies": ["python3"],
+    },
+    "ropper": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["static_binary_gadget_audit"],
+        "input_formats": ["local_binary"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "ropper",
+        "dependencies": ["python3"],
+    },
+    # --- Mobile App Testing (Android / iOS / Flutter / React Native / MASVS) ---
+    "jadx": {
+        "categories": ["source_code_analysis", "vulnerability_scanning"],
+        "capabilities": ["android_dex_decompile", "mobile_static_audit"],
+        "input_formats": ["apk", "dex", "aar"],
+        "output_formats": ["java_source", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "jadx",
+        "dependencies": ["java"],
+    },
+    "apktool": {
+        "categories": ["source_code_analysis", "vulnerability_scanning"],
+        "capabilities": ["apk_resource_decode", "manifest_smali_audit"],
+        "input_formats": ["apk"],
+        "output_formats": ["smali", "xml"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "apktool",
+        "dependencies": ["java"],
+    },
+    "smali": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["dalvik_assemble"],
+        "input_formats": ["smali"],
+        "output_formats": ["dex"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "libsmali-java",
+        "dependencies": ["java"],
+    },
+    "baksmali": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["dalvik_disassemble"],
+        "input_formats": ["dex"],
+        "output_formats": ["smali"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "libsmali-java",
+        "dependencies": ["java"],
+    },
+    "aapt": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["apk_manifest_dump", "android_permission_audit"],
+        "input_formats": ["apk"],
+        "output_formats": ["text"],
+        "version_args": ["version"],
+        "approval_level": "local_static",
+        "apt_package": "aapt",
+        "dependencies": [],
+    },
+    "aapt2": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["apk_resource_dump"],
+        "input_formats": ["apk"],
+        "output_formats": ["text"],
+        "version_args": ["version"],
+        "approval_level": "local_static",
+        "apt_package": "aapt",
+        "dependencies": [],
+    },
+    "apksigner": {
+        "categories": ["auth_session", "source_code_analysis"],
+        "capabilities": ["apk_signature_scheme_verify"],
+        "input_formats": ["apk"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "apksigner",
+        "dependencies": ["java"],
+    },
+    "zipalign": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["apk_alignment_verify"],
+        "input_formats": ["apk"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "local_static",
+        "apt_package": "zipalign",
+        "dependencies": [],
+    },
+    "d2j-dex2jar": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["dex_to_jar_conversion"],
+        "input_formats": ["dex", "apk"],
+        "output_formats": ["jar"],
+        "version_args": ["--help"],
+        "approval_level": "local_static",
+        "apt_package": "dex2jar",
+        "dependencies": ["java"],
+    },
+    "quark": {
+        "categories": ["source_code_analysis", "vulnerability_scanning"],
+        "capabilities": ["android_behavioral_bytecode_audit"],
+        "input_formats": ["apk"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "quark-engine",
+        "dependencies": ["python3"],
+    },
+    "apkleaks": {
+        "categories": ["source_code_analysis", "reconnaissance_osint"],
+        "capabilities": ["apk_secret_uri_extraction"],
+        "input_formats": ["apk"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": ["python3", "jadx"],
+    },
+    "apkid": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["apk_packer_compiler_fingerprint"],
+        "input_formats": ["apk", "dex"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "bundletool": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["android_aab_inspection"],
+        "input_formats": ["aab"],
+        "output_formats": ["text"],
+        "version_args": ["version"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": ["java"],
+    },
+    "androguard": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["axml_dex_structural_analysis"],
+        "input_formats": ["apk", "dex", "axml"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "mobsfscan": {
+        "categories": ["source_code_analysis", "vulnerability_scanning"],
+        "capabilities": ["mobile_source_sast", "masvs_pattern_audit"],
+        "input_formats": ["local_repo"],
+        "output_formats": ["json", "sarif", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "frida": {
+        "categories": ["vulnerability_scanning", "auth_session"],
+        "capabilities": ["mobile_dynamic_instrumentation"],
+        "input_formats": ["process", "package_id"],
+        "output_formats": ["text", "json"],
+        "version_args": ["--version"],
+        "approval_level": "active_authorized",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "frida-ps": {
+        "categories": ["reconnaissance_osint"],
+        "capabilities": ["mobile_process_enumeration"],
+        "input_formats": ["device"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "active_authorized",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "objection": {
+        "categories": ["vulnerability_scanning", "auth_session"],
+        "capabilities": ["frida_runtime_exploration"],
+        "input_formats": ["package_id"],
+        "output_formats": ["text"],
+        "version_args": ["version"],
+        "approval_level": "active_authorized",
+        "apt_package": "",
+        "dependencies": ["python3", "frida"],
+    },
+    "adb": {
+        "categories": ["reconnaissance_osint", "vulnerability_scanning"],
+        "capabilities": ["android_debug_bridge_audit"],
+        "input_formats": ["device"],
+        "output_formats": ["text"],
+        "version_args": ["version"],
+        "approval_level": "active_authorized",
+        "apt_package": "adb",
+        "dependencies": [],
+    },
+    "keytool": {
+        "categories": ["auth_session", "source_code_analysis"],
+        "capabilities": ["apk_cert_keystore_inspect"],
+        "input_formats": ["keystore", "pem", "rsa"],
+        "output_formats": ["text"],
+        "version_args": ["-help"],
+        "approval_level": "local_static",
+        "apt_package": "openjdk-21-jre-headless",
+        "dependencies": ["java"],
+    },
+    # --- Web / CMS / Secrets Additions ---
+    "joomscan": {
+        "categories": ["web_application", "vulnerability_scanning"],
+        "capabilities": ["joomla_cms_fingerprint", "component_vuln_audit"],
+        "input_formats": ["url"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "active_authorized",
+        "apt_package": "joomscan",
+        "dependencies": ["network"],
+    },
+    "DumpsterDiver": {
+        "categories": ["source_code_analysis", "reconnaissance_osint"],
+        "capabilities": ["entropy_secret_hunting"],
+        "input_formats": ["local_repo", "file"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-h"],
+        "approval_level": "local_static",
+        "apt_package": "dumpsterdiver",
+        "dependencies": ["python3"],
+    },
+    # --- CTF / Binary Reversing / Forensics / Memory / Crypto ---
+    "radare2": {
+        "categories": ["source_code_analysis", "vulnerability_scanning"],
+        "capabilities": ["binary_disassembly", "native_so_macho_audit"],
+        "input_formats": ["local_binary", "elf", "so", "macho"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-v"],
+        "approval_level": "local_static",
+        "apt_package": "radare2",
+        "dependencies": [],
+    },
+    "rabin2": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["binary_hardening_symbols_audit"],
+        "input_formats": ["local_binary", "elf", "so", "macho"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-v"],
+        "approval_level": "local_static",
+        "apt_package": "radare2",
+        "dependencies": [],
+    },
+    "binwalk": {
+        "categories": ["source_code_analysis", "reconnaissance_osint"],
+        "capabilities": ["firmware_embedded_file_carving"],
+        "input_formats": ["binary", "firmware", "image"],
+        "output_formats": ["text"],
+        "version_args": ["--help"],
+        "approval_level": "local_static",
+        "apt_package": "binwalk",
+        "dependencies": [],
+    },
+    "steghide": {
+        "categories": ["source_code_analysis", "reporting_evidence"],
+        "capabilities": ["steganography_payload_extract"],
+        "input_formats": ["image", "audio"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "steghide",
+        "dependencies": [],
+    },
+    "pngcheck": {
+        "categories": ["source_code_analysis", "reporting_evidence"],
+        "capabilities": ["png_chunk_integrity_audit"],
+        "input_formats": ["png"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "local_static",
+        "apt_package": "pngcheck",
+        "dependencies": [],
+    },
+    "foremost": {
+        "categories": ["source_code_analysis", "reporting_evidence"],
+        "capabilities": ["forensic_file_carving"],
+        "input_formats": ["binary", "disk_image"],
+        "output_formats": ["text"],
+        "version_args": ["-V"],
+        "approval_level": "local_static",
+        "apt_package": "foremost",
+        "dependencies": [],
+    },
+    "fls": {
+        "categories": ["source_code_analysis", "reporting_evidence"],
+        "capabilities": ["filesystem_inode_listing"],
+        "input_formats": ["disk_image"],
+        "output_formats": ["text"],
+        "version_args": ["-V"],
+        "approval_level": "local_static",
+        "apt_package": "sleuthkit",
+        "dependencies": [],
+    },
+    "yara": {
+        "categories": ["source_code_analysis", "vulnerability_scanning"],
+        "capabilities": ["yara_binary_pattern_matching"],
+        "input_formats": ["yara_rule", "file"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "yara",
+        "dependencies": [],
+    },
+    "exiftool": {
+        "categories": ["reconnaissance_osint", "reporting_evidence"],
+        "capabilities": ["media_asset_metadata_audit"],
+        "input_formats": ["file", "image", "pdf"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-ver"],
+        "approval_level": "local_static",
+        "apt_package": "libimage-exiftool-perl",
+        "dependencies": [],
+    },
+    "checksec": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["elf_mitigation_verify"],
+        "input_formats": ["elf", "local_binary"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "checksec",
+        "dependencies": [],
+    },
+    "patchelf": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["elf_interpreter_rpath_inspect"],
+        "input_formats": ["elf"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "patchelf",
+        "dependencies": [],
+    },
+    "vol": {
+        "categories": ["source_code_analysis", "reporting_evidence"],
+        "capabilities": ["memory_dump_forensics"],
+        "input_formats": ["memory_dump"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-h"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "zsteg": {
+        "categories": ["source_code_analysis", "reporting_evidence"],
+        "capabilities": ["png_bmp_lsb_stego_audit"],
+        "input_formats": ["png", "bmp"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "ruby",
+        "dependencies": [],
+    },
+    "tesseract": {
+        "categories": ["reporting_evidence", "reconnaissance_osint"],
+        "capabilities": ["ocr_image_text_extraction"],
+        "input_formats": ["image"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "tesseract-ocr",
+        "dependencies": [],
+    },
+    "hashid": {
+        "categories": ["auth_session", "reporting_evidence"],
+        "capabilities": ["hash_algorithm_identification"],
+        "input_formats": ["hash_string"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "hashid",
+        "dependencies": ["python3"],
+    },
+    "tshark": {
+        "categories": ["network_security", "reporting_evidence"],
+        "capabilities": ["pcap_protocol_dissection"],
+        "input_formats": ["pcap", "pcapng"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "tshark",
+        "dependencies": [],
+    },
+    "tcpdump": {
+        "categories": ["network_security"],
+        "capabilities": ["pcap_filter_inspect"],
+        "input_formats": ["pcap"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "tcpdump",
+        "dependencies": [],
+    },
+    "gdb": {
+        "categories": ["source_code_analysis"],
+        "capabilities": ["controlled_sandbox_debug_inspect"],
+        "input_formats": ["elf", "local_binary"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "restricted_approval",
+        "apt_package": "gdb",
+        "dependencies": [],
+    },
+    # --- Additional iOS & Cross-Platform Mobile Security Tools ---
+    "pymobiledevice3": {
+        "categories": ["mobile_security", "reconnaissance_osint"],
+        "capabilities": ["ios_device_inspection", "ios_syslog_crashlog_audit", "ios_backup_afc_audit"],
+        "input_formats": ["udid", "local_backup", "ipa"],
+        "output_formats": ["json", "text"],
+        "version_args": ["version"],
+        "approval_level": "restricted_approval",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "frida-ps": {
+        "categories": ["mobile_security"],
+        "capabilities": ["runtime_process_enumeration", "mobile_process_audit", "runtime_dynamic_hooking"],
+        "input_formats": ["usb_device", "package_name"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "restricted_approval",
+        "apt_package": "",
+        "dependencies": ["python3", "frida"],
+    },
+    "frida-trace": {
+        "categories": ["mobile_security"],
+        "capabilities": ["runtime_api_tracing", "ios_objc_swift_hook", "android_jni_hook", "runtime_dynamic_hooking"],
+        "input_formats": ["usb_device", "package_name"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "restricted_approval",
+        "apt_package": "",
+        "dependencies": ["python3", "frida"],
+    },
+    "lief": {
+        "categories": ["mobile_security", "source_code_analysis"],
+        "capabilities": ["macho_binary_hardening_audit", "native_so_macho_audit", "binary_hardening_symbols_audit"],
+        "input_formats": ["macho", "elf", "so"],
+        "output_formats": ["json"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "biplist": {
+        "categories": ["mobile_security", "source_code_analysis"],
+        "capabilities": ["plist_entitlements_audit", "ios_binary_plist_audit", "apk_manifest_audit"],
+        "input_formats": ["plist", "mobileprovision"],
+        "output_formats": ["json"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "",
+        "dependencies": ["python3"],
+    },
+    "rizin": {
+        "categories": ["mobile_security", "source_code_analysis"],
+        "capabilities": ["binary_disassembly", "native_so_macho_audit", "macho_binary_hardening_audit"],
+        "input_formats": ["macho", "elf", "so"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-v"],
+        "approval_level": "local_static",
+        "apt_package": "rizin",
+        "dependencies": [],
+    },
+    # --- Kali Top 100+ Web Application Security Tools (normalized catalog integration) ---
+    "findomain": {
+        "categories": ["reconnaissance_osint", "dns_subdomain"],
+        "capabilities": ["passive_subdomain_discovery", "ct_log_enum"],
+        "input_formats": ["domain"],
+        "output_formats": ["text", "json"],
+        "version_args": ["-V"],
+        "approval_level": "read_only",
+        "apt_package": "findomain",
+        "dependencies": [],
+    },
+    "chaos": {
+        "categories": ["reconnaissance_osint", "dns_subdomain"],
+        "capabilities": ["passive_subdomain_discovery", "dataset_subdomain_lookup"],
+        "input_formats": ["domain"],
+        "output_formats": ["text", "json"],
+        "version_args": ["-version"],
+        "approval_level": "read_only",
+        "apt_package": "chaos",
+        "dependencies": [],
+    },
+    "shuffledns": {
+        "categories": ["dns_subdomain"],
+        "capabilities": ["dns_resolution", "wildcard_filtering", "massdns_wrapper"],
+        "input_formats": ["domain", "wordlist"],
+        "output_formats": ["text", "json"],
+        "version_args": ["-version"],
+        "approval_level": "read_only",
+        "apt_package": "shuffledns",
+        "dependencies": ["massdns"],
+    },
+    "massdns": {
+        "categories": ["dns_subdomain", "reconnaissance_osint"],
+        "capabilities": ["high_speed_dns_resolution", "dns_records"],
+        "input_formats": ["domain_list"],
+        "output_formats": ["text", "json"],
+        "version_args": ["--help"],
+        "approval_level": "read_only",
+        "apt_package": "massdns",
+        "dependencies": [],
+    },
+    "dnsenum": {
+        "categories": ["dns_subdomain", "reconnaissance_osint"],
+        "capabilities": ["dns_records", "zone_transfer_check", "reverse_lookup"],
+        "input_formats": ["domain"],
+        "output_formats": ["text", "xml"],
+        "version_args": ["--help"],
+        "approval_level": "read_only",
+        "apt_package": "dnsenum",
+        "dependencies": [],
+    },
+    "tlsx": {
+        "categories": ["tls_assessment"],
+        "capabilities": ["tls_protocol_audit", "cert_inspection", "san_extraction"],
+        "input_formats": ["host", "url"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-version"],
+        "approval_level": "read_only",
+        "apt_package": "tlsx",
+        "dependencies": [],
+    },
+    "testssl.sh": {
+        "categories": ["tls_assessment"],
+        "capabilities": ["tls_protocol_audit", "cipher_suite_audit", "hsts_check"],
+        "input_formats": ["host", "url"],
+        "output_formats": ["json", "csv", "text"],
+        "version_args": ["--version"],
+        "approval_level": "read_only",
+        "apt_package": "testssl.sh",
+        "dependencies": [],
+    },
+    "linkfinder": {
+        "categories": ["javascript_analysis", "web_application"],
+        "capabilities": ["js_url_extraction", "js_endpoint_parsing"],
+        "input_formats": ["url", "file"],
+        "output_formats": ["text", "html"],
+        "version_args": ["-h"],
+        "approval_level": "local_static",
+        "apt_package": "linkfinder",
+        "dependencies": [],
+    },
+    "secretfinder": {
+        "categories": ["javascript_analysis", "source_code_analysis"],
+        "capabilities": ["js_secret_extraction", "api_key_regex_audit"],
+        "input_formats": ["url", "file"],
+        "output_formats": ["text", "html"],
+        "version_args": ["-h"],
+        "approval_level": "local_static",
+        "apt_package": "secretfinder",
+        "dependencies": [],
+    },
+    "getJS": {
+        "categories": ["javascript_analysis", "http_probing_crawling"],
+        "capabilities": ["js_bundle_discovery", "js_url_extraction"],
+        "input_formats": ["url"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "read_only",
+        "apt_package": "getJS",
+        "dependencies": [],
+    },
+    "dirb": {
+        "categories": ["web_application"],
+        "capabilities": ["directory_fuzzing", "legacy_content_discovery"],
+        "input_formats": ["url", "wordlist"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "restricted_approval",
+        "apt_package": "dirb",
+        "dependencies": [],
+    },
+    "patator": {
+        "categories": ["auth_session", "web_application"],
+        "capabilities": ["http_form_rate_limit_check", "controlled_auth_bruteforce"],
+        "input_formats": ["url", "wordlist"],
+        "output_formats": ["text", "csv"],
+        "version_args": ["--help"],
+        "approval_level": "restricted_approval",
+        "apt_package": "patator",
+        "dependencies": [],
+    },
+    "xsstrike": {
+        "categories": ["vulnerability_scanning", "web_application"],
+        "capabilities": ["xss_analysis", "waf_payload_analysis", "dom_xss_check"],
+        "input_formats": ["url"],
+        "output_formats": ["text"],
+        "version_args": ["--help"],
+        "approval_level": "restricted_approval",
+        "apt_package": "xsstrike",
+        "dependencies": [],
+    },
+    "commix": {
+        "categories": ["vulnerability_scanning", "web_application"],
+        "capabilities": ["command_injection_verification"],
+        "input_formats": ["url", "request"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "restricted_approval",
+        "apt_package": "commix",
+        "dependencies": [],
+    },
+    "tinja": {
+        "categories": ["web_application", "vulnerability_scanning"],
+        "capabilities": ["ssti_detection", "csti_detection"],
+        "input_formats": ["url"],
+        "output_formats": ["text", "json"],
+        "version_args": ["-h"],
+        "approval_level": "restricted_approval",
+        "apt_package": "tinja",
+        "dependencies": [],
+    },
+    "droopescan": {
+        "categories": ["vulnerability_scanning", "web_application"],
+        "capabilities": ["drupal_silverstripe_cms_audit"],
+        "input_formats": ["url"],
+        "output_formats": ["text", "json"],
+        "version_args": ["--help"],
+        "approval_level": "restricted_approval",
+        "apt_package": "droopescan",
+        "dependencies": [],
+    },
+    "wapiti": {
+        "categories": ["vulnerability_scanning", "web_application"],
+        "capabilities": ["blackbox_web_vuln_audit", "xss_sqli_xxe_checks"],
+        "input_formats": ["url"],
+        "output_formats": ["json", "html", "xml"],
+        "version_args": ["--version"],
+        "approval_level": "restricted_approval",
+        "apt_package": "wapiti",
+        "dependencies": [],
+    },
+    "skipfish": {
+        "categories": ["vulnerability_scanning", "web_application"],
+        "capabilities": ["active_web_crawl_and_security_probe"],
+        "input_formats": ["url"],
+        "output_formats": ["html", "text"],
+        "version_args": ["-h"],
+        "approval_level": "restricted_approval",
+        "apt_package": "skipfish",
+        "dependencies": [],
+    },
+    "cadaver": {
+        "categories": ["web_application", "vulnerability_scanning"],
+        "capabilities": ["webdav_method_exposure_verification"],
+        "input_formats": ["url"],
+        "output_formats": ["text"],
+        "version_args": ["--version"],
+        "approval_level": "restricted_approval",
+        "apt_package": "cadaver",
+        "dependencies": [],
+    },
+    "davtest": {
+        "categories": ["web_application", "vulnerability_scanning"],
+        "capabilities": ["webdav_upload_execution_check"],
+        "input_formats": ["url"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "restricted_approval",
+        "apt_package": "davtest",
+        "dependencies": [],
+    },
+    "corscanner": {
+        "categories": ["web_application", "api_security"],
+        "capabilities": ["cors_check", "fast_cors_misconfig_audit"],
+        "input_formats": ["url"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-h"],
+        "approval_level": "read_only",
+        "apt_package": "corscanner",
+        "dependencies": [],
+    },
+    "dotdotpwn": {
+        "categories": ["vulnerability_scanning", "web_application"],
+        "capabilities": ["path_traversal_verification", "lfi_verification"],
+        "input_formats": ["url", "host"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "restricted_approval",
+        "apt_package": "dotdotpwn",
+        "dependencies": [],
+    },
+    "h2csmuggler": {
+        "categories": ["web_application"],
+        "capabilities": ["h2c_upgrade_smuggling_audit", "reverse_proxy_acl_bypass"],
+        "input_formats": ["url"],
+        "output_formats": ["text"],
+        "version_args": ["-h"],
+        "approval_level": "restricted_approval",
+        "apt_package": "h2csmuggler",
+        "dependencies": [],
+    },
+    "Web-Cache-Vulnerability-Scanner": {
+        "categories": ["web_application"],
+        "capabilities": ["cache_poisoning_audit", "cache_deception_check"],
+        "input_formats": ["url"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-h"],
+        "approval_level": "restricted_approval",
+        "apt_package": "Web-Cache-Vulnerability-Scanner",
+        "dependencies": [],
+    },
+    "http": {
+        "categories": ["api_security", "http_probing_crawling"],
+        "capabilities": ["api_probe", "json_rest_header_verification"],
+        "input_formats": ["url", "json"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "read_only",
+        "apt_package": "httpie",
+        "dependencies": [],
+    },
+    "inql": {
+        "categories": ["api_security"],
+        "capabilities": ["graphql_schema_introspection", "graphql_query_template_gen"],
+        "input_formats": ["url", "json"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-h"],
+        "approval_level": "read_only",
+        "apt_package": "inql",
+        "dependencies": [],
+    },
+    "mitmproxy": {
+        "categories": ["api_security", "auth_session", "web_application"],
+        "capabilities": ["http_traffic_interception", "tls_proxy_inspection"],
+        "input_formats": ["url", "flow"],
+        "output_formats": ["flow", "har", "text"],
+        "version_args": ["--version"],
+        "approval_level": "restricted_approval",
+        "apt_package": "mitmproxy",
+        "dependencies": [],
+    },
+    "burpsuite": {
+        "categories": ["vulnerability_scanning", "reconnaissance_osint"],
+        "capabilities": ["manual_intercepting_web_proxy"],
+        "input_formats": ["url"],
+        "output_formats": ["xml", "text"],
+        "version_args": ["--version"],
+        "approval_level": "restricted_approval",
+        "apt_package": "burpsuite",
+        "dependencies": [],
+    },
+    "git-hound": {
+        "categories": ["source_code_analysis", "reconnaissance_osint"],
+        "capabilities": ["github_recon_secret_pattern_audit"],
+        "input_formats": ["domain", "repo"],
+        "output_formats": ["text"],
+        "version_args": ["--help"],
+        "approval_level": "read_only",
+        "apt_package": "git-hound",
+        "dependencies": [],
+    },
+    "dumpsterdiver": {
+        "categories": ["source_code_analysis", "reconnaissance_osint"],
+        "capabilities": ["high_entropy_secret_hunting", "local_bundle_secret_audit"],
+        "input_formats": ["directory", "file"],
+        "output_formats": ["json", "text"],
+        "version_args": ["-h"],
+        "approval_level": "local_static",
+        "apt_package": "dumpsterdiver",
+        "dependencies": [],
+    },
+    "searchsploit": {
+        "categories": ["vulnerability_scanning", "reporting_evidence"],
+        "capabilities": ["offline_cve_exploit_lookup"],
+        "input_formats": ["query", "nmap_xml"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--help"],
+        "approval_level": "local_static",
+        "apt_package": "searchsploit",
+        "dependencies": [],
+    },
+    "sploitscan": {
+        "categories": ["vulnerability_scanning", "reporting_evidence"],
+        "capabilities": ["cve_epss_kev_correlation"],
+        "input_formats": ["cve"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "read_only",
+        "apt_package": "sploitscan",
+        "dependencies": [],
+    },
+    "rg": {
+        "categories": ["source_code_analysis", "reporting_evidence"],
+        "capabilities": ["fast_static_regex_code_search"],
+        "input_formats": ["directory", "file"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "ripgrep",
+        "dependencies": [],
+    },
+    "notify": {
+        "categories": ["reporting_evidence"],
+        "capabilities": ["operator_finding_alert_formatting"],
+        "input_formats": ["text", "json"],
+        "output_formats": ["text"],
+        "version_args": ["-version"],
+        "approval_level": "read_only",
+        "apt_package": "notify",
+        "dependencies": [],
+    },
+    "tmux": {
+        "categories": ["reporting_evidence"],
+        "capabilities": ["isolated_session_execution_support"],
+        "input_formats": ["text"],
+        "output_formats": ["text"],
+        "version_args": ["-V"],
+        "approval_level": "local_static",
+        "apt_package": "tmux",
+        "dependencies": [],
+    },
+    "python3": {
+        "categories": ["reporting_evidence", "web_application", "api_security"],
+        "capabilities": ["poc_reproduction", "differential_verification", "evidence_normalization"],
+        "input_formats": ["file", "json", "url"],
+        "output_formats": ["json", "text"],
+        "version_args": ["--version"],
+        "approval_level": "local_static",
+        "apt_package": "python3",
+        "dependencies": [],
+    },
 }
 
 # Sandbox helper scripts installed inside STRIX
@@ -700,14 +1916,39 @@ def _clean_version_line(raw: str) -> str:
     return ""
 
 
+_GUI_NO_EXEC_BINARIES: set[str] = {
+    "ghidra", "ghidrarun", "burpsuite", "zaproxy", "zap", "wireshark",
+    "maltego", "cutter", "jd-gui", "edb", "dbeaver", "zenmap",
+    "legion", "bloodhound", "armitage", "sparta", "king-phisher",
+}
+
+
 def _probe_binary_version(exe: str, version_args: list[str], timeout: float = 2.5) -> tuple[bool, str]:
+    base = os.path.basename(exe).lower()
+    if base in _GUI_NO_EXEC_BINARIES:
+        try:
+            dp = subprocess.run(
+                ["dpkg-query", "-W", "-f=${Version}\n", base],
+                capture_output=True, text=True, timeout=2.0, check=False,
+            )
+            ver = (dp.stdout or "").strip()
+            if dp.returncode == 0 and ver:
+                return True, f"{base} {ver} (dpkg, GUI probe skipped)"
+        except Exception:
+            pass
+        return True, f"{base} installed (GUI launcher — no-exec probe)"
     try:
+        env = dict(_isolated_env())
+        for k in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"):
+            env.pop(k, None)
+        env["QT_QPA_PLATFORM"] = "offscreen"
         proc = subprocess.run(
             [exe, *version_args],
+            input="",
             capture_output=True,
             text=True,
             timeout=timeout,
-            env=_isolated_env(),
+            env=env,
         )
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
         ver = _clean_version_line(combined)
@@ -781,7 +2022,7 @@ def _discover_extra_kali_packages() -> list[dict[str, str]]:
     return extras
 
 
-SANDBOX_INVENTORY_CACHE_PATH = STRIX_HOME / "sandbox_tool_inventory_cache.json"
+SANDBOX_INVENTORY_CACHE_PATH = STRIX_HOME / "run" / "sandbox_tool_inventory_cache.json"
 
 # Exact verified proxy flags for tools running inside the `--network none` Docker sandbox
 # (where HTTP_PROXY points to the local socat/egress_guard bridge).
@@ -818,9 +2059,22 @@ SANDBOX_PROXY_FLAGS: dict[str, str] = {
 
 # Sandbox alias mapping when host binary name differs from sandbox binary name
 _SANDBOX_NAME_ALIASES: dict[str, tuple[str, ...]] = {
+    "httpx": ("httpx", "httpx-toolkit"),
     "httpx-toolkit": ("httpx", "httpx-toolkit"),
     "testssl": ("testssl.sh", "testssl"),
     "testssl.sh": ("testssl.sh", "testssl"),
+    "kiterunner": ("kiterunner", "kr"),
+    "radare2": ("radare2", "r2"),
+    "vol": ("vol", "volatility3"),
+    "DumpsterDiver": ("DumpsterDiver", "dumpsterdiver"),
+    "dumpsterdiver": ("DumpsterDiver", "dumpsterdiver"),
+    "corsy": ("corsy", "corscanner"),
+    "corscanner": ("corsy", "corscanner"),
+    "wcvs": ("wcvs", "Web-Cache-Vulnerability-Scanner"),
+    "Web-Cache-Vulnerability-Scanner": ("wcvs", "Web-Cache-Vulnerability-Scanner"),
+    "linkfinder": ("linkfinder", "linkfinder.py"),
+    "secretfinder": ("secretfinder", "SecretFinder.py"),
+    "burpsuite": ("burpsuite",),
 }
 
 
@@ -865,11 +2119,19 @@ def discover_sandbox_tools(
         except Exception:
             pass
 
+    alias_names = {a for vals in _SANDBOX_NAME_ALIASES.values() for a in vals}
     probe_names = sorted(
         set(KALI_TOOL_SIGNATURES.keys())
-        | {"httpx", "testssl.sh", "opengrep", "caido-cli", "jwt_tool", "agent-browser", "python3", "curl", "masscan", "amass", "assetfinder", "waybackurls", "gau", "gobuster", "feroxbuster", "dalfox", "wpscan", "john", "socat"}
+        | set(_SANDBOX_TOOLS.keys())
+        | alias_names
+        | {
+            "httpx", "testssl.sh", "opengrep", "caido-cli", "jwt_tool", "agent-browser",
+            "python3", "java", "curl", "masscan", "amass", "assetfinder", "waybackurls",
+            "gau", "gobuster", "feroxbuster", "dalfox", "wpscan", "john", "socat",
+            "linkfinder", "kr", "r2", "volatility3", "dumpsterdiver", "corscanner",
+        }
     )
-    script = "for t in " + " ".join(probe_names) + '; do p=$(command -v "$t" 2>/dev/null || true); [ -n "$p" ] && printf "%s=%s\\n" "$t" "$p"; done'
+    script = "for t in " + " ".join(probe_names) + '; do p=$(command -v "$t" 2>/dev/null || true); [ -n "$p" ] && printf "%s=%s\\n" "$t" "$p"; done; true'
     binaries: dict[str, str] = {}
     probe_ok = False
     probe_env = dict(os.environ)
@@ -931,6 +2193,9 @@ def discover_kali_tools(
                     and cached.get("tools")
                     and "sandbox_functional" in (cached.get("summary") or {})
                     and str((cached.get("summary") or {}).get("sandbox_image") or "") == eff_image
+                    and set(KALI_TOOL_SIGNATURES.keys()).issubset(
+                        {str(t.get("name") or "") for t in (cached.get("tools") or []) if isinstance(t, dict)}
+                    )
                 ):
                     return cached
         except Exception:
@@ -942,18 +2207,24 @@ def discover_kali_tools(
     sb_bins: dict[str, str] = dict(sandbox_inv.get("binaries") or {})
 
     # 1. Inspect known security tool signatures in parallel (cuts cold scan from ~7.4s -> <0.8s)
+    host_extra_dirs = (
+        str(STRIX_HOME / "bin-tools"),
+        str(STRIX_HOME / "mobile-tools-venv" / "bin"),
+        str(STRIX_HOME / "tools-venv" / "bin"),
+        str(STRIX_HOME / "research" / "ctf_eval_workspace" / ".gems" / "bin"),
+        str(Path.home() / ".local" / "bin"),
+        "/usr/bin",
+        "/usr/sbin",
+        "/usr/local/bin",
+        str(Path.home() / "go" / "bin"),
+    )
+    host_search_path = ":".join([*host_extra_dirs, os.environ.get("PATH", "")])
+
     def _inspect_one_sig(item: tuple[str, dict[str, Any]]) -> tuple[dict[str, Any], str]:
         name, sig = item
-        exe = shutil.which(name) or ""
+        exe = shutil.which(name, path=host_search_path) or ""
         if not exe:
-            for cand_dir in (
-                "/usr/bin",
-                "/usr/sbin",
-                "/usr/local/bin",
-                str(Path.home() / ".local" / "bin"),
-                str(Path.home() / "go" / "bin"),
-                str(STRIX_HOME / "tools-venv" / "bin"),
-            ):
+            for cand_dir in host_extra_dirs:
                 cand = Path(cand_dir) / name
                 if cand.is_symlink() or cand.exists():
                     exe = str(cand)
@@ -977,7 +2248,7 @@ def discover_kali_tools(
             else:
                 installed = True
                 found_exe = exe
-                ok_v, ver_txt = _probe_binary_version(exe, list(sig.get("version_args") or ["--version"]), timeout=4.5)
+                ok_v, ver_txt = _probe_binary_version(exe, list(sig.get("version_args") or ["--version"]), timeout=10.0)
                 version = ver_txt
                 if ok_v:
                     functional = True
@@ -986,9 +2257,18 @@ def discover_kali_tools(
                     status = "broken"
                     error_detail = ver_txt or "version_check_failed"
 
+        try:
+            from nexus.kali_web_100_catalog import WEB_TOOL_BY_ID
+        except Exception:
+            WEB_TOOL_BY_ID = {}
+        _NATIVE_CLI_SET = {
+            "curl", "nmap", "naabu", "ffuf", "arjun", "nikto", "testssl",
+            "sslscan", "dalfox", "sqlmap", "jq", "git",
+            *WEB_TOOL_BY_ID.keys(),
+        }
         if name in ADAPTER_SCHEMAS:
             integ = "adapter_integrated"
-        elif name in ("curl", "nmap", "naabu", "ffuf", "arjun", "nikto", "testssl", "sslscan", "dalfox", "sqlmap", "jq", "git"):
+        elif name in _NATIVE_CLI_SET:
             integ = "native_cli"
         else:
             integ = "discovered_cli" if functional else "not_integrated"
@@ -1356,7 +2636,112 @@ _TASK_TO_CAPABILITIES: list[tuple[re.Pattern[str], list[str], list[str]]] = [
     (re.compile(r"\b(code|repo|source|sast|secret|credential|dependency|lockfile|package|docker|container|iac|k8s|sbom)\b", re.I),
      ["secret_scanning", "sast_analysis", "sca_vuln_scan", "iac_security_scan", "sbom_generation"],
      ["secret_scanning", "dependency_vuln_analysis", "lockfile_analysis", "container_config_assessment"]),
+    (re.compile(r"\b(mobile|android|ios|apk|ipa|aab|macho|mach-o|plist|keychain|keystore|frida|objection|jadx|apktool|masvs|mastg|webview|deeplink|biometric|mobileprovision|swift|kotlin|objc)\b", re.I),
+     ["apk_manifest_audit", "apk_decompilation", "mobile_sast", "ios_device_inspection", "macho_binary_hardening_audit", "plist_entitlements_audit"],
+     ["apk_secret_endpoint_scan", "apk_packer_obfuscation_detect", "native_so_macho_audit", "runtime_dynamic_hooking", "ios_binary_plist_audit"]),
+    (re.compile(r"\b(smuggl\w*|h2c|cache[- ]?poison\w*|cache[- ]?decept\w*|hop[- ]?by[- ]?hop)\b", re.I),
+     ["h2c_upgrade_smuggling_audit", "reverse_proxy_acl_bypass", "cache_poisoning_audit", "cache_deception_check", "http_probing"],
+     ["http_request_smuggling", "cache_poisoning_assessment"]),
+    (re.compile(r"\b(graphql|inql|grpc|grpcurl|protobuf|introspect\w*)\b", re.I),
+     ["graphql_discovery", "graphql_schema_introspection", "graphql_query_template_gen", "graphql_security", "grpc_reflection_audit"],
+     ["graphql_discovery", "graphql_authorization", "api_schema_analysis"]),
+    (re.compile(r"\b(ssti|csti|template[- ]?inject\w*|crlf|header[- ]?inject\w*|travers\w*|dotdotpwn|webdav|davtest|cadaver)\b", re.I),
+     ["ssti_detection", "csti_detection", "crlf_injection_check", "command_injection_verification", "path_traversal_verification", "webdav_method_exposure_verification"],
+     ["template_injection_detection", "crlf_injection", "command_injection_detection", "path_traversal", "file_upload_security"]),
+    (re.compile(r"\b(takeover|subjack|s3|bucket|cors\w*|cms|wordpress|wpscan|joomla|joomscan|drupal|droopescan)\b", re.I),
+     ["subdomain_takeover_check", "s3_bucket_audit", "cors_check", "fast_cors_misconfig_audit", "wordpress_security", "joomla_cms_audit", "drupal_silverstripe_cms_audit"],
+     ["subdomain_takeover", "cloud_storage_exposure", "cors_analysis", "api_cors_configuration"]),
+    (re.compile(r"\b(exploitdb|searchsploit|sploitscan|epss|kev|cve[- ]?corr\w*)\b", re.I),
+     ["offline_cve_exploit_lookup", "cve_epss_kev_correlation"],
+     ["validation_cve_mapping", "report_cve_mapping", "report_risk_prioritization"]),
 ]
+
+
+_TOOL_PRIOR_ALIASES: dict[str, tuple[str, ...]] = {
+    "httpx-toolkit": ("httpx",),
+    "httpx": ("httpx-toolkit",),
+    "testssl": ("testssl.sh",),
+    "testssl.sh": ("testssl",),
+    "jwt_tool": ("jwt-tool",),
+    "jwt-tool": ("jwt_tool",),
+    "osv-scanner": ("osv_scanner",),
+    "osv_scanner": ("osv-scanner",),
+}
+
+
+def _lookup_kali_tool_multiplier(tool_rec: dict[str, Any], tool_mults: dict[str, float]) -> float:
+    """Resolve Layer C tool prior multiplier [0.70, 1.30] across host, sandbox, and alias identifiers."""
+    if not tool_mults or not isinstance(tool_rec, dict):
+        return 1.0
+    raw_names: list[str] = []
+    for k in ("name", "sandbox_command"):
+        v = str(tool_rec.get(k) or "").strip()
+        if v and v not in raw_names:
+            raw_names.append(v)
+    expanded: list[str] = []
+    for nm in raw_names:
+        for cand in (
+            nm,
+            nm.lower(),
+            *(_TOOL_PRIOR_ALIASES.get(nm) or ()),
+            *(_TOOL_PRIOR_ALIASES.get(nm.lower()) or ()),
+            nm.replace("-", "_"),
+            nm.replace("_", "-"),
+        ):
+            if cand and cand not in expanded:
+                expanded.append(cand)
+    for cand in expanded:
+        if cand in tool_mults:
+            try:
+                return round(max(0.70, min(1.30, float(tool_mults[cand]))), 3)
+            except (TypeError, ValueError):
+                return 1.0
+    return 1.0
+
+
+def _load_historical_tool_multipliers(
+    technologies: list[str] | None = None,
+    *,
+    memory_path: Path | str | None = None,
+) -> dict[str, float]:
+    """
+    Load Layer C `tool_multipliers` [0.70, 1.30] while respecting test isolation
+    (`STRIX_TEST_MODE=1`, `STRIX_TEST_ISOLATION=1`, or isolated `STRIX_PROJECTS_ROOT`)
+    unless `memory_path` or `STRIX_GLOBAL_MEMORY_PATH` is explicitly provided.
+    """
+    explicit_mem = str(memory_path).strip() if memory_path is not None else os.environ.get("STRIX_GLOBAL_MEMORY_PATH", "").strip()
+    if os.environ.get("STRIX_DISABLE_GLOBAL_LEARNING", "").strip().lower() in ("1", "true", "yes") and memory_path is None:
+        return {}
+    proj_root_env = os.environ.get("STRIX_PROJECTS_ROOT", "").strip()
+    is_isolated_proj_root = False
+    if proj_root_env:
+        try:
+            is_isolated_proj_root = not str(Path(proj_root_env).resolve()).startswith(str(STRIX_HOME.resolve()))
+        except Exception:
+            is_isolated_proj_root = False
+    if not explicit_mem and (
+        os.environ.get("STRIX_TEST_MODE", "").strip() == "1"
+        or os.environ.get("STRIX_TEST_ISOLATION", "").strip() == "1"
+        or is_isolated_proj_root
+    ):
+        return {}
+    try:
+        from nexus.memory import ThreeLayerMemory
+
+        priors = ThreeLayerMemory.get_historical_priors(
+            tech_stack=list(technologies) if technologies else None,
+            memory_path=explicit_mem or None,
+        )
+        raw_mults = priors.get("tool_multipliers") or {}
+        if not isinstance(raw_mults, dict):
+            return {}
+        return {
+            str(k): round(max(0.70, min(1.30, float(v))), 3)
+            for k, v in raw_mults.items()
+            if isinstance(v, (int, float))
+        }
+    except Exception:
+        return {}
 
 
 def select_tools_for_task(
@@ -1376,6 +2761,7 @@ def select_tools_for_task(
     environment: str = "all",
     inventory: dict[str, Any] | None = None,
     active_specialist_tools: list[str] | None = None,
+    memory_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """
     Dynamically compare installed Kali tools and select the optimal complementary subset
@@ -1386,6 +2772,7 @@ def select_tools_for_task(
     inv = inventory or discover_kali_tools()
     tools = inv.get("tools") or []
     by_name = {t["name"]: t for t in tools}
+    tool_mults = _load_historical_tool_multipliers(technologies, memory_path=memory_path)
 
     eff_mids: list[str] = []
     if methodology_id:
@@ -1426,29 +2813,57 @@ def select_tools_for_task(
     req_meth_tools = {str(x) for m_obj in meths_resolved for x in (m_obj.get("required_tools") or [])}
     opt_meth_tools = {str(x) for m_obj in meths_resolved for x in (m_obj.get("optional_tools") or [])}
 
-    # Technology-specific out-of-the-box boosts
+    # Technology-specific out-of-the-box boosts (strictly grounded in observed technology/endpoint evidence)
     tech_low = " ".join(technologies or []).lower()
+    ep_low = str(endpoint or "").lower()
+    task_low = str(task or "").lower()
+    has_wp_evidence = "wordpress" in tech_low or "wp-content" in ep_low or "wp-json" in ep_low
+    has_joomla_evidence = "joomla" in tech_low
+    has_grpc_evidence = any(k in tech_low or k in ep_low for k in ("grpc", "protobuf"))
+    has_python_evidence = "python" in tech_low or ep_low.endswith(".py") or (is_local_target and not tech_low)
+
     extra_boosts: dict[str, tuple[int, str]] = {}
-    if "wordpress" in tech_low or "wp-content" in signal_blob.lower():
-        extra_boosts["wpscan"] = (15, "WordPress technology detected — CMS-specific audit adds high value")
-    if any(k in tech_low for k in ("react", "next", "vue", "angular", "webpack", "spa")) or ".js" in endpoint.lower():
+    if has_wp_evidence:
+        extra_boosts["wpscan"] = (18, "Confirmed WordPress technology evidence — CMS-specific audit adds high value")
+    if any(k in tech_low for k in ("react", "next", "vue", "angular", "webpack", "spa", "javascript")) or ".js" in ep_low:
         extra_boosts["jsluice"] = (14, "SPA/JavaScript surface detected — AST extraction uncovers hidden API routes & secrets")
+        extra_boosts["xnlinkfinder"] = (14, "JavaScript endpoint & parameter extraction")
         extra_boosts["katana"] = (10, "SPA/JS crawl complements static bundle parsing")
+    if any(k in f"{tech_low} {ep_low}" for k in ("openapi", "swagger")) or "openapi" in task_low:
+        extra_boosts["schemathesis"] = (24, "OpenAPI/Swagger specification detected — schema-driven API conformance validation")
     if any(k in signal_blob.lower() for k in ("/api", "graphql", "swagger", "openapi", "json")):
         extra_boosts["arjun"] = (10, "API surface detected — hidden parameter discovery complements endpoint crawling")
         extra_boosts["curl"] = (12, "Precise HTTP differential & header/CORS/verb verification")
+    if any(k in f"{task_low} {tech_low}" for k in ("tls", "ssl", "cipher", "certificate", "hsts")):
+        extra_boosts["testssl"] = (24, "TLS/SSL service identified — protocol, cipher suite & cryptographic posture audit")
+        extra_boosts["nmap"] = (12, "TLS cipher enumeration & transport service verification")
     if conflicting_results:
         extra_boosts["curl"] = (18, "Conflicting scanner outputs require direct raw HTTP differential verification")
         extra_boosts["strix-posture-audit"] = (12, "Canary differential eliminates SPA Soft-200 conflicts")
     if is_local_target:
         for st in ("gitleaks", "trivy", "semgrep", "osv-scanner"):
             extra_boosts[st] = (14, "Local repository/filesystem target enables static secret/SCA/SAST analysis")
+        if has_python_evidence:
+            extra_boosts["bandit"] = (15, "Local Python repository detected — AST security analysis")
 
-    scored: list[tuple[int, dict[str, Any], list[str]]] = []
+    scored: list[tuple[float, dict[str, Any], list[str], float]] = []
     skipped: list[dict[str, str]] = []
 
     for t in tools:
         tname = t["name"]
+        # Phase 4.9.1 Section 6 guard: avoid unrelated technology-specific tools without matching observed tech evidence
+        if tname == "wpscan" and not has_wp_evidence:
+            skipped.append({"tool": tname, "reason": "missing_observed_technology_evidence:wordpress", "alternative": "whatweb"})
+            continue
+        if tname == "joomscan" and not has_joomla_evidence:
+            skipped.append({"tool": tname, "reason": "missing_observed_technology_evidence:joomla", "alternative": "whatweb"})
+            continue
+        if tname == "grpcurl" and not has_grpc_evidence:
+            skipped.append({"tool": tname, "reason": "missing_observed_technology_evidence:grpc", "alternative": "curl"})
+            continue
+        if tname == "bandit" and not has_python_evidence:
+            skipped.append({"tool": tname, "reason": "missing_observed_technology_evidence:python", "alternative": "semgrep"})
+            continue
         tcaps = set(t.get("capabilities") or [])
         overlap = sorted(tcaps & desired_cap_set)
         is_explicit = tname in req_meth_tools or tname in opt_meth_tools or tname in extra_boosts
@@ -1472,7 +2887,7 @@ def select_tools_for_task(
             })
             continue
 
-        if t.get("approval_level") == "intrusive" and not allow_intrusive:
+        if t.get("approval_level") in ("intrusive", "restricted_approval") and not allow_intrusive:
             skipped.append({
                 "tool": tname,
                 "reason": "approval_required (intrusive tool requires explicit operator approval policy)",
@@ -1480,8 +2895,13 @@ def select_tools_for_task(
             })
             continue
 
-        # Avoid running local-only static scanners on remote URLs
-        if not is_local_target and t.get("approval_level") == "local_static" and not any(k in signal_blob.lower() for k in ("local_dir", "local repo", "source code", "lockfile", "dockerfile", "container image", "iac")):
+        # Avoid running local-only static scanners on remote URLs unless explicitly queried (e.g. offline ExploitDB)
+        if (
+            not is_local_target
+            and t.get("approval_level") == "local_static"
+            and "offline_cve_exploit_lookup" not in tcaps
+            and not any(k in signal_blob.lower() for k in ("local_dir", "local repo", "source code", "lockfile", "dockerfile", "container image", "iac"))
+        ):
             continue
 
         score = len(overlap) * 10
@@ -1504,14 +2924,18 @@ def select_tools_for_task(
         if tname == "httpx" and by_name.get("httpx-toolkit", {}).get("functional"):
             # Prefer Kali's ProjectDiscovery httpx-toolkit over Python httpx CLI
             score -= 8
-        scored.append((score, t, reasons))
+        prior_mult = _lookup_kali_tool_multiplier(t, tool_mults)
+        eff_score: int | float = round(float(score) * prior_mult, 3) if prior_mult != 1.0 else score
+        if prior_mult != 1.0:
+            reasons.append(f"Layer C historical prior x{prior_mult}")
+        scored.append((eff_score, t, reasons, prior_mult))
 
     scored.sort(key=lambda x: (-x[0], x[1]["name"]))
 
     # Select complementary tools (avoid picking redundant tools covering identical capabilities)
     selected: list[dict[str, Any]] = []
     covered_caps: set[str] = set()
-    for score, t, reasons in scored:
+    for score, t, reasons, prior_mult in scored:
         if len(selected) >= max_tools:
             break
         tcaps = set(t.get("capabilities") or [])
@@ -1524,10 +2948,10 @@ def select_tools_for_task(
             })
             continue
         if active_specialist_tools and (t["name"] in set(active_specialist_tools) or str(t.get("sandbox_command") or "") in set(active_specialist_tools)):
-            skipped.append({"name": t["name"], "reason": "duplicate_specialist_work_already_active"})
+            skipped.append({"tool": t["name"], "name": t["name"], "reason": "duplicate_specialist_work_already_active"})
             continue
         covered_caps.update(tcaps)
-        exec_cost = "low" if t.get("approval_level", "read_only") == "read_only" else ("medium" if t.get("approval_level") == "active_low" else "high")
+        exec_cost = "low" if t.get("approval_level", "read_only") in ("read_only", "passive", "low") else ("medium" if t.get("approval_level") in ("active_low", "medium") else "high")
         exp_val = round(min(1.0, max(0.1, float(score) / 100.0)), 2)
         selected.append({
             "name": (t.get("sandbox_command") or t["name"]) if environment == "sandbox" else t["name"],
@@ -1545,6 +2969,7 @@ def select_tools_for_task(
             "approval_level": t.get("approval_level", "read_only"),
             "strix_integration": t.get("strix_integration", "discovered_cli"),
             "score": score,
+            "historical_prior_multiplier": prior_mult,
             "expected_value": exp_val,
             "execution_cost": exec_cost,
             "why_selected": "; ".join(reasons),
@@ -1568,16 +2993,62 @@ def select_tools_for_task(
     }
     chain = sorted(selected, key=lambda s: min((_STAGE_ORDER.get(c, 5) for c in (s["categories"] or ["web_application"])), default=5))
 
+    # Phase 4.9.1 Section 4 & 7: Enrich selected tools with 8-factor normalized KB scoring & official doc metadata
+    p491_scoring: list[dict[str, Any]] = []
+    try:
+        from nexus.dynamic_tool_knowledge import build_tool_intelligence_kb
+
+        kb_tools = build_tool_intelligence_kb(persist=False).get("tools") or {}
+        alias_kb = {"httpx-toolkit": "httpx", "testssl.sh": "testssl", "osv-scanner": "osv_scanner", "jwt-tool": "jwt_tool"}
+        for idx_s, s_item in enumerate(selected):
+            raw_hn = str(s_item.get("host_name") or s_item.get("name") or "")
+            kb_id = alias_kb.get(raw_hn, raw_hn)
+            kb_rec = kb_tools.get(kb_id) or {}
+            obj_rel = round(min(1.0, max(0.35, float(s_item.get("score") or 20) / 50.0)), 3)
+            tech_comp = 1.0 if raw_hn in extra_boosts else (0.78 if technologies else 0.65)
+            ev_q = 0.85 if (technologies or endpoint) else 0.55
+            info_g = round(max(0.40, 0.95 - idx_s * 0.08), 3)
+            rel_s = float(kb_rec.get("reliability_score") or 0.85)
+            res_c = 0.15 if s_item.get("execution_cost") == "low" else (0.45 if s_item.get("execution_cost") == "medium" else 0.75)
+            op_r = 0.10 if s_item.get("approval_level") in ("read_only", "passive", "local_static") else 0.35
+            raw_norm_s = 0.28 * obj_rel + 0.24 * tech_comp + 0.14 * ev_q + 0.18 * info_g + 0.16 * rel_s - 0.10 * res_c - 0.16 * op_r
+            prior_mult_s = float(s_item.get("historical_prior_multiplier", 1.0))
+            norm_s = round(max(0.0, min(1.0, raw_norm_s * prior_mult_s)), 4)
+            s_item["decision_score_normalized"] = norm_s
+            if kb_rec:
+                s_item["official_documentation_reference"] = kb_rec.get("official_documentation_reference", "")
+                s_item["false_positive_characteristics"] = kb_rec.get("false_positive_characteristics", {})
+            p491_scoring.append({
+                "tool": s_item["name"],
+                "kb_tool_id": kb_id,
+                "decision_score": norm_s,
+                "historical_prior_multiplier": prior_mult_s,
+                "factors": {
+                    "objective_relevance": obj_rel,
+                    "technology_compatibility": tech_comp,
+                    "evidence_quality": ev_q,
+                    "expected_information_gain": info_g,
+                    "tool_reliability": rel_s,
+                    "resource_cost": res_c,
+                    "operational_risk": op_r,
+                    "redundancy": 0.0,
+                },
+            })
+    except Exception:
+        pass
+
     return {
         "methodology_id": eff_primary_mid,
         "methodology_ids": eff_mids,
         "environment": environment,
         "task": task,
+        "historical_priors_applied": bool(tool_mults),
         "selected_count": len(selected),
         "selected_tools": selected,
         "complementary_chain": [s["name"] for s in chain],
         "skipped_tools": skipped[:15],
         "proposed_methodologies": list(dict.fromkeys([m for m in proposed_meths if m in METHODOLOGY_BY_ID]))[:12],
+        "phase49_1_decision_scoring": p491_scoring,
         "reasoning_summary": (
             f"Selected {len(selected)} complementary {environment}-verified tool(s) ({', '.join(s['name'] for s in chain)}) "
             f"out of {inv['summary'].get('sandbox_functional', 0) if environment == 'sandbox' else inv['summary']['functional']} functional tools; "
@@ -2156,8 +3627,12 @@ def execute_kali_tool(
     scope_ok = False
     scope_reason = ""
     if is_local_fs:
-        tp = Path(opts.get("local_path") or target).resolve()
-        if tp.exists():
+        tp = Path(opts.get("local_path") or target).expanduser().resolve()
+        from nexus.tool_registry import _is_blocked_local_artifact_path
+        if _is_blocked_local_artifact_path(tp):
+            scope_ok = False
+            scope_reason = f"blocked_sensitive_path:{tp}"
+        elif tp.exists():
             scope_ok = True
             scope_reason = f"authorized_local_path:{tp}"
         else:
@@ -2327,12 +3802,15 @@ def execute_kali_tool(
         if mode_js not in ("urls", "secrets"):
             mode_js = "urls"
         if opts.get("stdin_content") is not None:
-            argv = [exe, mode_js]
-            stdin_data = str(opts["stdin_content"])
+            import tempfile as _tf_jsl
+            _js_tmp_dir = _tf_jsl.mkdtemp(prefix="strix_kali_jsluice_")
+            _js_tmp_file = Path(_js_tmp_dir) / "bundle.js"
+            _js_tmp_file.write_text(str(opts["stdin_content"]), encoding="utf-8")
+            opts["_tmp_amass_oam_dir"] = _js_tmp_dir
+            argv = [exe, mode_js, str(_js_tmp_file)]
         elif is_local_fs:
             argv = [exe, mode_js, str(Path(opts.get("local_path") or target).resolve())]
         else:
-            # Fetch JS content cleanly via curl/urllib? jsluice expects local file or stdin
             argv = [exe, mode_js]
             stdin_data = ""
     elif tool_name == "curl":
@@ -2385,7 +3863,7 @@ def execute_kali_tool(
             argv = [exe, "subs", "-names", "-nocolor", "-dir", _am_oam_dir]
         else:
             _, root_d, _ = normalize_host(target)
-            argv = [exe, "enum", "-rigid", "-nocolor", "-timeout", "1", "-dir", _am_oam_dir, "-d", root_d]
+            argv = [exe, "enum", "-rigid", "-silent", "-nocolor", "-timeout", "1", "-dir", _am_oam_dir, "-d", root_d]
     # Phase 4.7 GAP-07: Selective priority tool wrappers (bounded, schema-validated, scope/policy gated)
     elif tool_name == "osv-scanner":
         lpath = str(Path(opts.get("local_path") or target).resolve())
@@ -2420,6 +3898,14 @@ def execute_kali_tool(
     cmd_str = " ".join(argv)
     eff_argv = list(argv)
     eff_env = _isolated_env()
+    if tool_name == "amass":
+        for _npk in ("NO_PROXY", "no_proxy"):
+            _cur_np = eff_env.get(_npk, "")
+            _np_parts = [x.strip() for x in _cur_np.split(",") if x.strip()]
+            for _lh in ("localhost", "127.0.0.1"):
+                if _lh not in _np_parts:
+                    _np_parts.append(_lh)
+            eff_env[_npk] = ",".join(_np_parts)
     is_network_tool = tool_name not in ("gitleaks", "trivy", "semgrep", "osv-scanner", "trufflehog", "jsluice") and not (tool_name == "amass" and opts.get("oam_self_test"))
     egress_unix = os.environ.get("STRIX_EGRESS_UNIX_SOCK", "").strip()
     netns_required = os.environ.get("STRIX_NETNS_ENFORCED", "0").strip() == "1"
@@ -2558,13 +4044,34 @@ def execute_kali_tool(
                         _c_oam.close()
                 elif not opts.get("oam_self_test"):
                     _, _root_d_am, _ = normalize_host(target)
-                    _subs_p = subprocess.run(
-                        [exe, "subs", "-ip", "-nocolor", "-dir", str(_am_dir_p), "-d", _root_d_am],
-                        capture_output=True, text=True, timeout=min(10, max(3, timeout // 2)),
-                        env=eff_env, stdin=subprocess.DEVNULL,
-                    )
-                    if (_subs_p.stdout or "").strip():
-                        stdout = stdout + "\n" + _subs_p.stdout
+                    _extra_lines: list[str] = []
+                    _subs_cmds = [[exe, "subs", "-names", "-ip", "-nocolor", "-d", _root_d_am]]
+                    if _adb.is_file():
+                        _subs_cmds.append([exe, "subs", "-names", "-ip", "-nocolor", "-dir", str(_am_dir_p), "-d", _root_d_am])
+                    for _scmd in _subs_cmds:
+                        _subs_p = subprocess.run(
+                            _scmd,
+                            capture_output=True, text=True, timeout=min(10, max(3, timeout // 2)),
+                            env=eff_env, stdin=subprocess.DEVNULL,
+                        )
+                        if (_subs_p.stdout or "").strip():
+                            _extra_lines.append(_subs_p.stdout.strip())
+                    # Also parse Amass v5 session-*.log JSONL relationship events
+                    for _slog in sorted(_am_dir_p.glob("session-*.log")):
+                        try:
+                            for _sl in _slog.read_text(encoding="utf-8", errors="ignore").splitlines():
+                                _sl = _sl.strip()
+                                if not _sl.startswith("{"):
+                                    continue
+                                _ev = json.loads(_sl)
+                                for _cand in (str(_ev.get("from") or ""), str(_ev.get("to") or "")):
+                                    _c = _cand.strip().lower().rstrip(".")
+                                    if _c and (_c == _root_d_am or _c.endswith("." + _root_d_am)):
+                                        _extra_lines.append(_c)
+                        except Exception:
+                            continue
+                    if _extra_lines:
+                        stdout = (stdout + "\n" + "\n".join(_extra_lines)).strip()
         except Exception:
             pass
         finally:
@@ -3150,7 +4657,7 @@ class DynamicInvestigationOrchestrator:
             "generated_at": utc_now(),
             "project_id": self.manifest.project_id,
             "run_id": self.run_id,
-            "engine_authority": "native_strix ($STRIX_HOME/bin/strix.real)",
+            "engine_authority": "native_strix ($STRIX_CTF_HOME/bin/strix.real)",
             "inventory_summary": self.inventory.get("summary") or {},
             "by_category": self.inventory.get("by_category") or {},
             "metrics": {
@@ -3390,7 +4897,14 @@ def reconcile_native_tool_executions(
             cmd = str(arg_obj.get("cmd") or arg_obj.get("command") or "").strip()
             if not cmd:
                 continue
-            matched_tools = list(dict.fromkeys(m.group(1).lower() for m in _KNOWN_CLI_TOOL_RE.finditer(cmd)))
+            matched_tools: list[str] = []
+            try:
+                from nexus.tool_activity_telemetry import extract_cli_tools_from_command as _dyn_extract_cli
+                matched_tools = [t for t in _dyn_extract_cli(cmd) if t and t != "shell"]
+            except Exception:
+                matched_tools = []
+            if not matched_tools:
+                matched_tools = list(dict.fromkeys(m.group(1).lower() for m in _KNOWN_CLI_TOOL_RE.finditer(cmd)))
             if not matched_tools:
                 continue
             primary_tool = matched_tools[0]
@@ -3614,11 +5128,18 @@ def get_tool_intelligence_dashboard_snapshot(
         "remaining_opportunities": len(saved_snap.get("remaining_opportunities") or []),
     }
 
+    try:
+        from nexus.cli_tool_engine import get_phase49_cli_tool_dashboard_snapshot
+        p49_snap = get_phase49_cli_tool_dashboard_snapshot(store)
+    except Exception:
+        p49_snap = {}
+
     return {
         "project_id": proj_id,
         "discovered_at": inv.get("discovered_at", ""),
         "summary": inv.get("summary") or {},
         "metrics": metrics,
+        "phase49_cli_tool_engine": p49_snap,
         "categories": sorted((inv.get("by_category") or {}).keys()),
         "tools": filtered_tools,
         "missing_dependencies": missing_info.get("missing_tools") or [],
@@ -4335,3 +5856,45 @@ class SafeHttpVerificationClient:
             "canonical_outcome": probe_res.get("canonical_outcome", "INCONCLUSIVE"),
             "auto_confirmed": False,
         }
+
+
+def get_kali_web_100_snapshot(*, force_refresh: bool = False) -> dict[str, Any]:
+    """Return normalized Top 100+ Kali Web catalog validation merged with live discovery status."""
+    from nexus.kali_web_100_catalog import validate_kali_web_100_inventory
+
+    web_inv = validate_kali_web_100_inventory(force_refresh=force_refresh)
+    disc = discover_kali_tools(force_refresh=force_refresh)
+    by_name = {
+        str(t.get("name") or ""): t
+        for t in (disc.get("tools") or [])
+        if isinstance(t, dict)
+    }
+    web_tools_enriched: list[dict[str, Any]] = []
+    for item in web_inv.get("tools") or []:
+        tid = str(item.get("tool_id") or "")
+        krec = by_name.get(tid) or {}
+        merged = dict(item)
+        merged["in_kali_tool_signatures"] = tid in KALI_TOOL_SIGNATURES
+        merged["strix_integration"] = str(krec.get("strix_integration") or ("native_cli" if item.get("functional") else "not_integrated"))
+        merged["kali_version"] = str(krec.get("version") or item.get("version") or "")
+        web_tools_enriched.append(merged)
+    return {
+        "schema_version": "kali-web-100-snapshot-v1",
+        "summary": {
+            "total_tools": int(web_inv.get("total_tools", 0)),
+            "installed_count": int(web_inv.get("installed_count", 0)),
+            "functional_count": int(web_inv.get("functional_count", 0)),
+            "missing_count": len(web_inv.get("missing_tools") or []),
+            "non_functional_count": len(web_inv.get("non_functional_tools") or []),
+            "all_in_kali_signatures": all(tid in KALI_TOOL_SIGNATURES for tid in (it.get("tool_id") for it in web_inv.get("tools") or [])),
+            "distinct_specialists_mapped": int(web_inv.get("distinct_specialists_mapped", 0)),
+            "distinct_methodologies_mapped": int(web_inv.get("distinct_methodologies_mapped", 0)),
+            "kali_discovery_summary": dict(disc.get("summary") or {}),
+        },
+        "missing_tools": list(web_inv.get("missing_tools") or []),
+        "non_functional_tools": list(web_inv.get("non_functional_tools") or []),
+        "invalid_agent_mappings": list(web_inv.get("invalid_agent_mappings") or []),
+        "invalid_methodology_mappings": list(web_inv.get("invalid_methodology_mappings") or []),
+        "by_domain": dict(web_inv.get("by_domain") or {}),
+        "tools": web_tools_enriched,
+    }

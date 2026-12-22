@@ -28,7 +28,7 @@ from typing import Any, Iterator
 
 from enterprise.state import AssessmentStateStore, utc_now
 
-GLOBAL_KNOWLEDGE_PATH = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent) / "nexus_knowledge_memory.json"
+GLOBAL_KNOWLEDGE_PATH = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent))) / "nexus_knowledge_memory.json"
 
 _TX_LOCAL = threading.local()
 _MEM_LOCKS_GUARD = threading.Lock()

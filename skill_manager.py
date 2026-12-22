@@ -14,7 +14,6 @@ Capabilities:
 """
 
 from __future__ import annotations
-import os
 
 import argparse
 import datetime
@@ -25,7 +24,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-STRIX_DIR = Path(os.environ.get("STRIX_HOME") or (Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox") else Path(__file__).resolve().parent))
+STRIX_DIR = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent)))
 SOURCES_DIR = STRIX_DIR / "skill-sources"
 REGISTRY_DIR = STRIX_DIR / "skill-registry"
 REGISTRY_PATH = REGISTRY_DIR / "registry.json"

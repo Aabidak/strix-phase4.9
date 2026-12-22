@@ -32,8 +32,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent.parent if (Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox")) else (os.environ.get("STRIX_HOME") or Path(__file__).resolve().parent))
-DEFAULT_PROJECTS_ROOT = STRIX_HOME / "enterprise_projects"
+STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
+DEFAULT_PROJECTS_ROOT = STRIX_HOME / "ctf_projects"
 REAL_DOCKER_SOCK = "/var/run/docker.sock"
 
 _PID_IN_NAME_RE = re.compile(r"(?:^|[_.-])(\d{2,8})(?:$|[_.-])")
@@ -618,6 +618,28 @@ def discover_active_running_project_and_run_ids(
     return active_projects, active_runs
 
 
+_ACTIVE_DISCOVERY_CACHE: tuple[str, str, float, set[str], set[str]] | None = None
+
+
+def discover_active_running_project_and_run_ids_cached(
+    *,
+    projects_root: str | Path = DEFAULT_PROJECTS_ROOT,
+    tmp_root: str | Path = "/tmp",
+    ttl_sec: float = 2.0,
+) -> tuple[set[str], set[str]]:
+    """Cached wrapper around `discover_active_running_project_and_run_ids` for fast read-only checks."""
+    global _ACTIVE_DISCOVERY_CACHE
+    pr_s = str(projects_root)
+    tr_s = str(tmp_root)
+    now_m = time.monotonic()
+    hit = _ACTIVE_DISCOVERY_CACHE
+    if hit is not None and hit[0] == pr_s and hit[1] == tr_s and (now_m - hit[2]) < max(0.1, ttl_sec):
+        return set(hit[3]), set(hit[4])
+    prjs, runs = discover_active_running_project_and_run_ids(projects_root=projects_root, tmp_root=tmp_root)
+    _ACTIVE_DISCOVERY_CACHE = (pr_s, tr_s, time.monotonic(), set(prjs), set(runs))
+    return prjs, runs
+
+
 def reconcile_historical_lifecycle_states(
     *,
     projects_root: str | Path = DEFAULT_PROJECTS_ROOT,
@@ -792,11 +814,26 @@ def reconcile_historical_lifecycle_states(
                     )
                     """
                 )
+                con.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS lifecycle_reconciliation_snapshots (
+                        snap_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        reconciled_at TEXT NOT NULL,
+                        table_name TEXT NOT NULL,
+                        row_pk_col TEXT NOT NULL,
+                        row_pk_val TEXT NOT NULL,
+                        prev_row_json TEXT NOT NULL
+                    )
+                    """
+                )
 
             run_rows = [dict(r) for r in con.execute("SELECT * FROM assessment_runs ORDER BY rowid ASC").fetchall()]
             acols = {r[1] for r in con.execute("PRAGMA table_info(assessment_runs)").fetchall()}
             run_status_by_id: dict[str, str] = {}
             proj_has_live_run = False
+
+            from nexus.execution_state import ENDED_RUN_STATUSES, _safe_load_json_obj, _safe_read_run_json
+            snap_batch: list[tuple[str, str, str, str, str]] = []
 
             for rr in run_rows:
                 rid = str(rr.get("run_id") or "")
@@ -807,20 +844,49 @@ def reconcile_historical_lifecycle_states(
                     run_status_by_id[rid] = rst
                     proj_has_live_run = True
                     continue
-                if rst in live_statuses and not ended_at:
-                    # Orphaned stale 'running' run (owner project is not in active_prjs and no lock is held)
+                nrd_s = str(rr.get("native_run_dir") or "").strip()
+                sj_obj = _safe_load_json_obj(rr.get("summary_json") or "")
+                rj_obj = _safe_read_run_json(nrd_s or str(sj_obj.get("native_run_dir") or ""))
+                rj_st = str(rj_obj.get("status") or "").strip().lower()
+                rj_end = str(rj_obj.get("end_time") or "").strip()
+                sj_st = str(sj_obj.get("native_scan_status") or "").strip().lower()
+
+                needs_close_stale = (rst in live_statuses and not ended_at)
+                needs_normalize_ended = (rst in live_statuses and bool(ended_at))
+                if needs_close_stale or needs_normalize_ended:
+                    if rj_st in ENDED_RUN_STATUSES:
+                        target_st = rj_st
+                    elif sj_st in ENDED_RUN_STATUSES:
+                        target_st = sj_st
+                    elif needs_normalize_ended:
+                        target_st = "interrupted" if rr.get("interrupted") else "completed"
+                    else:
+                        target_st = "interrupted"
+                    target_intr = 1 if (target_st in interrupted_statuses or target_st == "stopped") else 0
+                    # Use authentic run.json end_time if present; NEVER fabricate ended_at = now_iso!
+                    auth_ended_at = ended_at or rj_end
                     totals["stale_runs_closed_interrupted"] += 1
                     p_changes["stale_runs"] += 1
-                    audit_batch.append((now_iso, rid, "assessment_run", rid, rst, "interrupted", "orphaned_running_run_without_live_process"))
+                    reason_s = (
+                        "ended_at_or_run_json_contradicted_running_status"
+                        if (needs_normalize_ended or rj_end or rj_st in ENDED_RUN_STATUSES)
+                        else "orphaned_running_run_without_live_process"
+                    )
+                    audit_batch.append((now_iso, rid, "assessment_run", rid, rst, target_st, reason_s))
                     if not dry_run:
+                        snap_batch.append((now_iso, "assessment_runs", "run_id", rid, json.dumps({
+                            "status": rr.get("status"),
+                            "ended_at": rr.get("ended_at"),
+                            "interrupted": rr.get("interrupted"),
+                        }, default=str)))
                         if "ended_at" in acols and "interrupted" in acols:
                             con.execute(
-                                "UPDATE assessment_runs SET status='interrupted', ended_at=COALESCE(NULLIF(ended_at,''), ?), interrupted=1 WHERE run_id=?",
-                                (now_iso, rid),
+                                "UPDATE assessment_runs SET status=?, ended_at=?, interrupted=? WHERE run_id=?",
+                                (target_st, auth_ended_at, target_intr, rid),
                             )
                         else:
-                            con.execute("UPDATE assessment_runs SET status='interrupted' WHERE run_id=?", (rid,))
-                    rst = "interrupted"
+                            con.execute("UPDATE assessment_runs SET status=? WHERE run_id=?", (target_st, rid))
+                    rst = target_st
                 run_status_by_id[rid] = rst
 
             # Pre-index verification_records per (run_id, target_type, target_id) and historical evidence_records
@@ -1154,7 +1220,8 @@ def reconcile_historical_lifecycle_states(
                         prev_out = str(td.get("outcome") or "").strip()
                         tag = f"[PHASE48_3:{new_ts.upper()} from={cur_ts} at={now_iso}]"
                         upd_out = f"{prev_out} | {tag}".strip(" |") if prev_out else tag
-                        comp_at = str(td.get("completed_at") or "").strip() or now_iso
+                        # Preserve authentic completed_at only (never fabricate reconciler timestamp as task completion)
+                        comp_at = str(td.get("completed_at") or "").strip()
                         con.execute(
                             "UPDATE tool_investigation_tasks SET status=?, outcome=?, completed_at=? WHERE task_id=?",
                             (new_ts, upd_out[:500], comp_at, tid),
@@ -1169,6 +1236,15 @@ def reconcile_historical_lifecycle_states(
                         VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
                         audit_batch,
+                    )
+                if snap_batch:
+                    con.executemany(
+                        """
+                        INSERT INTO lifecycle_reconciliation_snapshots
+                        (reconciled_at, table_name, row_pk_col, row_pk_val, prev_row_json)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        snap_batch,
                     )
                 con.execute("COMMIT")
                 totals["audit_entries_recorded"] += len(audit_batch)
@@ -1265,6 +1341,336 @@ def reconcile_historical_lifecycle_states(
         "reconciled_at": now_iso,
         "totals": totals,
         "projects": per_project_preview,
+    }
+
+
+def rollback_lifecycle_reconciliation(db_path: str | Path, *, reconciled_at: str = "") -> dict[str, Any]:
+    """
+    Reversibly restore pre-reconciliation `assessment_runs` rows from
+    `lifecycle_reconciliation_snapshots` (for a given `reconciled_at` batch or latest batch).
+    """
+    p = Path(db_path)
+    if not p.is_file():
+        return {"ok": False, "error": f"DB not found: {p}"}
+    con = sqlite3.connect(str(p), timeout=10.0)
+    con.isolation_level = None
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute("PRAGMA busy_timeout=5000")
+        tabs = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "lifecycle_reconciliation_snapshots" not in tabs:
+            return {"ok": True, "restored_rows": 0, "note": "no_snapshots_table"}
+        batch_ts = str(reconciled_at or "").strip()
+        if not batch_ts:
+            r_latest = con.execute(
+                "SELECT reconciled_at FROM lifecycle_reconciliation_snapshots ORDER BY snap_id DESC LIMIT 1"
+            ).fetchone()
+            if not r_latest:
+                return {"ok": True, "restored_rows": 0, "note": "no_snapshots_recorded"}
+            batch_ts = str(r_latest[0])
+        rows = con.execute(
+            "SELECT * FROM lifecycle_reconciliation_snapshots WHERE reconciled_at=? ORDER BY snap_id DESC",
+            (batch_ts,),
+        ).fetchall()
+        restored = 0
+        con.execute("BEGIN IMMEDIATE")
+        for row in rows:
+            if row["table_name"] == "assessment_runs" and row["row_pk_col"] == "run_id":
+                prev = json.loads(row["prev_row_json"] or "{}")
+                con.execute(
+                    "UPDATE assessment_runs SET status=?, ended_at=?, interrupted=? WHERE run_id=?",
+                    (prev.get("status"), prev.get("ended_at"), prev.get("interrupted"), row["row_pk_val"]),
+                )
+                restored += 1
+        con.execute("DELETE FROM lifecycle_reconciliation_snapshots WHERE reconciled_at=?", (batch_ts,))
+        con.execute("COMMIT")
+        return {"ok": True, "reconciled_at": batch_ts, "restored_rows": restored}
+    except Exception:
+        try:
+            con.execute("ROLLBACK")
+        except Exception:
+            pass
+        raise
+    finally:
+        con.close()
+
+
+PERSISTENT_SERVICE_MARKERS: tuple[str, ...] = (
+    "strix_router.py",
+    "skill_dashboard.py",
+    "strix_keepawake.py",
+    "groq-proxy",
+    "openrouter-proxy",
+    "g4f",
+)
+
+SESSION_BACKEND_SCRIPTS: tuple[str, ...] = (
+    "strix.real",
+    "strix-tui",
+    "strix_hud_bar.py",
+    "egress_guard.py",
+    "docker_egress_controller.py",
+    "desktop_sync.py",
+    "interactive_session_bridge.py",
+    "mcp_kb_server.py",
+    "mcp_tool_intel_server.py",
+    "mcp_live_intel_server.py",
+    "mcp_ctf_intel_server.py",
+    "mcp_ctf_top100_server.py",
+    "mcp_mobile_sec_server.py",
+    "mcp_security_ecosystem_server.py",
+)
+
+
+def is_persistent_strix_service_cmdline(cmd: str) -> bool:
+    """Return True if command line belongs to persistent Web UI, Token Usage, Visual Brain, Router, or Keepawake services."""
+    low = str(cmd or "").lower()
+    return any(m.lower() in low for m in PERSISTENT_SERVICE_MARKERS)
+
+
+def list_strix_sandbox_container_ids(*, docker_sock: str = REAL_DOCKER_SOCK) -> set[str]:
+    """Return IDs of running/existing STRIX sandbox containers (excludes persistent labs)."""
+    out: set[str] = set()
+    if not docker_sock or not os.path.exists(docker_sock):
+        return out
+    code, body = _docker_unix_request(docker_sock, "GET", "/containers/json?all=1")
+    if code != 200 or not body:
+        return out
+    try:
+        rows = json.loads(body.decode("utf-8", errors="ignore"))
+    except Exception:
+        return out
+    for c in (rows if isinstance(rows, list) else []):
+        cid = str((c or {}).get("Id") or "")
+        img = str((c or {}).get("Image") or "")
+        lbls = dict((c or {}).get("Labels") or {})
+        names = [str(n) for n in ((c or {}).get("Names") or [])]
+        if (
+            lbls.get("strix.managed") == "true"
+            or "strix-sandbox" in img
+            or any(nm.startswith(("/strix-adp-", "/strix-sandbox")) for nm in names)
+        ):
+            if cid:
+                out.add(cid)
+                out.add(cid[:12])
+    return out
+
+
+def _read_proc_ppid_and_cmd() -> tuple[dict[int, int], dict[int, str], dict[int, list[int]]]:
+    ppid_of: dict[int, int] = {}
+    cmd_of: dict[int, str] = {}
+    children_of: dict[int, list[int]] = {}
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return ppid_of, cmd_of, children_of
+    for p in proc_root.iterdir():
+        if not p.name.isdigit():
+            continue
+        pid = int(p.name)
+        try:
+            stat_txt = (p / "stat").read_text(encoding="utf-8", errors="ignore")
+            rparen = stat_txt.rfind(")")
+            if rparen != -1:
+                after = stat_txt[rparen + 2 :].split()
+                if len(after) >= 2 and after[1].isdigit():
+                    ppid = int(after[1])
+                    ppid_of[pid] = ppid
+                    children_of.setdefault(ppid, []).append(pid)
+            cmd = (p / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore").strip()
+            cmd_of[pid] = cmd
+        except OSError:
+            continue
+    return ppid_of, cmd_of, children_of
+
+
+def terminate_session_backends_immediately(
+    *,
+    session_pid: int = 0,
+    baseline_containers: set[str] | list[str] | tuple[str, ...] | None = None,
+    docker_sock: str = REAL_DOCKER_SOCK,
+    tmp_root: str | Path = "/tmp",
+    dry_run: bool = False,
+    allow_in_test_mode: bool = False,
+) -> dict[str, Any]:
+    """
+    Synchronously stop session-scoped STRIX backend processes (`strix.real`, `strix-tui`,
+    `mcp_*_server.py`, `strix_hud_bar.py`, `egress_guard.py`, `docker_egress_controller.py`,
+    session `caido-cli`, `tmux strix-hud-*`) and STRIX sandbox containers upon exiting STRIX,
+    while unconditionally preserving persistent services (`strix_router.py` :9092,
+    `skill_dashboard.py` :9095/:9096, `strix_keepawake.py`, g4f/proxies, and target lab containers).
+    """
+    if os.environ.get("STRIX_TEST_MODE", "").strip() == "1" and not allow_in_test_mode:
+        return {"ok": True, "skipped": "STRIX_TEST_MODE"}
+
+    ppid_of, cmd_of, children_of = _read_proc_ppid_and_cmd()
+
+    # Protect self + all ancestors (e.g., exiting launcher shell executing `post` hook) up to init
+    protected_pids: set[int] = {1}
+    cur = os.getpid()
+    for _ in range(64):
+        if cur <= 1 or cur in protected_pids:
+            break
+        protected_pids.add(cur)
+        cur = ppid_of.get(cur, 1)
+
+    # Collect descendants of exiting `session_pid`
+    session_desc: set[int] = set()
+    if session_pid > 1:
+        stack = list(children_of.get(session_pid, []))
+        while stack:
+            c = stack.pop()
+            if c in session_desc:
+                continue
+            session_desc.add(c)
+            stack.extend(children_of.get(c, []))
+
+    # Detect whether any OTHER unrelated `strix` launcher (`bin/strix`) or `strix.real` remains alive
+    other_live_sessions: set[int] = set()
+    for pid, cmd in cmd_of.items():
+        if pid in protected_pids or pid == session_pid or pid in session_desc:
+            continue
+        if is_persistent_strix_service_cmdline(cmd):
+            continue
+        low = cmd.lower()
+        if "/.strix/bin/strix.real" in low or ("/.strix/bin/strix" in low and "/.strix/bin/strix." not in low):
+            other_live_sessions.add(pid)
+
+    target_pids: set[int] = set()
+    for pid, cmd in cmd_of.items():
+        if pid in protected_pids or pid <= 1:
+            continue
+        if is_persistent_strix_service_cmdline(cmd):
+            continue
+        in_session_tree = pid in session_desc
+        low = cmd.lower()
+        is_session_backend = any(tok.lower() in low for tok in SESSION_BACKEND_SCRIPTS) or (
+            "caido" in low and any(k in cmd for k in ("strix-caido", "/.strix/", "strix_runs", "--import-ca-cert /app/certs/ca.p12"))
+        )
+        if not is_session_backend and not in_session_tree:
+            continue
+        if in_session_tree or not other_live_sessions or session_pid == 0:
+            target_pids.add(pid)
+        elif ppid_of.get(pid, 1) == 1:
+            target_pids.add(pid)
+
+    terminated_pids: list[int] = []
+    if target_pids and not dry_run:
+        for pid in sorted(target_pids, reverse=True):
+            try:
+                os.kill(pid, signal.SIGTERM)
+                terminated_pids.append(pid)
+            except OSError:
+                pass
+        deadline = time.monotonic() + 0.25
+        while time.monotonic() < deadline:
+            if not any(_pid_is_alive(pid) for pid in terminated_pids):
+                break
+            time.sleep(0.05)
+        for pid in terminated_pids:
+            if _pid_is_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+    elif dry_run:
+        terminated_pids = sorted(target_pids)
+
+    # Terminate matching tmux HUD sockets (`strix-hud-<session_pid>` or all when no other session alive)
+    killed_tmux_sockets: list[str] = []
+    uid = os.getuid()
+    tmux_dir = Path(tmp_root) / f"tmux-{uid}"
+    if tmux_dir.is_dir():
+        for sock in sorted(tmux_dir.glob("strix-hud-*")):
+            sname = sock.name
+            if session_pid > 0 and sname != f"strix-hud-{session_pid}" and other_live_sessions:
+                continue
+            if not dry_run:
+                try:
+                    import subprocess as _sp
+                    _sp.run(["tmux", "-u", "-L", sname, "kill-server"], capture_output=True, timeout=3, check=False)
+                except Exception:
+                    pass
+                try:
+                    sock.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            killed_tmux_sockets.append(sname)
+
+    # Immediately stop & remove STRIX sandbox containers belonging to this session or orphaned (never lab targets)
+    base_set = {str(x) for x in (baseline_containers or ())}
+    removed_containers: list[str] = []
+    preserved_containers: list[str] = []
+    if docker_sock and os.path.exists(docker_sock):
+        code, body = _docker_unix_request(docker_sock, "GET", "/containers/json?all=1")
+        if code == 200 and body:
+            try:
+                containers = json.loads(body.decode("utf-8", errors="ignore"))
+            except Exception:
+                containers = []
+            for c in (containers if isinstance(containers, list) else []):
+                cid = str((c or {}).get("Id") or "")
+                if not cid:
+                    continue
+                img = str((c or {}).get("Image") or "")
+                lbls = dict((c or {}).get("Labels") or {})
+                names = [str(n) for n in ((c or {}).get("Names") or [])]
+                mounts = list((c or {}).get("Mounts") or [])
+                is_sandbox = (
+                    lbls.get("strix.managed") == "true"
+                    or "strix-sandbox" in img
+                    or any(nm.startswith(("/strix-adp-", "/strix-sandbox")) for nm in names)
+                )
+                if not is_sandbox:
+                    preserved_containers.append(cid[:12])
+                    continue
+
+                ctrl_pid_s = str(lbls.get("strix.controller_pid") or "").strip()
+                ctrl_pid = int(ctrl_pid_s) if ctrl_pid_s.isdigit() else 0
+                owned_by_exiting = ctrl_pid > 0 and (ctrl_pid == session_pid or ctrl_pid in session_desc or not _pid_is_alive(ctrl_pid))
+                created_during_session = bool(baseline_containers is not None) and (cid not in base_set and cid[:12] not in base_set)
+                no_other_sessions = (not other_live_sessions) or (session_pid == 0)
+
+                should_stop = owned_by_exiting or no_other_sessions or (created_during_session and (ctrl_pid == 0 or ctrl_pid in session_desc))
+                if not should_stop:
+                    preserved_containers.append(cid[:12])
+                    continue
+
+                if not dry_run:
+                    _docker_unix_request(docker_sock, "POST", f"/containers/{cid}/stop?t=1")
+                    del_q = "?force=1" if mounts else "?force=1&v=1"
+                    rc_d, _ = _docker_unix_request(docker_sock, "DELETE", f"/containers/{cid}{del_q}")
+                    if rc_d in (200, 204, 404):
+                        removed_containers.append(cid[:12])
+                else:
+                    removed_containers.append(cid[:12])
+
+    # Remove session temp files if session_pid specified
+    tmp_p = Path(tmp_root)
+    if session_pid > 0 and tmp_p.is_dir() and not dry_run:
+        for pat in (
+            f"strix-hud-run-{session_pid}.sh",
+            f"strix-hud-rc-{session_pid}",
+            f"strix-pause-{session_pid}.state",
+            f"strix-session-{session_pid}.meta",
+            f"strix-mcp-interactive-{session_pid}.json",
+            f"strix-interactive-brief-{session_pid}.md",
+            f"strix-interactive-{session_pid}.json",
+            f"strix-interactive-{session_pid}.json.lock",
+        ):
+            try:
+                (tmp_p / pat).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    return {
+        "ok": True,
+        "dry_run": dry_run,
+        "session_pid": session_pid,
+        "other_live_sessions": sorted(other_live_sessions),
+        "terminated_pids": terminated_pids,
+        "killed_tmux_sockets": killed_tmux_sockets,
+        "removed_containers": removed_containers,
+        "preserved_containers": preserved_containers,
     }
 
 

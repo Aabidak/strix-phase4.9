@@ -39,8 +39,8 @@ CTF_CATEGORIES: tuple[str, ...] = (
 LEARNING_MODES: tuple[str, ...] = ("guided", "practice", "analysis")
 INVESTIGATION_PROFILES: dict[str, dict[str, Any]] = {
     "quick": {"max_time_sec": 25.0, "max_tool_calls": 14, "max_http_requests": 12, "max_hypotheses": 6, "max_rounds": 2, "deep_lsb": False},
-    "standard": {"max_time_sec": 60.0, "max_tool_calls": 25, "max_http_requests": 24, "max_hypotheses": 12, "max_rounds": 4, "deep_lsb": True},
-    "deep": {"max_time_sec": 120.0, "max_tool_calls": 48, "max_http_requests": 40, "max_hypotheses": 20, "max_rounds": 6, "deep_lsb": True},
+    "standard": {"max_time_sec": 60.0, "max_tool_calls": 25, "max_http_requests": 56, "max_hypotheses": 12, "max_rounds": 4, "deep_lsb": True},
+    "deep": {"max_time_sec": 120.0, "max_tool_calls": 48, "max_http_requests": 84, "max_hypotheses": 20, "max_rounds": 6, "deep_lsb": True},
 }
 DIFFICULTY_LEVELS: tuple[str, ...] = ("Beginner", "Intermediate", "Advanced", "Expert", "Insane", "Titan")
 
@@ -328,6 +328,9 @@ class CTFChallengeSpec:
     investigation_profile: str = "standard"  # quick | standard | deep
     difficulty_hint: str = ""  # Optional Beginner..Titan hint
     multi_stage_expected: bool = False  # True when challenge requires dependent multi-step correlation
+    ai_assist: bool = False  # Opt-in closed-loop multi-turn LLM specialist reasoning
+    ai_profile: str = "BALANCED"  # FAST | BALANCED | DEEP | COMPETITION | LEARNING
+    ai_max_turns: int = 3  # Bounded LLM reasoning turns (1..3)
 
     def to_serializable(self) -> dict[str, Any]:
         d = {
@@ -348,5 +351,8 @@ class CTFChallengeSpec:
             "investigation_profile": self.investigation_profile,
             "difficulty_hint": self.difficulty_hint,
             "multi_stage_expected": bool(self.multi_stage_expected),
+            "ai_assist": bool(self.ai_assist),
+            "ai_profile": str(self.ai_profile or "BALANCED"),
+            "ai_max_turns": int(self.ai_max_turns),
         }
         return d

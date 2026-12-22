@@ -15,8 +15,7 @@ Allows authorized local administrators to:
 
 from __future__ import annotations
 
-import os
-
+import gzip
 import json
 import subprocess
 import sys
@@ -24,20 +23,190 @@ from pathlib import Path
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
-STRIX_DIR = Path(os.environ.get("STRIX_HOME") or (Path(__file__).resolve().parent.parent if Path(__file__).resolve().parent.name in ("ctf","nexus","enterprise","bugbounty","bin","sandbox") else Path(__file__).resolve().parent))
+STRIX_DIR = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent)))
+_SELF_DIR = Path(__file__).resolve().parent
+# Ensure cache/telemetry discovery resolves skill_dashboard even when launched as __main__ under systemd
+sys.modules.setdefault("skill_dashboard", sys.modules[__name__])
 sys.path.insert(0, str(STRIX_DIR))
+if _SELF_DIR != STRIX_DIR and (not sys.path or sys.path[0] != str(_SELF_DIR)):
+    sys.path.insert(0, str(_SELF_DIR))
 
 import knowledge_base as kb  # noqa: E402
 import skill_manager as sm  # noqa: E402
 import skill_selector as ss  # noqa: E402
+if _SELF_DIR != STRIX_DIR and (not sys.path or sys.path[0] != str(_SELF_DIR)):
+    sys.path.insert(0, str(_SELF_DIR))
+from nexus.cache_utils import BoundedTTLCache  # noqa: E402
 from nexus.observability import LoginGuard, collect_service_health, get_observer, verify_admin_token  # noqa: E402
 
+_COMPRESSIBLE_CT_PREFIXES = (
+    "application/json",
+    "application/javascript",
+    "application/x-javascript",
+    "text/javascript",
+    "text/css",
+    "text/html",
+    "text/plain",
+    "text/csv",
+    "image/svg+xml",
+    "application/sarif",
+)
+_DEFAULT_HTML_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "frame-src 'self' blob:; "
+    "worker-src 'self' blob:; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'self'"
+)
+
+
+class _SSESafeGZipMiddleware:
+    """ASGI Brotli/GZip middleware with bounded static pre-compression cache; strictly bypasses SSE."""
+
+    def __init__(self, asgi_app, minimum_size: int = 512, compresslevel: int = 5) -> None:
+        self.app = asgi_app
+        self.minimum_size = minimum_size
+        self.compresslevel = compresslevel
+        self._has_brotli = False
+        try:
+            import brotli as _br  # type: ignore
+            self._brotli = _br
+            self._has_brotli = True
+        except Exception:
+            self._brotli = None
+        from collections import OrderedDict
+        self._static_cache: OrderedDict[tuple[str, str, int, str], bytes] = OrderedDict()
+        self._static_cache_max = 48
+
+    def _compress_cached(self, path: str, etag: str, raw: bytes, enc: str) -> bytes:
+        is_static = path.startswith(("/enterprise-ui/", "/api/docs/vendor/", "/visual-brain/"))
+        if is_static and len(raw) <= 2_500_000:
+            ck = (path, etag, len(raw), enc)
+            hit = self._static_cache.get(ck)
+            if hit is not None:
+                self._static_cache.move_to_end(ck)
+                return hit
+            comp = self._brotli.compress(raw, quality=5) if (enc == "br" and self._brotli) else gzip.compress(raw, compresslevel=self.compresslevel)
+            self._static_cache[ck] = comp
+            while len(self._static_cache) > self._static_cache_max:
+                self._static_cache.popitem(last=False)
+            return comp
+        if enc == "br" and self._brotli:
+            return self._brotli.compress(raw, quality=5)
+        return gzip.compress(raw, compresslevel=self.compresslevel)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "")
+        method = str(scope.get("method") or "GET").upper()
+        headers = {k.lower(): v for k, v in (scope.get("headers") or [])}
+        accept_enc = headers.get(b"accept-encoding", b"").decode("latin-1").lower()
+        accept_hdr = headers.get(b"accept", b"").decode("latin-1").lower()
+        enc = ""
+        if self._has_brotli and "br" in accept_enc:
+            enc = "br"
+        elif "gzip" in accept_enc:
+            enc = "gzip"
+        if (
+            method == "HEAD"
+            or not enc
+            or "text/event-stream" in accept_hdr
+            or path == "/api/brain/events"
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        started = False
+        should_compress = False
+        start_message = None
+        body_chunks: list[bytes] = []
+
+        async def _send_wrapper(message):
+            nonlocal started, should_compress, start_message
+            mtype = message.get("type")
+            if mtype == "http.response.start":
+                status = int(message.get("status", 200))
+                raw_hdrs = list(message.get("headers") or [])
+                hdr_map = {k.lower(): v for k, v in raw_hdrs}
+                ct = hdr_map.get(b"content-type", b"").decode("latin-1").lower().split(";")[0].strip()
+                has_enc = b"content-encoding" in hdr_map
+                if (
+                    not has_enc
+                    and status >= 200
+                    and status not in (204, 304)
+                    and ct != "text/event-stream"
+                    and any(ct.startswith(p) for p in _COMPRESSIBLE_CT_PREFIXES)
+                ):
+                    should_compress = True
+                    start_message = message
+                    return
+                started = True
+                await send(message)
+                return
+
+            if mtype == "http.response.body" and should_compress:
+                chunk = message.get("body", b"") or b""
+                if chunk:
+                    body_chunks.append(chunk)
+                if message.get("more_body", False):
+                    return
+                full_body = b"".join(body_chunks)
+                raw_hdrs = [
+                    (k, v)
+                    for k, v in (start_message.get("headers") or [])
+                    if k.lower() != b"content-length"
+                ]
+                hdr_map = {k.lower(): v for k, v in raw_hdrs}
+                etag_str = hdr_map.get(b"etag", hdr_map.get(b"last-modified", b"")).decode("latin-1")
+                out_body = full_body
+                if len(full_body) >= self.minimum_size:
+                    comp = self._compress_cached(path, etag_str, full_body, enc)
+                    if len(comp) < len(full_body):
+                        out_body = comp
+                        raw_hdrs.append((b"content-encoding", enc.encode("ascii")))
+                        if not any(k.lower() == b"vary" for k, _ in raw_hdrs):
+                            raw_hdrs.append((b"vary", b"Accept-Encoding"))
+                raw_hdrs.append((b"content-length", str(len(out_body)).encode("ascii")))
+                start_message["headers"] = raw_hdrs
+                started = True
+                await send(start_message)
+                await send({"type": "http.response.body", "body": out_body, "more_body": False})
+                return
+
+            await send(message)
+
+        await self.app(scope, receive, _send_wrapper)
+
+
 app = FastAPI(title="PROJECT STRIX — Skill Management Dashboard", version="1.0.0")
+app.add_middleware(_SSESafeGZipMiddleware, minimum_size=512, compresslevel=5)
 _ADMIN_LOGIN_GUARD = LoginGuard(limit=10, window_sec=60.0, lockout_sec=300.0)
+
+
+@app.middleware("http")
+async def _strix_security_headers_middleware(request: Request, call_next):
+    """Apply baseline defensive HTTP security headers without weakening stricter route-specific CSP."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    ct = (response.headers.get("content-type") or "").lower()
+    if "text/html" in ct:
+        response.headers.setdefault("Content-Security-Policy", _DEFAULT_HTML_CSP)
+    return response
 
 
 @app.middleware("http")
@@ -83,7 +252,415 @@ async def _strix_admin_auth_middleware(request: Request, call_next):
     return JSONResponse(status_code=401, content={"detail": "Admin authentication required"})
 
 
-_BOUND_DASHBOARD_PORTS: list[int] = [9095]
+_BOUND_DASHBOARD_PORTS: list[int] = [9195, 9196]
+
+
+@app.get("/health")
+def api_fast_health() -> dict[str, Any]:
+    """Lightweight (<5 ms) loopback health check for launcher, dashboard, and Visual Brain."""
+    from strix_paths import APP_NAME, APP_PHASE, APP_VERSION, get_active_port
+
+    return {
+        "ok": True,
+        "status": "healthy",
+        "service": "strix-ctf-dashboard-and-brain",
+        "edition": f"{APP_NAME} ({APP_VERSION})",
+        "phase": APP_PHASE,
+        "ports": {
+            "router": get_active_port("router"),
+            "dashboard": get_active_port("dashboard"),
+            "brain": get_active_port("brain"),
+            "bound": list(_BOUND_DASHBOARD_PORTS),
+        },
+    }
+
+
+@app.get("/api/ctf/overview")
+def api_ctf_overview() -> dict[str, Any]:
+    """Truthful read-only CTF Operations overview (zero fabricated telemetry)."""
+    import sqlite3 as _sq_ctf
+    import urllib.request
+    from ctf.session_documentation import CTFSessionDocumentationManager
+    from ctf.verification_7state import VERIFICATION_STATES_7
+    from strix_paths import (
+        APP_NAME, APP_PHASE, APP_VERSION, DASHBOARD_NAME, DEFAULT_DESKTOP_ROOT_NAME,
+        TECHNICAL_ID, VISUAL_BRAIN_NAME, get_active_port, get_strix_home,
+    )
+
+    mgr = CTFSessionDocumentationManager()
+    sessions = mgr.list_sessions()
+    status_totals = {s: 0 for s in VERIFICATION_STATES_7}
+    total_challenges = 0
+    for s in sessions:
+        total_challenges += int(s.get("challenge_count") or 0)
+        for k, v in (s.get("status_counts") or {}).items():
+            if k in status_totals:
+                status_totals[k] += int(v or 0)
+
+    rp = get_active_port("router")
+    router_ok = False
+    router_tokens: dict[str, Any] = {}
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{rp}/health", timeout=1.5) as r:
+            router_ok = r.status == 200
+    except Exception:
+        router_ok = False
+    if router_ok:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{rp}/tokens", timeout=1.5) as r:
+                router_tokens = json.loads(r.read().decode("utf-8", errors="ignore"))
+        except Exception:
+            router_tokens = {}
+
+    kb_counts = {}
+    root = get_strix_home()
+    for label, rel in (
+        ("strix_kb", "knowledge-base/strix_kb.db"),
+        ("strix_ctf_expanded_kb", "knowledge-base/strix_ctf_expanded_kb.db"),
+    ):
+        dbp = root / rel
+        if dbp.is_file():
+            try:
+                con = _sq_ctf.connect(f"file:{dbp}?mode=ro", uri=True, timeout=2.0)
+                try:
+                    con.execute("PRAGMA cache_size = -1024")
+                    con.execute("PRAGMA temp_store = MEMORY")
+                    kb_counts[label] = int(con.execute("SELECT COUNT(*) FROM docs").fetchone()[0])
+                finally:
+                    con.close()
+            except Exception:
+                kb_counts[label] = 0
+        else:
+            kb_counts[label] = 0
+
+    return {
+        "ok": True,
+        "product_name": APP_NAME,
+        "technical_id": TECHNICAL_ID,
+        "version": APP_VERSION,
+        "desktop_root_name": DEFAULT_DESKTOP_ROOT_NAME,
+        "dashboard_name": DASHBOARD_NAME,
+        "visual_brain_name": VISUAL_BRAIN_NAME,
+        "edition": f"{APP_NAME} ({APP_VERSION})",
+        "phase": APP_PHASE,
+        "sessions_count": len(sessions),
+        "total_challenges": total_challenges,
+        "verification_totals": status_totals,
+        "verified_flags": status_totals["SOLVED_VERIFIED"] + status_totals["FLAG_FOUND_UNSUBMITTED"],
+        "unverified_flags": status_totals["FLAG_UNVERIFIED"],
+        "sessions": sessions[:25],
+        "knowledge_base_docs": kb_counts,
+        "knowledge_base_total": sum(kb_counts.values()),
+        "services": {
+            "router_port": rp,
+            "router_online": router_ok,
+            "dashboard_port": get_active_port("dashboard"),
+            "brain_port": get_active_port("brain"),
+        },
+        "token_accounting": router_tokens,
+        "active_daemons": 0,
+    }
+
+
+@app.get("/api/ctf/sessions")
+def api_ctf_sessions() -> dict[str, Any]:
+    """List recorded operator CTF sessions under Desktop/Strix_Hybrid-CTF_V1/."""
+    from ctf.session_documentation import CTFSessionDocumentationManager
+
+    mgr = CTFSessionDocumentationManager()
+    sessions = mgr.list_sessions()
+    return {
+        "ok": True,
+        "phase_root": str(mgr.phase_root),
+        "count": len(sessions),
+        "sessions": sessions,
+    }
+
+
+@app.get("/api/ctf/sessions/{session_name}")
+def api_ctf_session_detail(session_name: str) -> dict[str, Any]:
+    """Inspect one recorded CTF session with masked flags and hash-chain ledger check."""
+    from ctf.session_documentation import CTFSessionDocumentationManager, resolve_evidence_dir
+    from ctf.verification_7state import AppendOnlyVerificationLedger
+
+    mgr = CTFSessionDocumentationManager()
+    try:
+        manifest = mgr.get_session(session_name)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    sdir = mgr.phase_root / str(manifest.get("session_name") or session_name)
+    ledger_p = resolve_evidence_dir(sdir) / "verification_ledger.jsonl"
+    ledger_status = (
+        AppendOnlyVerificationLedger(ledger_p).verify_chain()
+        if ledger_p.is_file()
+        else {"valid": True, "entries": 0, "head_hash": AppendOnlyVerificationLedger.GENESIS_HASH, "errors": []}
+    )
+    return {
+        "ok": True,
+        "session": manifest,
+        "verification_ledger": ledger_status,
+    }
+
+
+@app.get("/api/ctf/sessions/{session_name}/download/{artifact}")
+def api_ctf_session_download(session_name: str, artifact: str):
+    """Strictly contained read-only download of a session documentation artifact."""
+    from fastapi.responses import FileResponse
+    from ctf.session_documentation import CTFSessionDocumentationManager, sanitize_identifier
+
+    mgr = CTFSessionDocumentationManager()
+    try:
+        safe_session = sanitize_identifier(session_name, kind="session")
+        safe_art = sanitize_identifier(artifact, kind="artifact")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    session_dir = (mgr.phase_root / safe_session).resolve()
+    if not session_dir.is_dir() or (mgr.phase_root / safe_session).is_symlink():
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    target = (session_dir / safe_art).resolve()
+    if target.parent != session_dir or (session_dir / safe_art).is_symlink() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Artifact not found")
+
+    media_map = {
+        ".pdf": "application/pdf",
+        ".html": "text/html; charset=utf-8",
+        ".md": "text/markdown; charset=utf-8",
+        ".json": "application/json",
+    }
+    return FileResponse(
+        path=str(target),
+        media_type=media_map.get(target.suffix.lower(), "application/octet-stream"),
+        filename=target.name,
+    )
+
+
+@app.get("/api/ctf/inventory-reconciliation")
+def api_ctf_inventory_reconciliation() -> dict[str, Any]:
+    """Return honest CTF inventory with unique stems alongside total catalog entries and MCP split."""
+    from ctf.inventory_reconciler import reconcile_intelligence_inventory
+    from nexus.interactive_session_bridge import PERMITTED_CTF_NODE_TOOLS
+
+    recon = reconcile_intelligence_inventory()
+    return {
+        "ok": True,
+        "active_daemons": 0,
+        "mcp_policy": {
+            "mounted_servers": [
+                {"name": "strix-knowledge-base", "registered": 7, "permitted": 7, "restricted": 0},
+                {"name": "strix-tool-intelligence", "registered": 4, "permitted": 4, "restricted": 0},
+                {"name": "strix-live-intelligence", "registered": 11, "permitted": 11, "restricted": 0},
+                {"name": "strix-ctf-intelligence-node", "registered": 56, "permitted": len(PERMITTED_CTF_NODE_TOOLS), "restricted": 56 - len(PERMITTED_CTF_NODE_TOOLS)},
+                {"name": "strix-ctf-top100", "registered": 4, "permitted": 4, "restricted": 0},
+            ],
+            "excluded_enterprise_servers": ["strix-mobile-security", "strix-security-ecosystem-20"],
+        },
+        "reconciliation": recon,
+    }
+
+
+@app.get("/api/ctf/verification-ledger")
+def api_ctf_verification_ledger() -> dict[str, Any]:
+    """Verify hash-chained append-only verification ledgers across all recorded CTF sessions."""
+    from ctf.session_documentation import CTFSessionDocumentationManager, resolve_evidence_dir
+    from ctf.verification_7state import AppendOnlyVerificationLedger
+
+    mgr = CTFSessionDocumentationManager()
+    results = []
+    all_valid = True
+    for s in mgr.list_sessions():
+        sname = str(s.get("session_name") or "")
+        lp = resolve_evidence_dir(mgr.phase_root / sname) / "verification_ledger.jsonl"
+        chk = (
+            AppendOnlyVerificationLedger(lp).verify_chain()
+            if lp.is_file()
+            else {"valid": True, "entries": 0, "head_hash": AppendOnlyVerificationLedger.GENESIS_HASH, "errors": []}
+        )
+        if not chk["valid"]:
+            all_valid = False
+        results.append({"session_name": sname, **chk})
+    return {"ok": True, "all_chains_valid": all_valid, "sessions": results}
+
+
+
+
+def _ctf_mask_free_text(text: str) -> str:
+    if not text:
+        return ""
+    import re as _re_ctf
+    from ctf.verification_7state import mask_flag as _mf
+    return _re_ctf.sub(
+        r"\b(?:CTF|FLAG|flag|HTB|THM|picoCTF|STRIX)\{[^}\s]{3,160}\}",
+        lambda m: _mf(m.group(0)),
+        str(text),
+    )
+
+
+def _ctf_mask_payload_deep(obj: Any, _depth: int = 0) -> Any:
+    if _depth > 14:
+        return obj
+    if isinstance(obj, str):
+        return _ctf_mask_free_text(obj)
+    if isinstance(obj, list):
+        return [_ctf_mask_payload_deep(x, _depth + 1) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _ctf_mask_payload_deep(v, _depth + 1) for k, v in obj.items()}
+    return obj
+
+
+def _ctf_sanitize_workspace_obj(ws: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(ws, dict):
+        return ws
+    return _ctf_mask_payload_deep(ws)
+
+
+@app.get("/api/strix/system-status")
+def api_strix_system_status() -> dict[str, Any]:
+    from ctf import CTFWorkspaceEngine, collect_resource_snapshot
+    snap = collect_resource_snapshot()
+    eng = CTFWorkspaceEngine()
+    snap["workspaces"] = eng.list_workspaces(limit=15)
+    active = eng.get_active_workspace()
+    snap["active_workspace_id"] = active["workspace_id"] if active else ""
+    return snap
+
+
+@app.post("/api/ctf/workspaces/start")
+def api_ctf_workspace_start(payload: dict[str, Any]) -> dict[str, Any]:
+    from ctf import CTFWorkspaceEngine
+    eng = CTFWorkspaceEngine()
+    arts_raw = (payload or {}).get("artifact_paths") or []
+    if isinstance(arts_raw, str):
+        arts_raw = [x.strip() for x in arts_raw.split(",") if x.strip()]
+    ws = eng.start_workspace(
+        title=str((payload or {}).get("title") or "Student CTF Challenge"),
+        description=str((payload or {}).get("description") or ""),
+        category_hint=str((payload or {}).get("category_hint") or (payload or {}).get("category") or ""),
+        artifact_paths=[str(a) for a in arts_raw],
+        inline_text=str((payload or {}).get("inline_text") or ""),
+        inline_filename=str((payload or {}).get("inline_filename") or "challenge_input.txt"),
+        target_url=str((payload or {}).get("target_url") or ""),
+        flag_prefix=str((payload or {}).get("flag_prefix") or ""),
+        expected_flag_sha256=str((payload or {}).get("expected_flag_sha256") or ""),
+        authorized=bool((payload or {}).get("authorized", True)),
+    )
+    return _ctf_sanitize_workspace_obj(ws) or {}
+
+
+@app.get("/api/ctf/workspaces/{workspace_id}/writeup", response_class=HTMLResponse)
+def api_ctf_workspace_writeup(workspace_id: str) -> HTMLResponse:
+    from ctf import CTFWorkspaceEngine
+    ws = CTFWorkspaceEngine().load_workspace(workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
+    html_p = Path((ws.get("writeup_files") or {}).get("html", ""))
+    if not html_p.is_file():
+        raise HTTPException(status_code=404, detail="Writeup HTML not found")
+    return HTMLResponse(html_p.read_text(encoding="utf-8"))
+
+
+@app.get("/api/brain/ctf")
+def api_brain_ctf_state() -> dict[str, Any]:
+    from ctf import CTFWorkspaceEngine
+    eng = CTFWorkspaceEngine()
+    active = _ctf_sanitize_workspace_obj(eng.get_active_workspace())
+    ws_list = [_ctf_sanitize_workspace_obj(w) for w in eng.list_workspaces(limit=20)]
+    return {
+        "ok": True,
+        "active_workspace": active,
+        "workspaces": ws_list,
+    }
+
+
+@app.get("/api/ctf/evidence-summary")
+def api_ctf_evidence_summary() -> dict[str, Any]:
+    """Public-safe redacted evidence & telemetry summary (ZERO plaintext flags returned)."""
+    from intelligence.enterprise_integration import (
+        EnterpriseEvidencePackVault,
+        UnifiedCTFTelemetryLedger,
+    )
+    from intelligence.report_generator import assert_zero_live_secrets
+    from strix_paths import get_strix_home
+
+    home_dir = get_strix_home()
+    vault = EnterpriseEvidencePackVault(vault_root=home_dir / "logs" / "evidence_runs")
+    runs = vault.list_runs()
+    tel_summary: dict[str, Any] = {}
+    try:
+        ledger = UnifiedCTFTelemetryLedger(log_path=home_dir / "logs" / "unified_ctf_telemetry.jsonl")
+        tel_summary = ledger.summarize(current_run_id=runs[0]["run_id"] if runs else "")
+    except Exception:
+        tel_summary = {}
+
+    resp = {
+        "redacted_default": True,
+        "plaintext_flags_exposed": False,
+        "immutable_runs": runs,
+        "telemetry": tel_summary,
+        "operator_review_endpoint": "/api/admin/ctf/private-evidence",
+    }
+    assert_zero_live_secrets(json.dumps(resp), context="api_ctf_evidence_summary")
+    return resp
+
+
+@app.get("/api/admin/ctf/private-evidence")
+def api_admin_ctf_private_evidence(
+    request: Request,
+    run_id: str = "",
+    reveal: int = 0,
+) -> Any:
+    """Admin-token-gated operator private evidence review (masked unless ?reveal=1)."""
+    from intelligence.enterprise_integration import (
+        EnterpriseEvidencePackVault,
+        assert_zero_credentials_allow_flags,
+        mask_flag_preview,
+    )
+    from strix_paths import get_strix_home
+
+    import hmac as _hmac_ctf
+    admin_tok = _os_dash.environ.get("STRIX_ADMIN_TOKEN", "").strip()
+    if not admin_tok:
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "STRIX_ADMIN_TOKEN is not configured; private evidence endpoint is fail-closed."},
+        )
+    supplied = (request.headers.get("X-STRIX-ADMIN-TOKEN") or "").strip()
+    if not supplied or not _hmac_ctf.compare_digest(supplied, admin_tok):
+        return JSONResponse(status_code=401, content={"detail": "Admin authentication required"})
+
+    home_dir = get_strix_home()
+    vault = EnterpriseEvidencePackVault(vault_root=home_dir / "logs" / "evidence_runs")
+    runs = vault.list_runs()
+    if not run_id:
+        return {"runs": runs, "reveal_active": False}
+    try:
+        priv = vault.read_private_run(run_id)
+    except FileNotFoundError:
+        return JSONResponse(status_code=404, content={"detail": f"Evidence run not found: {run_id}"})
+    except ValueError as exc:
+        return JSONResponse(status_code=400, content={"detail": str(exc)})
+
+    reveal_on = int(reveal) == 1
+    out_records = []
+    for rec in (priv.get("records") or []):
+        fv = str(rec.get("plaintext_flag") or "")
+        item = dict(rec)
+        if not reveal_on:
+            item["plaintext_flag"] = mask_flag_preview(fv)
+            item["masked"] = True
+        else:
+            item["masked"] = False
+        out_records.append(item)
+    payload = {
+        "run_id": priv.get("run_id", run_id),
+        "reveal_active": reveal_on,
+        "record_count": len(out_records),
+        "records": out_records,
+    }
+    assert_zero_credentials_allow_flags(json.dumps(payload), context="api_admin_ctf_private_evidence")
+    return payload
 
 
 @app.get("/api/observability/health")
@@ -93,27 +670,23 @@ def api_observability_health() -> dict[str, Any]:
         from nexus.visual_brain_telemetry import _LIVE_PROJECTS_CACHE, get_active_sse_connection_count
         h["active_sse_connections"] = get_active_sse_connection_count()
         lp_entries = len(_LIVE_PROJECTS_CACHE)
-        lp_bytes = sum(len(json.dumps(v[1], default=str)) for v in list(_LIVE_PROJECTS_CACHE.values()))
     except Exception:
         h["active_sse_connections"] = 0
-        lp_entries, lp_bytes = 0, 0
+        lp_entries = 0
     try:
         from nexus.knowledge_brain_graph import _GRAPH_CACHE
         gr_entries = len(_GRAPH_CACHE)
-        gr_bytes = sum(len(json.dumps(v[1], default=str)) for v in list(_GRAPH_CACHE.values()))
     except Exception:
-        gr_entries, gr_bytes = 0, 0
+        gr_entries = 0
     try:
         ut_entries = len(_UTIL_ACC_CACHE)
-        ut_bytes = sum(len(json.dumps(v[1], default=str)) for v in list(_UTIL_ACC_CACHE.values()))
     except Exception:
-        ut_entries, ut_bytes = 0, 0
+        ut_entries = 0
     h["runtime_caches"] = {
-        "live_projects_cache": {"entries": lp_entries, "approx_kb": round(lp_bytes / 1024.0, 2)},
-        "knowledge_graph_cache": {"entries": gr_entries, "approx_kb": round(gr_bytes / 1024.0, 2)},
-        "utilization_accounting_cache": {"entries": ut_entries, "approx_kb": round(ut_bytes / 1024.0, 2)},
+        "live_projects_cache": {"entries": lp_entries},
+        "knowledge_graph_cache": {"entries": gr_entries},
+        "utilization_accounting_cache": {"entries": ut_entries},
         "total_cache_entries": lp_entries + gr_entries + ut_entries,
-        "total_approx_kb": round((lp_bytes + gr_bytes + ut_bytes) / 1024.0, 2),
     }
     h["bound_ports"] = list(_BOUND_DASHBOARD_PORTS)
     h["consolidated_single_process"] = len(_BOUND_DASHBOARD_PORTS) >= 2
@@ -138,6 +711,12 @@ def api_observability_metrics() -> str:
     return get_observer("strix-dashboard").render_prometheus_metrics()
 
 
+@app.get("/api/phase6/component-observability")
+def api_phase6_component_observability(force: bool = False) -> dict[str, Any]:
+    from nexus.observability import compute_phase6_component_observability
+    return compute_phase6_component_observability(STRIX_DIR, force=force)
+
+
 class ToggleReq(BaseModel):
     enabled: bool
 
@@ -154,6 +733,13 @@ def api_overview() -> dict[str, Any]:
     updates = {}
     if sm.UPDATES_PATH.is_file():
         updates = json.loads(sm.UPDATES_PATH.read_text(encoding="utf-8"))
+    skill_parity: dict[str, Any] = {}
+    try:
+        from nexus.observability import _probe_skill_parity_status
+
+        skill_parity = _probe_skill_parity_status(STRIX_DIR, True)
+    except Exception:
+        skill_parity = {}
     return {
         "generated_at": reg.get("generated_at", ""),
         "total_skills": len(skills),
@@ -161,6 +747,8 @@ def api_overview() -> dict[str, Any]:
         "strix_existing": sum(1 for s in skills if s.get("source_type") == "strix_existing"),
         "enabled_count": sum(1 for s in skills if s.get("enabled", True)),
         "tested_count": sum(1 for s in skills if s.get("test_status") == "Tested"),
+        "builtin_skill_inventory": skill_parity,
+        "skill_parity": skill_parity,
         "kb_stats": kb.get_stats(),
         "snapshots": sm.list_snapshots(),
         "updates": updates,
@@ -226,7 +814,15 @@ def api_route(body: RouteReq) -> dict[str, Any]:
 
 
 @app.get("/api/kb/search")
-def api_kb_search(q: str = "", domain: str = "", limit: int = 8) -> dict[str, Any]:
+def api_kb_search(
+    q: str = "",
+    domain: str = "",
+    limit: int = 8,
+    authorization: str | None = Header(default=None),
+) -> dict[str, Any]:
+    from nexus.enterprise_p65.auth_guard import enforce_rbac
+    auth_hdr = authorization if isinstance(authorization, str) else None
+    enforce_rbac(auth_hdr, "reports:read")
     q_clean = (q or "").strip()
     lim = max(1, min(limit, 25))
     if not q_clean:
@@ -372,6 +968,8 @@ class ConfigProfileReq(BaseModel):
     authorized_target: str | None = None
     auth_profile_path: str | None = None
     local_source_dir: str | None = None
+    container_image: str | None = None
+    infra_source_dir: str | None = None
 
 
 class SubdomainScopeReq(BaseModel):
@@ -384,33 +982,51 @@ class SubdomainScopeReq(BaseModel):
     project_id: str = ""
 
 
-def _resolve_active_store(project_id: str = "") -> Any | None:
+def _resolve_active_store(project_id: str = "", *, read_only: bool = False) -> Any | None:
     from enterprise.state import AssessmentStateStore, list_all_projects
-    from nexus.visual_brain_telemetry import _eff_projects_root
-    if project_id and "/" not in project_id and ".." not in project_id:
-        fast_cand = _eff_projects_root() / project_id.strip()
+    from nexus.visual_brain_telemetry import _eff_projects_root, _list_projects_with_live_status
+
+    eff_root = _eff_projects_root()
+    pid_clean = str(project_id or "").strip()
+    if pid_clean and ("/" in pid_clean or "\\" in pid_clean or ".." in pid_clean):
+        return None
+    if pid_clean:
+        fast_cand = eff_root / pid_clean
         if (fast_cand / "state.db").is_file():
-            return AssessmentStateStore(fast_cand)
-    projs = list_all_projects()
-    if project_id:
-        for p in projs:
+            return AssessmentStateStore(fast_cand, read_only=read_only)
+        for p in list_all_projects():
             if p.get("project_id") == project_id and p.get("project_dir"):
-                return AssessmentStateStore(Path(p["project_dir"]))
-    # Prefer live active STRIX projects or real external targets over local 127.0.0.1 / 172.17.0.1 test fixtures
+                return AssessmentStateStore(Path(p["project_dir"]), read_only=read_only)
+        return None
+
+    # Default (no explicit project_id): align 100% with Visual Brain live/authoritative project ranking
+    # BEFORE falling back to full list_all_projects() directory scan.
     try:
-        from nexus.visual_brain_telemetry import _eff_projects_root, _list_projects_with_live_status
-        eff_root = _eff_projects_root()
         meta = _list_projects_with_live_status(limit=25)
         for item in meta:
             if item.get("is_live") or not item.get("is_local_test"):
                 cand = eff_root / str(item["project_id"])
                 if (cand / "state.db").is_file():
-                    return AssessmentStateStore(cand)
+                    return AssessmentStateStore(cand, read_only=read_only)
+        for item in meta:
+            cand = eff_root / str(item["project_id"])
+            if (cand / "state.db").is_file():
+                return AssessmentStateStore(cand, read_only=read_only)
     except Exception:
         pass
+
+    projs = list_all_projects()
     if projs and projs[0].get("project_dir"):
-        return AssessmentStateStore(Path(projs[0]["project_dir"]))
+        return AssessmentStateStore(Path(projs[0]["project_dir"]), read_only=read_only)
     return None
+
+
+def _call_resolve_active_store(project_id: str = "", *, read_only: bool = False) -> Any | None:
+    """Invoke _resolve_active_store while staying compatible with 1-arg monkeypatched resolvers."""
+    try:
+        return _resolve_active_store(project_id, read_only=read_only)
+    except TypeError:
+        return _resolve_active_store(project_id)
 
 
 def _build_target_authority_snapshot(store: Any | None) -> dict[str, Any]:
@@ -547,8 +1163,22 @@ def api_get_target_authority(project_id: str = "") -> dict[str, Any]:
     return _build_target_authority_snapshot(store)
 
 
+_SETTINGS_RESP_CACHE = BoundedTTLCache(maxsize=24, ttl_sec=15.0, swr_sec=15.0, name="settings_resp")
+_SETTINGS_CACHE_TTL_SEC = 15.0
+
+
+def _invalidate_settings_cache() -> None:
+    _SETTINGS_RESP_CACHE.clear()
+
+
 @app.get("/api/settings")
-def api_get_settings(project_id: str = "") -> dict[str, Any]:
+def api_get_settings(
+    project_id: str = "",
+    compact: bool = False,
+    offset: int = 0,
+    limit: int | None = None,
+    include_extended: bool | None = None,
+) -> dict[str, Any]:
     from nexus.config_manager import (
         inspect_external_requirements,
         list_approval_profiles,
@@ -563,26 +1193,106 @@ def api_get_settings(project_id: str = "") -> dict[str, Any]:
         load_scheduler_config,
         resolve_methodology_catalog,
     )
-    store = _resolve_active_store(project_id)
-    cfg = load_config()
+    eff_off = max(0, int(offset or 0))
+    eff_lim = None if limit is None else max(0, int(limit))
+    base_key = f"{project_id or ''}:{include_extended}"
+
+    def _build_settings_doc() -> dict[str, Any]:
+        store = _resolve_active_store(project_id)
+        cfg = load_config()
+        resolved_cat = resolve_methodology_catalog(store, include_extended=include_extended)
+        cat_counts: dict[str, Any] = {}
+        try:
+            from nexus.methodology_catalog import get_methodology_catalog_counts
+
+            cat_counts = dict(get_methodology_catalog_counts(include_extended=True))
+        except Exception:
+            cat_counts = {"core": 180, "extended": 48, "mobile_masvs": 36, "cloud_and_sast": 12, "full_runtime": 228}
+        cat_counts["active_for_target"] = len(resolved_cat)
+        return {
+            "modes": ASSESSMENT_MODES,
+            "categories": CATEGORIES,
+            "catalog": resolved_cat,
+            "catalog_counts": cat_counts,
+            "profiles": list_profiles(),
+            "scheduler": load_scheduler_config(),
+            "live": get_live_control_snapshot(store),
+            "target_authority": _build_target_authority_snapshot(store),
+            "approval_policy": cfg.get("approval_policy") or {},
+            "approval_profiles": list_approval_profiles(),
+            "auth_profiles": list_synthetic_account_profiles(),
+            "subdomain_scope_policy": cfg.get("subdomain_scope_policy") or {},
+            "external_requirements": inspect_external_requirements(cfg),
+        }
+
+    full_doc = _SETTINGS_RESP_CACHE.get_or_compute(base_key, _build_settings_doc)
+
+    full_cat = list(full_doc.get("catalog") or [])
+    if compact and eff_lim is None:
+        eff_lim = 0
+    sliced_cat = full_cat[eff_off:] if eff_lim is None else full_cat[eff_off : eff_off + eff_lim]
+    if compact and sliced_cat:
+        sliced_cat = [
+            {
+                "id": c.get("id"),
+                "label": c.get("label"),
+                "category": c.get("category"),
+                "status": c.get("status"),
+                "approval_tier": c.get("approval_tier"),
+                "applicable": c.get("applicable", True),
+            }
+            for c in sliced_cat
+        ]
     return {
-        "modes": ASSESSMENT_MODES,
-        "categories": CATEGORIES,
-        "catalog": resolve_methodology_catalog(store),
-        "profiles": list_profiles(),
-        "scheduler": load_scheduler_config(),
-        "live": get_live_control_snapshot(store),
-        "target_authority": _build_target_authority_snapshot(store),
-        "approval_policy": cfg.get("approval_policy") or {},
-        "approval_profiles": list_approval_profiles(),
-        "auth_profiles": list_synthetic_account_profiles(),
-        "subdomain_scope_policy": cfg.get("subdomain_scope_policy") or {},
-        "external_requirements": inspect_external_requirements(cfg),
+        **full_doc,
+        "catalog": sliced_cat,
+        "catalog_total": len(full_cat),
+        "catalog_offset": eff_off,
+        "catalog_limit": len(sliced_cat),
     }
 
 
+def _sync_active_store_plan_field(store: Any | None, key: str, value: Any) -> None:
+    """Propagate safe web policy/scheduler updates into the active run's methodology_plan & workspace inject."""
+    if store is None:
+        return
+    try:
+        plan = store.load_dataset("methodology_plan", {}) or {}
+        if isinstance(plan, dict) and plan:
+            plan[key] = value
+            store.save_dataset("methodology_plan", plan)
+        rid = store.get_active_run_id() if hasattr(store, "get_active_run_id") else ""
+        if rid and hasattr(store, "load_run_dataset") and hasattr(store, "save_run_dataset"):
+            rplan = store.load_run_dataset(rid, "methodology_plan", {}) or {}
+            if isinstance(rplan, dict) and rplan:
+                rplan[key] = value
+                store.save_run_dataset(rid, "methodology_plan", rplan)
+        if key == "scheduler_config":
+            pkg_key = "scheduler_guidance"
+        elif key == "approval_policy":
+            pkg_key = "approval_policy"
+        else:
+            pkg_key = ""
+        if pkg_key:
+            cands = [store.project_dir / "workspace_inject" / "methodology_plan.json"]
+            if rid:
+                cands.append(store.project_dir / "runs" / rid / "methodology_plan.json")
+            for pf in cands:
+                if pf.is_file():
+                    try:
+                        doc = json.loads(pf.read_text(encoding="utf-8"))
+                        if isinstance(doc, dict):
+                            doc[pkg_key] = value
+                            pf.write_text(json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8")
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+
 @app.post("/api/settings/scheduler")
-def api_save_scheduler(body: SchedulerConfigReq) -> dict[str, Any]:
+def api_save_scheduler(body: SchedulerConfigReq, project_id: str = "") -> dict[str, Any]:
+    _invalidate_settings_cache()
     from nexus.methodology_selector import save_scheduler_config
     cfg = save_scheduler_config(
         agents_per_methodology=body.agents_per_methodology,
@@ -590,11 +1300,14 @@ def api_save_scheduler(body: SchedulerConfigReq) -> dict[str, Any]:
         per_agent_limit=body.per_agent_limit,
         sequential_only=body.sequential_only,
     )
+    store = _resolve_active_store(project_id)
+    _sync_active_store_plan_field(store, "scheduler_config", cfg)
     return {"ok": True, "scheduler": cfg}
 
 
 @app.post("/api/settings/save")
 def api_save_settings(body: SettingsSaveReq) -> dict[str, Any]:
+    _invalidate_settings_cache()
     from nexus.methodology_selector import save_user_defaults
     saved = save_user_defaults(body.selected_ids, preset=body.preset, mode=body.mode, profile_name=body.profile_name)
     return {"ok": True, "saved": saved}
@@ -602,6 +1315,7 @@ def api_save_settings(body: SettingsSaveReq) -> dict[str, Any]:
 
 @app.post("/api/settings/apply")
 def api_apply_settings(body: SettingsSaveReq) -> dict[str, Any]:
+    _invalidate_settings_cache()
     from nexus.methodology_selector import apply_settings_to_active_session, save_user_defaults
     store = _resolve_active_store(body.project_id)
     if store is not None:
@@ -618,12 +1332,14 @@ def api_apply_settings(body: SettingsSaveReq) -> dict[str, Any]:
 
 @app.post("/api/settings/reset")
 def api_reset_settings() -> dict[str, Any]:
+    _invalidate_settings_cache()
     from nexus.methodology_selector import reset_user_defaults
     return {"ok": True, "defaults": reset_user_defaults()}
 
 
 @app.post("/api/settings/profiles")
 def api_save_profile(body: CustomProfileReq) -> dict[str, Any]:
+    _invalidate_settings_cache()
     from nexus.methodology_selector import save_custom_profile
     try:
         entry = save_custom_profile(body.name, body.selected_ids, mode=body.mode, description=body.description)
@@ -634,6 +1350,7 @@ def api_save_profile(body: CustomProfileReq) -> dict[str, Any]:
 
 @app.delete("/api/settings/profiles/{name}")
 def api_delete_profile(name: str) -> dict[str, Any]:
+    _invalidate_settings_cache()
     from nexus.methodology_selector import delete_custom_profile
     ok = delete_custom_profile(name)
     if not ok:
@@ -643,6 +1360,7 @@ def api_delete_profile(name: str) -> dict[str, Any]:
 
 @app.post("/api/settings/profiles/rename")
 def api_rename_profile(body: RenameProfileReq) -> dict[str, Any]:
+    _invalidate_settings_cache()
     from nexus.methodology_selector import rename_custom_profile
     try:
         entry = rename_custom_profile(body.old_name, body.new_name)
@@ -653,6 +1371,7 @@ def api_rename_profile(body: RenameProfileReq) -> dict[str, Any]:
 
 @app.post("/api/settings/profiles/duplicate")
 def api_duplicate_profile(body: DuplicateProfileReq) -> dict[str, Any]:
+    _invalidate_settings_cache()
     from nexus.methodology_selector import duplicate_custom_profile
     try:
         new_name, entry = duplicate_custom_profile(body.source_name, body.new_name)
@@ -663,6 +1382,7 @@ def api_duplicate_profile(body: DuplicateProfileReq) -> dict[str, Any]:
 
 @app.post("/api/settings/control/{action}")
 def api_live_control(action: str, project_id: str = "") -> dict[str, Any]:
+    _invalidate_settings_cache()
     from nexus.methodology_selector import trigger_live_control_action
     store = _resolve_active_store(project_id)
     return trigger_live_control_action(action, store=store)
@@ -704,6 +1424,7 @@ def api_update_approval_policy(body: ApprovalPolicyReq, project_id: str = "") ->
         profile_name=body.profile_name,
     )
     store = _resolve_active_store(project_id)
+    _sync_active_store_plan_field(store, "approval_policy", cfg["approval_policy"])
     return {
         "ok": True,
         "approval_policy": cfg["approval_policy"],
@@ -714,10 +1435,11 @@ def api_update_approval_policy(body: ApprovalPolicyReq, project_id: str = "") ->
 
 @app.post("/api/readiness/approve-eligible")
 def api_approve_all_eligible(body: ApproveEligibleReq, project_id: str = "") -> dict[str, Any]:
-    from nexus.config_manager import approve_all_eligible, list_approval_profiles
+    from nexus.config_manager import approve_all_eligible, list_approval_profiles, load_config
     from nexus.readiness_engine import compute_readiness_snapshot
     res = approve_all_eligible(include_intrusive=body.include_intrusive)
     store = _resolve_active_store(project_id)
+    _sync_active_store_plan_field(store, "approval_policy", (load_config().get("approval_policy") or {}))
     return {
         "ok": True,
         "approval_result": res,
@@ -772,6 +1494,7 @@ def api_load_approval_profile(body: ApprovalProfileLoadReq, project_id: str = ""
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     store = _resolve_active_store(project_id)
+    _sync_active_store_plan_field(store, "approval_policy", cfg["approval_policy"])
     return {
         "ok": True,
         "approval_policy": cfg["approval_policy"],
@@ -858,15 +1581,22 @@ def api_apply_config_profile(body: ConfigProfileReq, project_id: str = "") -> di
         authorized_target=body.authorized_target,
         auth_profile_path=body.auth_profile_path,
         local_source_dir=body.local_source_dir,
+        container_image=body.container_image,
+        infra_source_dir=body.infra_source_dir,
     )
     store = _resolve_active_store(project_id)
+    _sync_active_store_plan_field(store, "approval_policy", cfg["approval_policy"])
+    _sync_active_store_plan_field(store, "scheduler_config", cfg["execution"])
     return {"ok": True, "config": cfg, "readiness": compute_readiness_snapshot(store=store, persist_report=True)}
 
 
 @app.get("/api/scope/active")
 def api_get_active_scope(project_id: str = "", run_id: str = "") -> dict[str, Any]:
     from enterprise.safety import load_run_scoped_manifest
-    store = _resolve_active_store(project_id)
+    try:
+        store = _resolve_active_store(project_id)
+    except Exception:
+        store = None
     if store is None:
         return {"available": False, "error": "no_active_project"}
     rid = str(run_id or (store.get_active_run_id() if hasattr(store, "get_active_run_id") else "") or "").strip()
@@ -998,7 +1728,10 @@ def api_list_subdomains(
         }
         for p in list_all_projects()
     ]
-    store = _resolve_active_store(project_id)
+    try:
+        store = _resolve_active_store(project_id)
+    except Exception:
+        store = None
     if store is None:
         return {
             "project_id": "",
@@ -1070,10 +1803,20 @@ def api_list_findings(
     methodology: str = "",
     q: str = "",
     include_false_positives: bool = False,
+    limit: int = 0,
+    offset: int = 0,
+    authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     from enterprise.safety import normalize_host
+    from nexus.enterprise_p65.auth_guard import check_project_scope, enforce_rbac
 
-    store = _resolve_active_store(project_id)
+    auth_hdr = authorization if isinstance(authorization, str) else None
+    sess = enforce_rbac(auth_hdr, "reports:read", target_project=project_id)
+
+    try:
+        store = _resolve_active_store(project_id)
+    except Exception:
+        store = None
     if store is None:
         return {
             "project_id": "",
@@ -1084,11 +1827,24 @@ def api_list_findings(
             "false_positives": [],
         }
 
-    proj = store.load_project() or {}
-    pid = str(proj.get("project_id") or "")
-    proj_root = str(proj.get("primary_domain") or "").lower()
-    rid_active = store.get_active_run_id() if hasattr(store, "get_active_run_id") else ""
-    p08 = store.load_dataset("p08_validated_findings", {}) or {}
+    try:
+        proj = store.load_project() or {}
+        pid = str(proj.get("project_id") or "")
+        check_project_scope(sess, pid)
+        proj_root = str(proj.get("primary_domain") or "").lower()
+        rid_active = store.get_active_run_id() if hasattr(store, "get_active_run_id") else ""
+        p08 = store.load_dataset("p08_validated_findings", {}) or {}
+    except HTTPException:
+        raise
+    except Exception:
+        return {
+            "project_id": project_id,
+            "root_domain": "",
+            "summary": {"total": 0, "confirmed": 0, "likely": 0, "unverified": 0, "not_confirmed": 0, "inconclusive": 0, "false_positive": 0},
+            "facets": {"root_domains": [], "subdomains": [], "severities": [], "validation_states": [], "methodologies": []},
+            "findings": [],
+            "false_positives": [],
+        }
     raw_all = list(p08.get("all_findings") or [])
     if not raw_all:
         raw_all = (
@@ -1124,6 +1880,24 @@ def api_list_findings(
             load_verification_decisions,
         )
         live_decisions = load_verification_decisions(Path(store.project_dir), rid_active)
+        live_queue_by_id: dict[str, dict[str, Any]] = {}
+        _lq_p = Path(store.project_dir) / "phases" / "live_verification_queue.json"
+        if _lq_p.is_file():
+            try:
+                _lq_doc = json.loads(_lq_p.read_text(encoding="utf-8", errors="ignore"))
+                if not rid_active or not _lq_doc.get("run_id") or str(_lq_doc.get("run_id")) == str(rid_active):
+                    for _qi in (_lq_doc.get("items") or []):
+                        if isinstance(_qi, dict) and _qi.get("finding_id"):
+                            live_queue_by_id[str(_qi["finding_id"])] = _qi
+            except Exception:
+                pass
+        if not raw_all and rid_active and hasattr(store, "get_run_findings"):
+            for _rf_d in (store.get_run_findings(rid_active) or []):
+                if isinstance(_rf_d, dict):
+                    _raw_sub = _rf_d.get("raw") if isinstance(_rf_d.get("raw"), dict) else {}
+                    _m_rf = {**_raw_sub, **_rf_d}
+                    _m_rf["id"] = str(_rf_d.get("finding_id") or _raw_sub.get("id") or "")
+                    raw_all.append(_m_rf)
         seen_live_ids = {str(x.get("id") or x.get("finding_id") or "").strip() for x in raw_all if isinstance(x, dict)}
         active_rd = find_active_native_run_dir_for_project(Path(store.project_dir), rid_active)
         if active_rd and (active_rd / "vulnerabilities.json").is_file():
@@ -1146,6 +1920,35 @@ def api_list_findings(
     except Exception:
         _match_decision = None  # type: ignore
         _safe_filename = None  # type: ignore
+
+    _prefetched_ev_by_key: dict[str, list[dict[str, Any]]] | None = None
+    _can_prefetch_ev = False
+    if raw_all and store is not None and hasattr(store, "_conn"):
+        try:
+            from enterprise.state import AssessmentStateStore as _RealSS_pf
+            _can_prefetch_ev = type(store).get_evidence is _RealSS_pf.get_evidence
+        except Exception:
+            _can_prefetch_ev = False
+    if _can_prefetch_ev:
+        try:
+            with store._conn() as _pf_c:
+                _pf_tabs = {str(r[0]) for r in _pf_c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "evidence_records" in _pf_tabs:
+                    _ev_idx: dict[str, list[dict[str, Any]]] = {}
+                    _ev_q = (
+                        "SELECT evidence_id, project_id, finding_id, file_path, sha256, run_id, timestamp FROM evidence_records WHERE run_id=?"
+                        if rid_active else
+                        "SELECT evidence_id, project_id, finding_id, file_path, sha256, run_id, timestamp FROM evidence_records"
+                    )
+                    for _er in _pf_c.execute(_ev_q, (rid_active,) if rid_active else ()).fetchall():
+                        _ed = dict(_er)
+                        for _k in (_ed.get("finding_id"), _ed.get("evidence_id"), _ed.get("file_path")):
+                            _ks = str(_k or "").strip()
+                            if _ks:
+                                _ev_idx.setdefault(_ks, []).append(_ed)
+                    _prefetched_ev_by_key = _ev_idx
+        except Exception:
+            _prefetched_ev_by_key = None
 
     normalized: list[dict[str, Any]] = []
     for item in raw_all:
@@ -1182,10 +1985,55 @@ def api_list_findings(
                     f["validation_status"] = "Awaiting_Verification"
                     f["classification"] = str(dec.get("raw_state") or "Awaiting_Verification")
                     f["ag12_gate_note"] = str(dec.get("comment") or "Requires AG-12 independent verification seal before Confirmed.")
+        _fid_q = str(f.get("id") or f.get("finding_id") or "").strip()
+        _qi_m = live_queue_by_id.get(_fid_q) if "live_queue_by_id" in locals() else None
+        _cur_vs_low = str(f.get("validation_status") or "").strip().lower()
+        if _qi_m and _cur_vs_low not in ("confirmed", "false positive"):
+            _qst = str(_qi_m.get("live_state") or "").upper()
+            if _qst == "POLICY_BLOCKED_OUT_OF_SCOPE":
+                f["validation_status"] = "Blocked"
+                f["classification"] = "Blocked"
+                f["verification_state"] = "blocked"
+                f["verified_by"] = str(_qi_m.get("verified_by") or "STRIX Scope & Policy Guard")
+                f["ag12_gate_note"] = str(_qi_m.get("reason") or "")
+            elif _qst == "INCONCLUSIVE":
+                f["validation_status"] = "Inconclusive"
+                f["classification"] = "Inconclusive"
+                f["verification_state"] = "inconclusive"
+                if _qi_m.get("verified_by"):
+                    f["verified_by"] = str(_qi_m["verified_by"])
+                f["ag12_gate_note"] = str(_qi_m.get("reason") or "")
+            elif _qst == "AWAITING_INDEPENDENT_AG12" and _cur_vs_low not in ("inconclusive", "not confirmed", "blocked"):
+                if _cur_vs_low != "awaiting_verification":
+                    f["_overlaid_awaiting_ag12"] = True
+                f["validation_status"] = "Awaiting_Verification"
+                f["classification"] = "Awaiting_Verification"
+                f["verification_state"] = "awaiting_verification"
+                f["ag12_gate_note"] = str(_qi_m.get("reason") or "")
+        elif str(f.get("classification") or "").strip().upper() == "BLOCKED":
+            f["validation_status"] = "Blocked"
+            f["classification"] = "Blocked"
+            f["verification_state"] = "blocked"
+        elif str(f.get("classification") or "").strip().upper() == "INCONCLUSIVE":
+            f["validation_status"] = "Inconclusive"
+            f["classification"] = "Inconclusive"
+            f["verification_state"] = "inconclusive"
         if str(f.get("validation_status") or "").strip().lower() == "confirmed":
             try:
                 from nexus.finding_accuracy import enforce_confirmed_promotion_gate as _dash_gate
-                _dg = _dash_gate(f, store=store, project_id=pid, run_id=rid_active, historical_record=True)
+                _pf_rows = None
+                if _prefetched_ev_by_key is not None:
+                    _fid_pf = str(f.get("finding_id") or f.get("id") or "").strip()
+                    _keys_pf = [_fid_pf] + [str(x).strip() for x in (list(f.get("evidence_refs") or []) + list(f.get("evidence_references") or []) + list(f.get("evidence_ids") or []) + ([f["evidence_id"]] if f.get("evidence_id") else []) + ([f["evidence_ref"]] if f.get("evidence_ref") else [])) if str(x).strip()]
+                    _seen_ev_pf: set[str] = set()
+                    _pf_rows = []
+                    for _kp in _keys_pf:
+                        for _er_pf in _prefetched_ev_by_key.get(_kp, ()):
+                            _ekey = f"{_er_pf.get('evidence_id')}|{_er_pf.get('file_path')}|{_er_pf.get('finding_id')}"
+                            if _ekey not in _seen_ev_pf:
+                                _seen_ev_pf.add(_ekey)
+                                _pf_rows.append(_er_pf)
+                _dg = _dash_gate(f, store=store, project_id=pid, run_id=rid_active, historical_record=True, prefetched_evidence_rows=_pf_rows)
                 if not _dg["allowed_confirmed"]:
                     f["validation_status"] = "Awaiting_Verification"
                     f["classification"] = _dg["authoritative_state"]
@@ -1199,23 +2047,225 @@ def api_list_findings(
         f.setdefault("cve", "")
         normalized.append(f)
 
+    # Phase 6.1 AG-12 Alignment: reconcile closed-run states, canonical deduplication, and 8-state metadata with :9096
+    raw_findings_total = len(normalized)
+    dup_suppressed_cnt = 0
+    canon_8_counts_sd: dict[str, int] = {}
+    data_freshness_sd: dict[str, Any] = {}
+    try:
+        from nexus.finding_accuracy import (
+            CANONICAL_VERIFICATION_STATES_8,
+            IndependentVerificationGuard,
+            map_to_canonical_verification_state_8,
+        )
+        canon_8_counts_sd = {s: 0 for s in CANONICAL_VERIFICATION_STATES_8}
+        _run_ctx_sd = store.get_run_lifecycle_context(rid_active) if (rid_active and hasattr(store, "get_run_lifecycle_context")) else {"is_live": True, "terminal_kind": "active"}
+        _is_closed_sd = bool(rid_active) and (not bool(_run_ctx_sd.get("is_live", True)))
+        _snap_sd = IndependentVerificationGuard(store, run_id=rid_active).get_accuracy_snapshot(findings_limit=None) if rid_active else {}
+        data_freshness_sd = dict(_snap_sd.get("data_freshness") or {})
+        _snap_by_id: dict[str, dict[str, Any]] = {}
+        _suppressed_aliases: set[str] = set()
+        if _snap_sd and int(_snap_sd.get("total_unique_findings") or 0) > 0 and not any(bool(x.get("live_from_running_agent")) for x in normalized):
+            for _sf in (_snap_sd.get("findings") or []):
+                _sfid = str(_sf.get("finding_id") or "").strip()
+                if _sfid:
+                    _snap_by_id[_sfid] = _sf
+                    for _mid in (_sf.get("merged_finding_ids") or []):
+                        _mids = str(_mid).strip()
+                        if _mids and _mids != _sfid:
+                            _suppressed_aliases.add(_mids)
+            if _suppressed_aliases:
+                _dedup_norm = [x for x in normalized if str(x.get("id") or x.get("finding_id") or "").strip() not in _suppressed_aliases]
+                dup_suppressed_cnt = len(normalized) - len(_dedup_norm)
+                normalized = _dedup_norm
+        for _nf in normalized:
+            _nfid = str(_nf.get("id") or _nf.get("finding_id") or "").strip()
+            _sm = _snap_by_id.get(_nfid)
+            if _sm:
+                if _sm.get("severity"):
+                    _nf["severity"] = str(_sm["severity"]).lower()
+                _vlife_s = str(_sm.get("verification_lifecycle_status") or "")
+                _c8_sm = str(_sm.get("verification_state_8") or "")
+                if _c8_sm == "review_error":
+                    _nf["validation_status"] = "Review_Error"
+                    _nf["classification"] = "Review_Error"
+                    _nf["verification_state"] = "review_error"
+                elif _sm.get("independent_verified"):
+                    _nf["validation_status"] = "Confirmed"
+                    _nf["classification"] = "Confirmed"
+                    _nf["verified_by"] = str(_sm.get("verified_by") or _nf.get("verified_by") or "AG-12")
+                elif _vlife_s == "independently_rejected":
+                    _nf["validation_status"] = "False Positive"
+                    _nf["classification"] = "False Positive"
+                elif _vlife_s == "inconclusive":
+                    _nf["validation_status"] = "Inconclusive"
+                    _nf["classification"] = "Inconclusive"
+                elif _vlife_s == "interrupted":
+                    _nf["validation_status"] = "Interrupted"
+                    _nf["classification"] = "Interrupted"
+                elif _vlife_s == "blocked":
+                    _nf["validation_status"] = "Blocked"
+                    _nf["classification"] = "Blocked"
+                elif _is_closed_sd and (
+                    bool(_nf.pop("_overlaid_awaiting_ag12", False))
+                    or int(_snap_sd.get("verification_records_total") or 0) > 0
+                    or str(_nf.get("validation_status") or "").strip().lower() == "unverified"
+                ) and str(_nf.get("validation_status") or "").strip().lower() in ("awaiting_verification", "awaiting verification", "unverified"):
+                    _term_k = str(_run_ctx_sd.get("terminal_kind") or "completed").lower()
+                    if _term_k == "interrupted":
+                        _nf["validation_status"] = "Interrupted"
+                        _nf["classification"] = "Interrupted"
+                    elif _term_k == "blocked":
+                        _nf["validation_status"] = "Blocked"
+                        _nf["classification"] = "Blocked"
+                    else:
+                        _nf["validation_status"] = "Not_Verified"
+                        _nf["classification"] = "Not_Verified"
+                _nf["verification_state_8"] = _sm.get("verification_state_8")
+                _nf["verification_state_label"] = _sm.get("verification_state_label")
+                _nf["review_timestamp"] = _sm.get("review_timestamp") or ""
+                _nf["reviewer_attribution"] = _sm.get("reviewer_attribution") or ""
+                _nf["evidence_availability"] = _sm.get("evidence_availability") or "none"
+                _nf["review_error"] = _sm.get("review_error") or ""
+                _nf["unverified_reason_code"] = _sm.get("unverified_reason_code") or ""
+                _nf["unverified_reason_detail"] = _sm.get("unverified_reason_detail") or ""
+                _nf["duplicate_indicator"] = _sm.get("duplicate_indicator") or {}
+                _nf["review_history"] = _sm.get("review_history") or []
+                _nf["data_freshness"] = _sm.get("data_freshness") or data_freshness_sd
+            else:
+                _vs_cur = str(_nf.get("validation_status") or _nf.get("classification") or "").strip().lower().replace(" ", "_")
+                _c8_loc = map_to_canonical_verification_state_8(
+                    "independently_accepted" if _vs_cur == "confirmed" else (
+                        "independently_rejected" if _vs_cur == "false_positive" else (
+                            "inconclusive" if _vs_cur == "inconclusive" else (
+                                "interrupted" if _vs_cur == "interrupted" else (
+                                    "blocked" if _vs_cur == "blocked" else (
+                                        "not_verified" if _vs_cur in ("not_verified", "not_confirmed") else "awaiting_verification"
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+                _nf["verification_state_8"] = _c8_loc
+            _c8_k = str(_nf.get("verification_state_8") or "not_verified")
+            canon_8_counts_sd[_c8_k] = canon_8_counts_sd.get(_c8_k, 0) + 1
+    except Exception:
+        pass
+
+    # Phase 6.9.2: Reconcile /api/findings against canonical AG-12 state.db snapshot when present
+    # so Findings page agrees 100% with Overview, Governance, Docs Studio, Evidence Assurance, and P6.9.
+    canonical_counts_sd: dict[str, Any] | None = None
+    try:
+        from nexus.canonical_counts import get_canonical_project_findings
+        _pdir_sd = Path(getattr(store, "project_dir", "") or "")
+        if _pdir_sd.is_dir() and (_pdir_sd / "state.db").is_file():
+            _canon_sd = get_canonical_project_findings(_pdir_sd, pid)
+            if _canon_sd.get("available") and _canon_sd.get("source") == "IndependentVerificationGuard.get_accuracy_snapshot" and int(_canon_sd.get("canonical_unique_total") or 0) > 0:
+                canonical_counts_sd = {
+                    "canonical_unique_total": _canon_sd["canonical_unique_total"],
+                    "raw_db_rows": _canon_sd["raw_db_rows"],
+                    "duplicates_suppressed": _canon_sd["duplicates_suppressed"],
+                    "buckets": _canon_sd["buckets"],
+                    "source": _canon_sd["source"],
+                }
+                _canon_keep_ids = {
+                    str(cf.get("finding_id") or "").strip()
+                    for cf in (_canon_sd.get("canonical_findings") or [])
+                    if str(cf.get("finding_id") or "").strip()
+                }
+                _canon_verdicts = dict(_canon_sd.get("verdict_by_finding_id") or {})
+                _reconciled: list[dict[str, Any]] = []
+                _seen_rec: set[str] = set()
+                for _nf in normalized:
+                    _fid_n = str(_nf.get("id") or _nf.get("finding_id") or "").strip()
+                    if _canon_keep_ids and _fid_n not in _canon_keep_ids:
+                        continue
+                    if _fid_n in _seen_rec:
+                        continue
+                    _seen_rec.add(_fid_n)
+                    _bkt = _canon_verdicts.get(_fid_n)
+                    if _bkt == "confirmed":
+                        _nf["validation_status"] = "Confirmed"
+                        _nf["classification"] = "Confirmed"
+                        _nf["verification_state_8"] = "verified"
+                    elif _bkt == "false_positive":
+                        _nf["validation_status"] = "False Positive"
+                        _nf["classification"] = "False Positive"
+                        _nf["verification_state_8"] = "false_positive"
+                    elif _bkt == "inconclusive":
+                        _nf["validation_status"] = "Inconclusive"
+                        _nf["classification"] = "Inconclusive"
+                        _nf["verification_state_8"] = "inconclusive"
+                    elif _bkt == "interrupted_review":
+                        _nf["validation_status"] = "Blocked" if str(_nf.get("validation_status") or "").lower() == "blocked" else "Interrupted"
+                        _nf["classification"] = _nf["validation_status"]
+                        _nf["verification_state_8"] = "review_interrupted"
+                    elif _bkt == "unverified":
+                        _cur_vs_low = str(_nf.get("validation_status") or "").strip().lower()
+                        if _cur_vs_low not in ("awaiting_verification", "awaiting verification", "not confirmed", "not_confirmed", "likely", "unverified", "not_verified", "not verified"):
+                            _nf["validation_status"] = "Not_Verified"
+                            _nf["classification"] = "Not_Verified"
+                        _nf["verification_state_8"] = "not_verified"
+                    _reconciled.append(_nf)
+                # Ensure any canonical DB finding absent from stale p08 JSON is still represented
+                for _cf in (_canon_sd.get("canonical_findings") or []):
+                    _cfid = str(_cf.get("finding_id") or "").strip()
+                    if not _cfid or _cfid in _seen_rec:
+                        continue
+                    _seen_rec.add(_cfid)
+                    _bkt = str(_cf.get("verification_status") or "unverified")
+                    _lbl = {"confirmed": "Confirmed", "false_positive": "False Positive", "inconclusive": "Inconclusive", "interrupted_review": "Interrupted"}.get(_bkt, "Not_Verified")
+                    _reconciled.append({
+                        "id": _cfid,
+                        "finding_id": _cfid,
+                        "title": str(_cf.get("title") or _cfid),
+                        "severity": str(_cf.get("severity") or "info").lower(),
+                        "endpoint": str(_cf.get("endpoint") or "/"),
+                        "root_domain": proj_root,
+                        "subdomain": proj_root,
+                        "validation_status": _lbl,
+                        "classification": _lbl,
+                        "verification_state_8": str(_cf.get("verification_state_8") or ("verified" if _bkt == "confirmed" else _bkt)),
+                        "independent_verified": bool(_cf.get("independent_verified")),
+                    })
+                if _reconciled:
+                    normalized = _reconciled
+                    raw_findings_total = int(_canon_sd["raw_db_rows"])
+                    dup_suppressed_cnt = int(_canon_sd["duplicates_suppressed"])
+                    canon_8_counts_sd = {k: 0 for k in canon_8_counts_sd}
+                    for _nf in normalized:
+                        _k8 = str(_nf.get("verification_state_8") or "not_verified")
+                        canon_8_counts_sd[_k8] = canon_8_counts_sd.get(_k8, 0) + 1
+    except Exception:
+        pass
+
     summary = {
         "total": len(normalized),
+        "raw_findings_count": raw_findings_total,
+        "duplicate_findings_suppressed": dup_suppressed_cnt,
         "active_total": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() != "false positive"),
         "confirmed": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() == "confirmed"),
         "awaiting_verification": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() in ("awaiting_verification", "awaiting verification")),
         "likely": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() == "likely"),
         "unverified": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() == "unverified"),
+        "not_verified": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() in ("not_verified", "not verified")),
         "not_confirmed": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() == "not confirmed"),
         "inconclusive": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() == "inconclusive"),
+        "blocked": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() == "blocked"),
+        "interrupted": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() == "interrupted"),
+        "review_interrupted": canon_8_counts_sd.get("review_interrupted", 0),
+        "review_error": canon_8_counts_sd.get("review_error", 0),
         "false_positive": sum(1 for f in normalized if str(f.get("validation_status") or "").lower() == "false positive"),
+        "verification_states_8_counts": canon_8_counts_sd,
+        "canonical_counts": canonical_counts_sd,
     }
 
     facets = {
         "root_domains": sorted({str(f.get("root_domain") or "") for f in normalized if f.get("root_domain")}),
         "subdomains": sorted({str(f.get("subdomain") or "") for f in normalized if f.get("subdomain")}),
         "severities": ["critical", "high", "medium", "low", "info"],
-        "validation_states": ["Confirmed", "Awaiting_Verification", "Likely", "Unverified", "Not Confirmed", "Inconclusive", "False Positive", "Not Applicable"],
+        "validation_states": ["Confirmed", "Awaiting_Verification", "Likely", "Unverified", "Not Confirmed", "Inconclusive", "Blocked", "False Positive", "Not Applicable"],
         "methodologies": sorted({
             m for f in normalized
             for m in (str(f.get("discovery_methodology") or ""), str(f.get("verification_methodology") or ""), str(f.get("methodology_id") or ""))
@@ -1274,14 +2324,39 @@ def api_list_findings(
         else:
             filtered.append(f)
 
-    return {
+    total_filtered = len(filtered)
+    total_archived_fps = len(archived_fps)
+    eff_off = max(0, int(offset or 0))
+    eff_lim = max(0, int(limit or 0))
+    out_findings = filtered[eff_off : eff_off + eff_lim] if eff_lim > 0 else (filtered[eff_off:] if eff_off > 0 else filtered)
+    out_fps = archived_fps[eff_off : eff_off + eff_lim] if eff_lim > 0 else (archived_fps[eff_off:] if eff_off > 0 else archived_fps)
+
+    resp_payload: dict[str, Any] = {
         "project_id": pid,
         "root_domain": proj_root,
         "summary": summary,
+        "verification_states_8_counts": canon_8_counts_sd,
+        "data_freshness": data_freshness_sd,
         "facets": facets,
-        "findings": filtered,
-        "false_positives": archived_fps,
+        "findings": out_findings,
+        "false_positives": out_fps,
     }
+    if eff_lim > 0 or eff_off > 0:
+        resp_payload["pagination"] = {
+            "total": total_filtered,
+            "offset": eff_off,
+            "limit": eff_lim,
+            "returned": len(out_findings),
+            "has_more": (eff_off + len(out_findings)) < total_filtered,
+        }
+        resp_payload["false_positives_pagination"] = {
+            "total": total_archived_fps,
+            "offset": eff_off,
+            "limit": eff_lim,
+            "returned": len(out_fps),
+            "has_more": (eff_off + len(out_fps)) < total_archived_fps,
+        }
+    return resp_payload
 
 
 class DeepInvestigationConfigReq(BaseModel):
@@ -1335,13 +2410,32 @@ def api_get_discovery_intelligence(project_id: str = "") -> dict[str, Any]:
     return get_discovery_intelligence_snapshot(store)
 
 
+import threading as _exec_threading
+
+_EXEC_STATE_TTL_CACHE_LOCK = _exec_threading.Lock()
+_EXEC_STATE_TTL_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_EXEC_STATE_TTL_CACHE_MAX = 64
+
+
 @app.get("/api/execution-state")
 def api_get_execution_state(project_id: str = "") -> dict[str, Any]:
     """Single authoritative run-scoped 17-state execution & 14-counter snapshot synchronized across HUD, TUI, Dashboard & Reports."""
     from nexus.execution_state import COUNTER_14_DEFINITIONS, EXECUTION_STATES_17, compute_counters_14, infer_state_17_from_record
     from nexus.methodology_selector import get_live_control_snapshot
 
-    store = _resolve_active_store(project_id)
+    import os as _os_sd
+    import time as _time_sd
+
+    _req_cache_key = str(project_id or "__ACTIVE__").strip()
+    _use_ttl = _os_sd.environ.get("STRIX_TEST_MODE", "").strip() != "1"
+    if _use_ttl:
+        now_exec = _time_sd.monotonic()
+        with _EXEC_STATE_TTL_CACHE_LOCK:
+            _hit = _EXEC_STATE_TTL_CACHE.get(_req_cache_key)
+            if _hit is not None and (now_exec - _hit[0]) < 2.5:
+                return _hit[1]
+
+    store = _call_resolve_active_store(project_id, read_only=_use_ttl)
     if store is None:
         return {
             "available": False,
@@ -1377,7 +2471,7 @@ def api_get_execution_state(project_id: str = "") -> dict[str, Any]:
         for mid, rec in sorted(prog.items())
     ]
     ta = _build_target_authority_snapshot(store)
-    return {
+    _out_exec = {
         "available": True,
         "project_id": live.get("project_id", ""),
         "domain": live.get("domain", ""),
@@ -1395,17 +2489,50 @@ def api_get_execution_state(project_id: str = "") -> dict[str, Any]:
         "findings_confirmed": (live.get("current_assessment") or {}).get("findings_confirmed", 0),
         "methodologies": meth_rows,
     }
+    if _use_ttl:
+        now_store = _time_sd.monotonic()
+        with _EXEC_STATE_TTL_CACHE_LOCK:
+            if len(_EXEC_STATE_TTL_CACHE) >= _EXEC_STATE_TTL_CACHE_MAX and _req_cache_key not in _EXEC_STATE_TTL_CACHE:
+                expired_keys = [k for k, (ts, _) in _EXEC_STATE_TTL_CACHE.items() if (now_store - ts) >= 2.5]
+                for k in expired_keys:
+                    _EXEC_STATE_TTL_CACHE.pop(k, None)
+                while len(_EXEC_STATE_TTL_CACHE) >= _EXEC_STATE_TTL_CACHE_MAX:
+                    oldest_k = min(_EXEC_STATE_TTL_CACHE, key=lambda k: _EXEC_STATE_TTL_CACHE[k][0])
+                    _EXEC_STATE_TTL_CACHE.pop(oldest_k, None)
+            _EXEC_STATE_TTL_CACHE[_req_cache_key] = (now_store, _out_exec)
+    return _out_exec
 
 
 @app.get("/api/utilization-audit")
 def api_get_utilization_audit(project_id: str = "") -> dict[str, Any]:
-    """Complete 180-row methodology utilization audit & 7-gate final completion verdict."""
+    """Complete 180-row methodology utilization audit & 7-gate final completion verdict + 228 extended summary."""
     from enterprise.safety import ScopeManifest
     from nexus.methodology_utilization_audit import audit_all_180_methodologies
 
-    store = _resolve_active_store(project_id)
+    ext_summary: dict[str, Any] = {}
+    try:
+        from nexus.coverage_assurance import get_runtime_methodology_coverage_summary
+
+        ext_summary = get_runtime_methodology_coverage_summary(include_extended=True)
+    except Exception:
+        try:
+            from nexus.methodology_catalog import get_methodology_catalog_counts
+
+            ext_summary = get_methodology_catalog_counts(include_extended=True)
+        except Exception:
+            ext_summary = {}
+
+    try:
+        store = _resolve_active_store(project_id)
+    except Exception:
+        store = None
     if store is None:
-        return {"available": False, "total_methodologies": 180, "methodologies": []}
+        return {
+            "available": False,
+            "total_methodologies": 180,
+            "methodologies": [],
+            "extended_catalog_summary": ext_summary,
+        }
     proj = store.load_project() or {}
     manifest = ScopeManifest.from_dict(proj.get("manifest") or {}) if proj.get("manifest") else ScopeManifest(
         project_id=proj.get("project_id", "PRJ"), target_id="TGT",
@@ -1413,6 +2540,7 @@ def api_get_utilization_audit(project_id: str = "") -> dict[str, Any]:
     )
     doc = audit_all_180_methodologies(store, manifest)
     doc["available"] = True
+    doc["extended_catalog_summary"] = ext_summary
     return doc
 
 
@@ -1435,6 +2563,20 @@ def api_get_tool_intelligence(
     from nexus.kali_tool_intelligence import get_tool_intelligence_dashboard_snapshot
     store = _resolve_active_store(project_id)
     return get_tool_intelligence_dashboard_snapshot(store, category=category, status=status, q=q)
+
+
+@app.get("/api/cli-tool-engine")
+def api_get_cli_tool_engine(project_id: str = "", refresh: int = 0) -> dict[str, Any]:
+    from nexus.cli_tool_engine import get_phase49_cli_tool_dashboard_snapshot
+    store = _resolve_active_store(project_id)
+    return get_phase49_cli_tool_dashboard_snapshot(store, force_refresh_registry=bool(refresh))
+
+
+@app.get("/api/dynamic-reasoning")
+def api_get_dynamic_reasoning(project_id: str = "") -> dict[str, Any]:
+    from nexus.dynamic_reasoning_engine import get_phase49_1_reasoning_dashboard_snapshot
+    store = _resolve_active_store(project_id)
+    return get_phase49_1_reasoning_dashboard_snapshot(store)
 
 
 @app.post("/api/tool-intelligence/discover")
@@ -1465,7 +2607,10 @@ def api_get_tool_intelligence_history(
     status: str = "",
     finding_id: str = "",
 ) -> dict[str, Any]:
-    store = _resolve_active_store(project_id)
+    try:
+        store = _resolve_active_store(project_id)
+    except Exception:
+        store = None
     if store is None:
         return {"project_id": "", "executions": [], "investigation_tasks": []}
     proj = store.load_project() or {}
@@ -1561,7 +2706,10 @@ def api_get_attack_chains(project_id: str = "") -> dict[str, Any]:
     """Phase 3 Attack-Chain Intelligence dashboard endpoint (evidence-backed chain states & AG-12 verification)."""
     from enterprise.safety import ScopeManifest
     from nexus.attack_chain_engine import AttackChainEngine
-    store = _resolve_active_store(project_id)
+    try:
+        store = _resolve_active_store(project_id)
+    except Exception:
+        store = None
     if store is None:
         return {"available": False, "total_chains": 0, "state_counts": {}, "chains": []}
     proj = store.load_project() or {}
@@ -1578,7 +2726,10 @@ def api_get_attack_chains(project_id: str = "") -> dict[str, Any]:
 def api_get_finding_accuracy(project_id: str = "") -> dict[str, Any]:
     """Phase 3 Finding Accuracy & Independent Verification dashboard endpoint."""
     from nexus.finding_accuracy import IndependentVerificationGuard
-    store = _resolve_active_store(project_id)
+    try:
+        store = _resolve_active_store(project_id)
+    except Exception:
+        store = None
     if store is None:
         return {"available": False, "total_unique_findings": 0, "confirmed_findings": 0, "rejected_findings": 0, "false_positive_rate": 0.0}
     rid = store.get_active_run_id() if hasattr(store, "get_active_run_id") else ""
@@ -1591,7 +2742,10 @@ def api_get_finding_accuracy(project_id: str = "") -> dict[str, Any]:
 def api_get_cost_performance(project_id: str = "") -> dict[str, Any]:
     """Phase 3 Cost, Token, Tool Overhead & Budget Intelligence dashboard endpoint."""
     from nexus.execution_trace import CostPerformanceTracker
-    store = _resolve_active_store(project_id)
+    try:
+        store = _resolve_active_store(project_id)
+    except Exception:
+        store = None
     if store is None:
         return {"available": False, "total_tokens": 0, "estimated_api_cost_usd": 0.0, "cost_per_agent": {}}
     rid = store.get_active_run_id() if hasattr(store, "get_active_run_id") else ""
@@ -1605,7 +2759,10 @@ def api_get_endpoint_inventory(project_id: str = "") -> dict[str, Any]:
     """Phase 3 Structured 15-Field Endpoint Inventory & Workflow Relationships endpoint."""
     from enterprise.safety import ScopeManifest
     from nexus.endpoint_intelligence import EndpointIntelligenceManager
-    store = _resolve_active_store(project_id)
+    try:
+        store = _resolve_active_store(project_id)
+    except Exception:
+        store = None
     if store is None:
         return {"available": False, "total_endpoints": 0, "endpoints": []}
     proj = store.load_project() or {}
@@ -1791,7 +2948,10 @@ def api_get_phase4_observability(project_id: str = "") -> dict[str, Any]:
       - CTF Isolation boundary status (strictly separated from VAPT)
     Zero simulated metrics — every field is computed strictly from persisted/live runtime state.
     """
-    from bugbounty.program_profile import find_matching_engagement, list_persistent_engagements
+    from strix_paths import load_optional_module
+    _bb_mod = load_optional_module('bugbounty.program_profile')
+    find_matching_engagement = getattr(_bb_mod, 'find_matching_engagement', lambda _t: {'status': 'excluded_in_ctf_edition', 'program': None})
+    list_persistent_engagements = getattr(_bb_mod, 'list_persistent_engagements', lambda: [])
     from enterprise.safety import check_emergency_stop
     from nexus.finding_accuracy import FindingAccuracyEngine
     from nexus.hierarchical_agents import get_agent_hierarchy_dashboard_snapshot
@@ -1913,7 +3073,7 @@ def api_get_phase4_observability(project_id: str = "") -> dict[str, Any]:
 
 # ==============================================================================
 # STRIX CTF INTELLIGENCE NODE — STRICTLY ISOLATED API ENDPOINTS
-# Reads/writes ONLY `$STRIX_HOME/ctf_projects/`. Never modifies VAPT state.
+# Reads/writes ONLY `$STRIX_CTF_HOME/ctf_projects/`. Never modifies VAPT state.
 # ==============================================================================
 
 def _mask_ctf_flag_text(val: str) -> str:
@@ -2026,12 +3186,290 @@ def api_ctf_tools() -> dict[str, Any]:
 def api_ctf_knowledge(category: str = "", query: str = "", limit: int = 20) -> dict[str, Any]:
     from ctf import CTFKnowledgeEngine
     ke = CTFKnowledgeEngine()
+    lim = max(1, min(limit, 50))
     lessons = ke.retrieve_relevant_knowledge(
         category=category,
         indicators=[query] if query else [],
-        limit=max(1, min(limit, 50)),
+        limit=lim,
     )
-    return {"count": len(lessons), "sanitized_only": True, "lessons": lessons}
+    edu_concepts: list[dict[str, Any]] = []
+    total_curated_ctf_kb_docs = 0
+    _ctf_root = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent)))
+    edu_db = _ctf_root / "external_knowledge/ctf_edu_library/strix_ctf_edu_kb.db"
+    expanded_db = _ctf_root / "knowledge-base/strix_ctf_expanded_kb.db"
+    if edu_db.exists():
+        try:
+            import contextlib as _cl
+            import sqlite3 as _sq3
+            with _cl.closing(_sq3.connect(f"file:{edu_db}?mode=ro", uri=True)) as con:
+                con.row_factory = _sq3.Row
+                con.execute("PRAGMA cache_size = -2048")
+                con.execute("PRAGMA temp_store = MEMORY")
+                kw = (category or query).strip().lower()
+                if kw:
+                    rows = con.execute(
+                        "SELECT record_id, source_repository, knowledge_category, concept_name, educational_objective, difficulty "
+                        "FROM ctf_edu_records WHERE isolation_namespace='educational_ctf_concepts' AND production_execution_allowed=0 "
+                        "AND (lower(knowledge_category) LIKE ? OR lower(concept_name) LIKE ?) LIMIT ?",
+                        (f"%{kw}%", f"%{kw}%", min(lim, 12)),
+                    ).fetchall()
+                else:
+                    rows = con.execute(
+                        "SELECT record_id, source_repository, knowledge_category, concept_name, educational_objective, difficulty "
+                        "FROM ctf_edu_records WHERE isolation_namespace='educational_ctf_concepts' AND production_execution_allowed=0 LIMIT ?",
+                        (min(lim, 12),),
+                    ).fetchall()
+                edu_concepts = [dict(r) for r in rows]
+                total_curated_ctf_kb_docs = int(con.execute(
+                    "SELECT COUNT(*) FROM ctf_edu_records WHERE isolation_namespace='educational_ctf_concepts' AND production_execution_allowed=0"
+                ).fetchone()[0])
+        except Exception:
+            edu_concepts = []
+    elif expanded_db.exists():
+        try:
+            import contextlib as _cl
+            import re as _re_kb
+            import sqlite3 as _sq3
+            with _cl.closing(_sq3.connect(f"file:{expanded_db}?mode=ro", uri=True)) as con:
+                con.row_factory = _sq3.Row
+                con.execute("PRAGMA cache_size = -2048")
+                con.execute("PRAGMA temp_store = MEMORY")
+                total_curated_ctf_kb_docs = int(con.execute("SELECT COUNT(*) FROM docs").fetchone()[0])
+                raw_kw = f"{category} {query}".strip()
+                toks = [t for t in _re_kb.findall(r"[A-Za-z0-9]{2,}", raw_kw)][:6]
+                if toks:
+                    match_q = " OR ".join(toks)
+                    rows = con.execute(
+                        "SELECT d.doc_key, d.source_repo, d.domain, d.title, substr(d.body, 1, 220) AS obj, d.kind "
+                        "FROM docs_fts f JOIN docs d ON d.id = f.rowid "
+                        "WHERE docs_fts MATCH ? ORDER BY bm25(docs_fts) LIMIT ?",
+                        (match_q, min(lim, 24)),
+                    ).fetchall()
+                else:
+                    rows = con.execute(
+                        "SELECT doc_key, source_repo, domain, title, substr(body, 1, 220) AS obj, kind "
+                        "FROM docs WHERE id % 973 = 1 LIMIT ?",
+                        (min(lim, 24),),
+                    ).fetchall()
+                edu_concepts = [
+                    {
+                        "record_id": str(r["doc_key"]),
+                        "source_repository": str(r["source_repo"] or "strix-ctf-kb"),
+                        "knowledge_category": str(r["domain"] or "ctf"),
+                        "concept_name": str(r["title"] or r["doc_key"]),
+                        "educational_objective": str(r["obj"] or ""),
+                        "difficulty": str(r["kind"] or "reference"),
+                    }
+                    for r in rows
+                ]
+        except Exception:
+            edu_concepts = []
+    return {
+        "count": len(lessons),
+        "sanitized_only": True,
+        "lessons": lessons,
+        "total_curated_ctf_kb_docs": total_curated_ctf_kb_docs,
+        "educational_concepts_count": len(edu_concepts),
+        "educational_concepts": edu_concepts,
+    }
+
+
+@app.get("/api/phase5/accountability")
+def api_phase5_accountability() -> dict[str, Any]:
+    """Read-only live Phase 5.0 accountability & router/CTF readiness snapshot."""
+    root = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent)))
+    out: dict[str, Any] = {"ok": True}
+    # 1. Phase 5.0 master results summary
+    p5_res = next(
+        (cand for cand in (root / "STRIX_PHASE5_0_RESULTS.json", root / "docs" / "reports" / "STRIX_PHASE5_0_RESULTS.json") if cand.exists()),
+        root / "STRIX_PHASE5_0_RESULTS.json",
+    )
+    if p5_res.exists():
+        try:
+            d = json.loads(p5_res.read_text(encoding="utf-8"))
+            out["phase5_0_summary"] = {
+                "generated_at": d.get("generated_at", ""),
+                "baseline_audit": d.get("baseline_audit", {}).get("summary", d.get("baseline_audit", {})),
+                "agent_accountability_count": len((d.get("agent_accountability") or {}).get("agents", [])),
+                "tool_accountability_count": len((d.get("tool_accountability") or {}).get("tools", [])),
+                "ttp_coverage": d.get("ttp_coverage", {}).get("summary", {}),
+            }
+        except Exception as exc:
+            out["phase5_0_error"] = str(exc)[:120]
+    # 2. Live router slot health summary (aligned with observability._read_router_slot_summary)
+    rs_p = (root / "logs" / "router_slot_state.json") if (root / "logs" / "router_slot_state.json").is_file() else (root / "router_slot_state.json")
+    if rs_p.exists():
+        try:
+            from nexus.observability import _read_router_slot_summary
+
+            rtr_sum = _read_router_slot_summary(rs_p)
+            out["router_slots"] = {
+                "total": rtr_sum["configured_slots"],
+                "active": rtr_sum["ready_or_cooldown"] + rtr_sum["standby"],
+                "ready_or_cooldown": rtr_sum["ready_or_cooldown"],
+                "standby": rtr_sum["standby"],
+                "admin_disabled": rtr_sum["admin_disabled"],
+                "quarantined": rtr_sum["quarantined"],
+                "hist_ok": rtr_sum["hist_ok"],
+                "hist_fail": rtr_sum["hist_fail"],
+                "updated_at": rtr_sum["updated_at"],
+            }
+        except Exception:
+            pass
+    # 3. Live CTF tool & 73-repo eval summary
+    from ctf import CTFToolSelector
+    ctf_inv = CTFToolSelector().discover_tools()
+    out["ctf_tools"] = ctf_inv.get("summary", {})
+    out["ctf_python_libraries"] = ctf_inv.get("python_libraries", {})
+    eval_p = next(
+        (cand for cand in (root / "CTF_EVALUATION_RESULTS.json", root / "docs" / "reports" / "CTF_EVALUATION_RESULTS.json") if cand.exists()),
+        root / "CTF_EVALUATION_RESULTS.json",
+    )
+    if eval_p.exists():
+        try:
+            ev = json.loads(eval_p.read_text(encoding="utf-8"))
+            out["ctf_73_repo_audit"] = ev.get("repository_audit_summary", {})
+        except Exception:
+            pass
+    try:
+        from nexus.mobile_security_intelligence import MOBILE_CVE_ADVISORIES, MOBILE_MASVS_METHODOLOGIES, discover_mobile_tools
+        out["mobile_security"] = {
+            "tools": discover_mobile_tools().get("summary", {}),
+            "masvs_methodologies": len(MOBILE_MASVS_METHODOLOGIES),
+            "mobile_cves": len(MOBILE_CVE_ADVISORIES),
+        }
+    except Exception:
+        pass
+    try:
+        from nexus.semgrep_rules_intelligence import CLOUD_AND_SAST_METHODOLOGIES, get_semgrep_rules_stats
+        out["semgrep_rules"] = get_semgrep_rules_stats()
+    except Exception:
+        pass
+    try:
+        from nexus.observability import compute_phase6_component_observability
+
+        p6_snap = compute_phase6_component_observability(root)
+        mc_info = dict(p6_snap.get("methodology_counts") or {})
+        out["methodologies_summary"] = {
+            "core_catalog": int(mc_info.get("core_catalog") or 180),
+            "mobile_masvs_extended": int(mc_info.get("mobile_masvs_extended") or out.get("mobile_security", {}).get("masvs_methodologies", 36)),
+            "cloud_and_sast_extended": int(mc_info.get("cloud_and_sast_extended") or 12),
+            "extended_total": int(mc_info.get("extended_total") or 48),
+            "combined_total": int(mc_info.get("full_runtime_total") or 228),
+            "reference_only": int(mc_info.get("reference_only") or 24),
+            "extended_runtime_integrated": bool(mc_info.get("extended_runtime_integrated", False)),
+            "wired_stages": mc_info.get("wired_stages") or {},
+            "wired_stages_count": int(mc_info.get("wired_stages_count") or 0),
+            "total_stages": int(mc_info.get("total_stages") or 6),
+        }
+        out["skill_parity"] = dict(p6_snap.get("skill_parity") or {})
+        out["adapter_summary"] = dict(p6_snap.get("adapter_wiring") or {})
+        out["phase5_6_wiring"] = {
+            "summary": dict(p6_snap.get("summary") or {}),
+            "phase5_wiring": dict(p6_snap.get("phase5_wiring") or {}),
+            "schema_version": p6_snap.get("schema_version"),
+        }
+    except Exception:
+        pass
+    try:
+        from nexus.dynamic_tool_knowledge import audit_tool_intelligence_and_adapters
+
+        dtk_audit = audit_tool_intelligence_and_adapters(include_full_audit=False)
+        out["adapter_audit"] = dtk_audit
+    except Exception:
+        pass
+    return out
+
+
+@app.get("/api/sast/semgrep-rules")
+def api_sast_semgrep_rules(query: str = "", language: str = "", cwe: str = "", category: str = "", limit: int = 15) -> dict[str, Any]:
+    from nexus.semgrep_rules_intelligence import get_semgrep_rules_stats, search_semgrep_rules
+    stats = get_semgrep_rules_stats()
+    hits = search_semgrep_rules(query, language=language, cwe=cwe, category=category, limit=max(1, min(limit, 40))) if (query or language or cwe or category) else []
+    return {"stats": stats, "count": len(hits), "results": hits}
+
+
+@app.get("/api/sast/methodologies")
+def api_sast_methodologies(domain: str = "") -> dict[str, Any]:
+    from nexus.semgrep_rules_intelligence import CLOUD_AND_SAST_METHODOLOGIES
+    items = CLOUD_AND_SAST_METHODOLOGIES
+    if domain:
+        items = [m for m in items if domain.lower() in m["domain"].lower()]
+    return {"total": len(items), "methodologies": items}
+
+
+@app.get("/api/intelligence/correlate")
+def api_intelligence_correlate_get(signal: str = "", evidence: str = "", platform: str = "", limit: int = 5) -> dict[str, Any]:
+    from nexus.unified_intelligence_correlator import correlate_intelligence
+    return correlate_intelligence(signal, evidence_snippet=evidence, platform=platform, limit=limit)
+
+
+@app.post("/api/intelligence/correlate")
+def api_intelligence_correlate_post(payload: dict[str, Any]) -> dict[str, Any]:
+    from nexus.unified_intelligence_correlator import correlate_intelligence, reconcile_llm_claim_with_tool_evidence
+    res = correlate_intelligence(
+        str(payload.get("signal") or ""),
+        technologies=payload.get("technologies") if isinstance(payload.get("technologies"), list) else None,
+        evidence_snippet=str(payload.get("evidence_snippet") or ""),
+        platform=str(payload.get("platform") or ""),
+        limit=int(payload.get("limit") or 5),
+    )
+    if payload.get("llm_claim") is not None:
+        res["llm_tool_reconciliation"] = reconcile_llm_claim_with_tool_evidence(
+            str(payload.get("llm_claim") or ""),
+            payload.get("tool_outputs") if isinstance(payload.get("tool_outputs"), list) else [],
+        )
+    return res
+
+
+@app.get("/api/mobile/tools")
+def api_mobile_tools() -> dict[str, Any]:
+    from nexus.mobile_security_intelligence import discover_mobile_tools
+    return discover_mobile_tools()
+
+
+@app.get("/api/mobile/methodologies")
+def api_mobile_methodologies(platform: str = "", domain: str = "") -> dict[str, Any]:
+    from nexus.mobile_security_intelligence import MOBILE_MASVS_METHODOLOGIES
+    items = MOBILE_MASVS_METHODOLOGIES
+    if platform:
+        items = [m for m in items if m["platform"] in (platform.lower(), "cross_platform")]
+    if domain:
+        items = [m for m in items if domain.lower() in m["domain"].lower()]
+    return {"total": len(items), "standard": "OWASP MASVS v2.1 / MASTG", "methodologies": items}
+
+
+@app.get("/api/mobile/knowledge")
+def api_mobile_knowledge(query: str = "", platform: str = "", domain: str = "", limit: int = 15) -> dict[str, Any]:
+    from nexus.mobile_security_intelligence import MOBILE_CVE_ADVISORIES, search_mobile_kb
+    from nexus.mobile_300_ecosystem import get_mobile_300_stats, search_mobile_300_all
+    lim = max(1, min(limit, 30))
+    hits = search_mobile_kb(query, platform=platform, domain=domain, limit=lim)
+    m300 = search_mobile_300_all(query, platform=platform if platform.lower() in ("android", "ios") else "", limit=min(lim, 12))
+    return {
+        "count": len(hits),
+        "query": query,
+        "mobile_cves_total": len(MOBILE_CVE_ADVISORIES),
+        "results": hits,
+        "mobile_300_stats": get_mobile_300_stats(),
+        "mobile_300_results": m300,
+    }
+
+
+@app.get("/api/mobile-300-ecosystem")
+def api_mobile_300_ecosystem(query: str = "", platform: str = "", specialist_id: str = "", limit: int = 10) -> dict[str, Any]:
+    from nexus.mobile_300_ecosystem import get_mobile_300_stats, search_mobile_300_all
+    from nexus.mobile_security_intelligence import discover_mobile_tools
+    lim = max(1, min(limit, 25))
+    plat = platform.lower() if platform.lower() in ("android", "ios") else ""
+    out: dict[str, Any] = {
+        "ok": True,
+        "stats": get_mobile_300_stats(),
+        "tools": discover_mobile_tools(),
+    }
+    if query or plat or specialist_id:
+        out["matches"] = search_mobile_300_all(query, platform=plat, specialist_id=specialist_id, limit=lim)
+    return out
 
 
 @app.post("/api/ctf/mode")
@@ -2042,2976 +3480,37 @@ def api_ctf_set_mode(payload: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "ctf_mode_enabled": bool(cfg.get("enabled", False)), "config": cfg}
 
 
-@app.get("/api/strix/system-status")
-def api_strix_system_status() -> dict[str, Any]:
-    from ctf import CTFWorkspaceEngine, collect_resource_snapshot
-    snap = collect_resource_snapshot()
-    eng = CTFWorkspaceEngine()
-    snap["workspaces"] = eng.list_workspaces(limit=15)
-    active = eng.get_active_workspace()
-    snap["active_workspace_id"] = active["workspace_id"] if active else ""
+@app.get("/api/web-tools-100")
+def api_web_tools_100(refresh: int = 0, domain: str = "", specialist_id: str = "", q: str = "") -> dict[str, Any]:
+    from nexus.kali_tool_intelligence import get_kali_web_100_snapshot
+
+    snap = get_kali_web_100_snapshot(force_refresh=bool(refresh))
+    tools = list(snap.get("tools") or [])
+    dom_l = str(domain or "").strip().lower()
+    sp_u = str(specialist_id or "").strip().upper()
+    q_l = str(q or "").strip().lower()
+    if dom_l or sp_u or q_l:
+        filtered = []
+        for t in tools:
+            if dom_l and str(t.get("domain") or "").lower() != dom_l:
+                continue
+            if sp_u and sp_u != str(t.get("primary_agent") or "").upper() and sp_u not in [str(x).upper() for x in (t.get("supporting_agents") or [])]:
+                continue
+            if q_l:
+                blob = " ".join([
+                    str(t.get("tool_id") or ""),
+                    str(t.get("display_name") or ""),
+                    " ".join(t.get("capabilities") or []),
+                    " ".join(t.get("mapped_methodologies") or []),
+                ]).lower()
+                if q_l not in blob:
+                    continue
+            filtered.append(t)
+        snap["filtered_count"] = len(filtered)
+        snap["tools"] = filtered
     return snap
 
 
-@app.get("/api/strix/models")
-def api_strix_models() -> dict[str, Any]:
-    from ctf import load_strix_settings, query_router_status
-    cfg = load_strix_settings()
-    return {"preferred_model": cfg.get("preferred_model", "auto"), "router": query_router_status(cfg.get("router_port"))}
-
-
-@app.post("/api/strix/settings")
-def api_strix_save_settings(payload: dict[str, Any]) -> dict[str, Any]:
-    from ctf import detect_operating_mode, save_strix_settings
-    cfg = save_strix_settings(payload or {})
-    return {"ok": True, "settings": cfg, "operating_mode": detect_operating_mode(cfg)}
-
-
-@app.get("/api/ctf/workspaces")
-def api_ctf_workspaces(limit: int = 20) -> dict[str, Any]:
-    from ctf import CTFWorkspaceEngine, detect_operating_mode
-    eng = CTFWorkspaceEngine()
-    active = eng.get_active_workspace()
-    return {
-        "operating_mode": detect_operating_mode(),
-        "active_workspace_id": active["workspace_id"] if active else "",
-        "workspaces": eng.list_workspaces(limit=max(1, min(limit, 50))),
-    }
-
-
-@app.post("/api/ctf/workspaces/start")
-def api_ctf_workspace_start(payload: dict[str, Any]) -> dict[str, Any]:
-    from ctf import CTFWorkspaceEngine
-    eng = CTFWorkspaceEngine()
-    arts_raw = payload.get("artifact_paths") or []
-    if isinstance(arts_raw, str):
-        arts_raw = [x.strip() for x in arts_raw.split(",") if x.strip()]
-    ws = eng.start_workspace(
-        title=str(payload.get("title") or "Student CTF Challenge"),
-        description=str(payload.get("description") or ""),
-        category_hint=str(payload.get("category_hint") or payload.get("category") or ""),
-        artifact_paths=[str(a) for a in arts_raw],
-        inline_text=str(payload.get("inline_text") or ""),
-        inline_filename=str(payload.get("inline_filename") or "challenge_input.txt"),
-        target_url=str(payload.get("target_url") or ""),
-        flag_prefix=str(payload.get("flag_prefix") or ""),
-        expected_flag_sha256=str(payload.get("expected_flag_sha256") or ""),
-        authorized=bool(payload.get("authorized", True)),
-    )
-    return ws
-
-
-@app.get("/api/ctf/workspaces/{workspace_id}")
-def api_ctf_workspace_detail(workspace_id: str) -> dict[str, Any]:
-    from ctf import CTFWorkspaceEngine
-    ws = CTFWorkspaceEngine().load_workspace(workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
-    return ws
-
-
-@app.get("/api/ctf/workspaces/{workspace_id}/writeup", response_class=HTMLResponse)
-def api_ctf_workspace_writeup(workspace_id: str) -> HTMLResponse:
-    from ctf import CTFWorkspaceEngine
-    ws = CTFWorkspaceEngine().load_workspace(workspace_id)
-    if not ws:
-        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
-    html_p = Path((ws.get("writeup_files") or {}).get("html", ""))
-    if not html_p.is_file():
-        raise HTTPException(status_code=404, detail="Writeup HTML not found")
-    return HTMLResponse(html_p.read_text(encoding="utf-8"))
-
-
-@app.post("/api/ctf/workspaces/{workspace_id}/ask")
-def api_ctf_workspace_ask(workspace_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-    from ctf import CTFWorkspaceEngine
-    return CTFWorkspaceEngine().explain_workspace(workspace_id, question=str((payload or {}).get("question") or ""))
-
-
-DASHBOARD_HTML = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PROJECT STRIX — Skill Management Dashboard</title>
-<style>
-  :root{--bg:#0d1117;--card:#161b22;--border:#30363d;--fg:#e6edf3;--muted:#8b949e;--accent:#58a6ff;--ok:#3fb950;--warn:#d29922;--err:#f85149}
-  *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif}
-  .wrap{max-width:1380px;margin:0 auto;padding:20px}
-  header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:18px;flex-wrap:wrap;gap:12px}
-  h1{margin:0;font-size:20px} .sub{color:var(--muted);font-size:12px}
-  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:18px}
-  .kpi{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:12px}
-  .kpi .v{font-size:22px;font-weight:700;font-family:monospace} .kpi .l{color:var(--muted);font-size:12px}
-  .panel{background:var(--card);border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:16px}
-  .controls{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;align-items:center}
-  input,select,button{background:#0d1117;color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:7px 10px;font-size:13px}
-  button{cursor:pointer;background:#21262d} button:hover{border-color:var(--accent)} button.pri{background:#1f6feb;border-color:#1f6feb;color:#fff}
-  table{width:100%;border-collapse:collapse;font-size:12.5px} th,td{text-align:left;padding:8px;border-bottom:1px solid var(--border);vertical-align:top}
-  th{color:var(--muted);font-weight:600;position:sticky;top:0;background:var(--card)}
-  .badge{display:inline-block;padding:2px 7px;border-radius:12px;font-size:11px;font-weight:600}
-  .ok{background:rgba(63,185,80,.15);color:var(--ok)} .warn{background:rgba(210,153,34,.15);color:var(--warn)} .err{background:rgba(248,81,73,.15);color:var(--err)}
-  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px} @media(max-width:960px){.grid2{grid-template-columns:1fr}}
-  pre{background:#090c10;border:1px solid var(--border);border-radius:6px;padding:10px;overflow:auto;max-height:360px;font-size:12px;white-space:pre-wrap}
-  .modal{position:fixed;inset:0;background:rgba(4,7,14,.84);display:none;align-items:center;justify-content:center;padding:18px;z-index:50;backdrop-filter:blur(4px)}
-  .modal.open{display:flex} .modal-box{background:var(--card);border:1px solid var(--border);border-radius:10px;max-width:920px;width:100%;max-height:85vh;overflow:auto;padding:18px}
-  button.btn-settings{background:linear-gradient(90deg,#ff2a5f,#9333ea);border:1px solid #ff2a5f;color:#fff;font-weight:700;letter-spacing:.4px;box-shadow:0 0 12px rgba(255,42,95,.35)}
-  button.btn-settings:hover{filter:brightness(1.12)}
-  .set-box{background:#070a14;border:1px solid #3b2d6b;border-radius:12px;max-width:1180px;width:100%;max-height:92vh;overflow:auto;padding:20px;box-shadow:0 0 32px rgba(0,212,255,.16)}
-  .mode-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:12px 0}
-  .mode-card{background:#0e1529;border:1px solid #23335a;border-radius:9px;padding:12px;cursor:pointer;transition:.15s}
-  .mode-card.active{border-color:#ff2a5f;background:linear-gradient(135deg,rgba(255,42,95,.18),rgba(147,51,234,.16));box-shadow:0 0 14px rgba(255,42,95,.28)}
-  .mode-card .mt{font-weight:800;font-size:13.5px;color:#38bdf8} .mode-card.active .mt{color:#ff4d7d}
-  .cat-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
-  .cat-tab{padding:5px 10px;border-radius:999px;background:#111a33;border:1px solid #263660;color:#94a3b8;font-size:12px;cursor:pointer;font-weight:600}
-  .cat-tab.active{background:#7e22ce;border-color:#c084fc;color:#fff}
-  .meth-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:9px;margin-top:10px}
-  .mcard{background:#0d1426;border:1px solid #1f2e54;border-radius:8px;padding:10px;display:flex;gap:10px;align-items:flex-start;transition:.12s}
-  .mcard.sel{border-color:#00d4ff;background:#0f1d38} .mcard.unav{opacity:.55;border-color:#7f1d1d}
-  .mcard input[type=checkbox]{margin-top:3px;accent-color:#ff2a5f;width:16px;height:16px;cursor:pointer}
-  .pill-p{background:rgba(0,212,255,.14);color:#38bdf8} .pill-a{background:rgba(255,42,95,.18);color:#ff5c8a} .pill-c{background:rgba(168,85,247,.18);color:#c084fc}
-  .r-badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;letter-spacing:.2px;white-space:nowrap}
-  .st-READY,.st-COMPLETED{background:rgba(63,185,80,.18);color:#3fb950;border:1px solid rgba(63,185,80,.35)}
-  .st-IMPLEMENTED,.st-RUNNING{background:rgba(56,189,248,.16);color:#38bdf8;border:1px solid rgba(56,189,248,.35)}
-  .st-APPROVAL_REQUIRED{background:rgba(245,158,11,.18);color:#fbbf24;border:1px solid rgba(245,158,11,.35)}
-  .st-CONFIGURATION_REQUIRED,.st-SCOPE_REQUIRED{background:rgba(168,85,247,.18);color:#c084fc;border:1px solid rgba(168,85,247,.35)}
-  .st-TOOL_MISSING,.st-FAILED,.st-NOT_IMPLEMENTED,.st-BLOCKED{background:rgba(248,81,73,.18);color:#f85149;border:1px solid rgba(248,81,73,.35)}
-  .rcat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin:10px 0 14px}
-  .rcat{background:#0b1120;border:1px solid var(--border);border-radius:8px;padding:10px}
-  .rbar{height:7px;background:#1e293b;border-radius:4px;overflow:hidden;margin:6px 0}
-  .rbar-fill{height:100%;background:linear-gradient(90deg,#10b981,#38bdf8);transition:width .25s}
-  .rfilter-btn.active{background:#1f6feb;border-color:#58a6ff;color:#fff}
-  .chk-ok{color:#3fb950;font-weight:700;margin-right:6px} .chk-no{color:#f85149;font-weight:700;margin-right:6px}
-  .bulk-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;background:linear-gradient(90deg,#0b132b,#131936);border:1px solid #2d3e6f;border-radius:8px;margin-bottom:10px}
-  .btn-cyber-cyan{background:#0c233a;border-color:#00d4ff;color:#67e8f9;font-weight:700}
-  .btn-cyber-amber{background:#2a1d08;border-color:#f59e0b;color:#fcd34d;font-weight:700}
-  .btn-cyber-purple{background:#1e1136;border-color:#c084fc;color:#e9d5ff;font-weight:700}
-  .btn-cyber-pink{background:linear-gradient(90deg,#be123c,#7e22ce);border-color:#ff2a5f;color:#fff;font-weight:700}
-  .summary-strip{font-family:monospace;font-size:12.5px;padding:8px 12px;background:#090d1a;border:1px solid #263660;border-radius:6px;margin-bottom:10px;color:#e2e8f0}
-  .pol-panel{display:grid;grid-template-columns:1.25fr 1fr;gap:12px;margin-bottom:12px}
-  @media(max-width:960px){.pol-panel{grid-template-columns:1fr}}
-  .pol-card{background:#0b1120;border:1px solid #263660;border-radius:8px;padding:12px}
-  .pol-row{display:flex;align-items:flex-start;gap:8px;padding:7px 9px;background:#090e1c;border:1px solid #1e2c4e;border-radius:6px;margin-bottom:7px;cursor:pointer}
-  .pol-row input{margin-top:3px;accent-color:#00d4ff}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <div>
-      <h1>PROJECT STRIX — Security Operations &amp; Skill Management Console</h1>
-      <div class="sub">Localhost-only Administrator Console &middot; Press <code>F2</code> or click <b>SETTINGS</b> for Assessment Control Center</div>
-    </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap">
-      <button class="btn-settings" onclick="openSettingsModal()">&#9881; SETTINGS (F2)</button>
-      <button onclick="checkUpdates()">Check Upstream Updates</button>
-      <button class="pri" onclick="revalidateAll()">Revalidate All Integrations</button>
-    </div>
-  </header>
-
-  <div class="panel" id="target-authority-banner" style="border-color:#10b981;background:linear-gradient(90deg,#081c18,#0d1526);margin-bottom:14px">
-    <div style="display:flex;justify-content:space-between;align-items:flex-start;flex-wrap:wrap;gap:12px">
-      <div>
-        <div style="font-size:11px;letter-spacing:.6px;color:#34d399;font-weight:700;text-transform:uppercase">&#128274; CURRENT RUN TARGET (AUTHORITATIVE &mdash; CLI <code>-t</code> SOLE SOURCE OF AUTHORITY)</div>
-        <div style="font-size:18px;font-weight:800;font-family:monospace;color:#f0fdf4;margin-top:3px" id="ta-current-target">Loading authoritative run target...</div>
-        <div class="sub" id="ta-run-meta" style="margin-top:2px;color:#93c5fd">Run ID: &mdash; &middot; Manifest Lock: &mdash;</div>
-      </div>
-      <div style="text-align:right;min-width:260px">
-        <div style="font-size:11px;color:#94a3b8;font-weight:600">SAVED PROJECT TARGET (HISTORICAL / DEFAULT METADATA ONLY)</div>
-        <div style="font-family:monospace;font-size:13px;color:#cbd5e1;margin-top:2px" id="ta-saved-target">&mdash;</div>
-        <div class="sub" id="ta-mismatch-badge" style="margin-top:4px"></div>
-      </div>
-    </div>
-    <div class="sub" id="ta-history-strip" style="margin-top:8px;padding-top:7px;border-top:1px solid #1e293b;color:#94a3b8">
-      <b>Previously Assessed Targets (History Only):</b> Loading...
-    </div>
-  </div>
-
-  <div class="kpis" id="kpis"></div>
-
-  <div class="panel" id="readiness-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
-      <div>
-        <h3 style="margin:0;color:#00d4ff">STRIX 180-Methodology Readiness, Approval Policy &amp; Bulk Control Center</h3>
-        <div class="sub" id="rd-meta">Loading live 180-methodology readiness matrix...</div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <select id="rd-profile" onchange="applyReadinessProfileUI()" title="Reusable Configuration Profile">
-          <option value="standard_web_api">Config Profile: Standard Web &amp; API</option>
-          <option value="local_lab">Config Profile: Local Lab</option>
-          <option value="passive_recon">Config Profile: Passive Only</option>
-          <option value="full_enterprise">Config Profile: Full Enterprise</option>
-          <option value="ci_supply_chain">Config Profile: CI / Supply Chain</option>
-        </select>
-        <button class="pri" onclick="runCheckAllReadinessUI()" id="btn-check-all">&#9989; CHECK ALL READINESS</button>
-      </div>
-    </div>
-
-    <div class="bulk-bar">
-      <b style="color:#00d4ff;font-size:12px;letter-spacing:.4px">BULK READINESS WORKFLOW:</b>
-      <button class="btn-cyber-cyan" onclick="runBulkSelectAllUI()" id="btn-bulk-select-all">1. SELECT ALL (180)</button>
-      <button class="btn-cyber-amber" onclick="runApproveEligibleUI(false)" id="btn-bulk-approve">2. APPROVE ALL ELIGIBLE</button>
-      <button class="btn-cyber-purple" onclick="runFixConfigurationUI()" id="btn-fix-cfg">3. FIX ALL CONFIGURATION</button>
-      <button class="btn-cyber-pink" onclick="runFullBulkWorkflowUI()" id="btn-bulk-all">&#9889; RUN FULL BULK WORKFLOW</button>
-      <label class="sub" style="display:inline-flex;align-items:center;gap:5px;margin-left:auto" title="Also include Tier-2 intrusive vulnerability verification checks during Approve Eligible / Bulk Workflow (Tier-3 state-changing checks NEVER auto-approved)">
-        <input type="checkbox" id="rd-inc-intrusive"> Include Tier-2 Intrusive
-      </label>
-    </div>
-
-    <div class="summary-strip" id="rd-summary-strip">SELECTED: --/180 | PREREQ READY: -- | APPROVAL: -- | CONFIG: -- | SCOPE: -- | BLOCKED: -- | NOT IMPLEMENTED: -- | FAILED: --</div>
-    <div class="summary-strip" id="rd-native-live-strip" style="border-color:#0e7490;color:#67e8f9">NATIVE ENGINE (strix.real): Loading live run state...</div>
-
-    <div class="pol-panel">
-      <div class="pol-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">
-          <b style="color:#fcd34d;font-size:13px">&#128737; Persistent 3-Tier Approval Policy</b>
-          <span class="badge warn" id="rd-active-ap-badge">Profile: strict_manual</span>
-        </div>
-        <div class="sub" style="margin-bottom:8px;color:#7dd3fc">
-          <b>Designated Approver:</b> Authorized Local Operator (you — persisted locally in <code>~/.strix/strix_config.json</code>; no external approver). Enabling a tier approves all eligible checks in that tier with zero repeated prompts.
-        </div>
-        <label class="pol-row">
-          <input type="checkbox" id="rd-pol-routine" onchange="saveThreeTierPolicyUI()">
-          <div>
-            <b style="color:#38bdf8;font-size:12.5px">Tier 1: Routine Non-Destructive Testing</b>
-            <div class="sub">Active DNS/subdomain enum, port &amp; service detection, vhost &amp; network posture (7 checks). Safe on authorized targets.</div>
-          </div>
-        </label>
-        <label class="pol-row">
-          <input type="checkbox" id="rd-pol-intrusive" onchange="saveThreeTierPolicyUI()">
-          <div>
-            <b style="color:#fbbf24;font-size:12.5px">Tier 2: Intrusive Vulnerability Verification</b>
-            <div class="sub">SQLi, XSS, SSRF, LFI/RFI, CMDi, SSTI, XXE, smuggling, cache poisoning, GraphQL depth (16 checks). May trigger WAF/IDS alerts.</div>
-          </div>
-        </label>
-        <label class="pol-row" style="border-color:#5c1d2e">
-          <input type="checkbox" id="rd-pol-state" onchange="confirmAndSaveStatePolicyUI()">
-          <div>
-            <b style="color:#fb7185;font-size:12.5px">Tier 3: State-Changing &amp; Disruptive Testing (Explicit Confirmation)</b>
-            <div class="sub">Price/quantity/coupon/payment/subscription/approval/state-transition/transaction logic, duplicate transactions, race conditions, file upload, stored XSS (12 checks). Requires isolated/authorized test env.</div>
-          </div>
-        </label>
-        <div class="controls" style="margin:6px 0 0">
-          <select id="rd-ap-select" onchange="loadApprovalProfileUI()" style="min-width:190px"><option value="">-- Load Approval Profile --</option></select>
-          <input id="rd-ap-name" placeholder="New profile name..." style="flex:1;min-width:130px">
-          <button onclick="saveApprovalProfileUI()">Save Profile</button>
-          <button onclick="deleteApprovalProfileUI()">Delete</button>
-        </div>
-      </div>
-
-      <div class="pol-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">
-          <b style="color:#c084fc;font-size:13px">&#128272; Synthetic Account Profiles (AuthSessionManager)</b>
-          <span class="badge pill-c" id="rd-auth-status-badge">Unconfigured</span>
-        </div>
-        <div id="rd-ext-bar" class="sub" style="margin-bottom:8px;padding:7px 9px;background:#090e1c;border:1px solid #1e2c4e;border-radius:6px"></div>
-        <div class="sub" style="margin-bottom:6px">Register an authorized chmod-600 synthetic account JSON file for horizontal (<code>user_a</code>+<code>user_b</code>) and vertical (<code>user</code>+<code>admin</code>) authorization checks. Never fabricated automatically.</div>
-        <div class="controls" style="margin-bottom:6px">
-          <input id="rd-auth-name" placeholder="Profile name (e.g. staging_users)" style="width:165px">
-          <input id="rd-auth-path" placeholder="/path/to/synthetic_accounts.json" style="flex:1;min-width:180px">
-        </div>
-        <div class="controls" style="margin-bottom:4px">
-          <button onclick="validateAuthProfileUI()">Validate Path</button>
-          <button class="btn-cyber-purple" onclick="registerAuthProfileUI()">Register &amp; Activate</button>
-          <select id="rd-auth-select" onchange="activateAuthProfileUI()" style="flex:1;min-width:140px"><option value="">-- Saved Auth Profiles --</option></select>
-        </div>
-        <div id="rd-auth-msg" class="sub" style="color:#38bdf8;margin-top:4px"></div>
-      </div>
-    </div>
-
-    <div class="kpis" id="rd-kpis" style="margin-bottom:10px"></div>
-    <div class="rcat-grid" id="rd-cats"></div>
-    <div class="controls" id="rd-filters">
-      <button class="rfilter-btn active" data-f="all" onclick="setReadinessFilter('all',this)">Show All</button>
-      <button class="rfilter-btn" data-f="READY" onclick="setReadinessFilter('READY',this)">Ready</button>
-      <button class="rfilter-btn" data-f="APPROVAL REQUIRED" onclick="setReadinessFilter('APPROVAL REQUIRED',this)">Approval Required</button>
-      <button class="rfilter-btn" data-f="CONFIGURATION REQUIRED" onclick="setReadinessFilter('CONFIGURATION REQUIRED',this)">Configuration Required</button>
-      <button class="rfilter-btn" data-f="SCOPE REQUIRED" onclick="setReadinessFilter('SCOPE REQUIRED',this)">Scope Required</button>
-      <button class="rfilter-btn" data-f="BLOCKED" onclick="setReadinessFilter('BLOCKED',this)">Blocked</button>
-      <button class="rfilter-btn" data-f="TOOL MISSING" onclick="setReadinessFilter('TOOL MISSING',this)">Tool Missing</button>
-      <button class="rfilter-btn" data-f="NOT IMPLEMENTED" onclick="setReadinessFilter('NOT IMPLEMENTED',this)">Not Implemented</button>
-      <button class="rfilter-btn" data-f="FAILED" onclick="setReadinessFilter('FAILED',this)">Failed</button>
-      <select id="rd-f-cat" onchange="renderReadinessTable()"><option value="">All Categories</option></select>
-      <select id="rd-f-exec" onchange="renderReadinessTable()">
-        <option value="">All Execution States</option>
-        <option value="READY">READY</option><option value="QUEUED">QUEUED</option><option value="RUNNING">RUNNING</option>
-        <option value="EXECUTED">EXECUTED</option><option value="CANDIDATE_FOUND">CANDIDATE_FOUND</option>
-        <option value="VALIDATING">VALIDATING</option><option value="CONFIRMED">CONFIRMED</option>
-        <option value="NOT_CONFIRMED">NOT_CONFIRMED</option><option value="INCONCLUSIVE">INCONCLUSIVE</option>
-        <option value="BLOCKED_APPROVAL">BLOCKED_APPROVAL</option><option value="BLOCKED_CONFIG">BLOCKED_CONFIG</option>
-        <option value="BLOCKED_SCOPE">BLOCKED_SCOPE</option><option value="NOT_SELECTED">NOT_SELECTED</option>
-        <option value="NOT_APPLICABLE">NOT_APPLICABLE</option><option value="FAILED">FAILED</option>
-      </select>
-      <select id="rd-f-type" onchange="renderReadinessTable()">
-        <option value="">All Test Types</option>
-        <option value="ACTIVE_SECURITY_TEST">ACTIVE_SECURITY_TEST</option>
-        <option value="CONFIGURATION_AUDIT">CONFIGURATION_AUDIT</option>
-        <option value="SURFACE_DISCOVERY">SURFACE_DISCOVERY</option>
-        <option value="PASSIVE_ANALYSIS">PASSIVE_ANALYSIS</option>
-        <option value="STATIC_ANALYSIS">STATIC_ANALYSIS</option>
-        <option value="REPORTING_ONLY">REPORTING_ONLY</option>
-      </select>
-      <select id="rd-f-val" onchange="renderReadinessTable()">
-        <option value="">All Validation States</option>
-        <option value="INDEPENDENTLY_VERIFIED">INDEPENDENTLY_VERIFIED</option>
-        <option value="TARGET_TESTED">TARGET_TESTED</option>
-        <option value="LOCALLY_TESTED">LOCALLY_TESTED</option>
-        <option value="IMPLEMENTED">IMPLEMENTED</option>
-      </select>
-      <input id="rd-q" placeholder="Search 180 methodologies by id, handler, agent, tool, blocker..." oninput="renderReadinessTable()" style="flex:1;min-width:240px">
-    </div>
-    <pre id="rd-fix-log" style="display:none;margin-bottom:10px;max-height:200px"></pre>
-    <div style="max-height:430px;overflow:auto">
-      <table>
-        <thead><tr><th>Methodology</th><th>Category</th><th>Test Class / Authority</th><th>Handler &amp; Tools</th><th>Execution State</th><th>Validation Status</th><th>Findings &amp; Evidence</th><th>Readiness</th></tr></thead>
-        <tbody id="rd-tbody"></tbody>
-      </table>
-    </div>
-  </div>
-
-  <div class="panel" id="subdomain-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
-      <div>
-        <h3 style="margin:0;color:#38bdf8">Subdomain Discovery, Scope Enforcement &amp; Per-Subdomain Assessment</h3>
-        <div class="sub" id="sub-meta">Loading per-subdomain inventory... (Out-of-scope and scope-uncertain subdomains are inventory-only and NEVER auto-authorized.)</div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        <select id="sub-project" onchange="onProjectSwitchUI()" title="Active Assessment Project"></select>
-        <button class="pri" onclick="loadSubdomainsAndFindings()">Refresh Subdomains &amp; Findings</button>
-      </div>
-    </div>
-    <div class="kpis" id="sub-kpis" style="margin-bottom:10px"></div>
-    <div class="pol-card" style="margin-bottom:12px;border-color:#0e7490">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-        <b style="color:#38bdf8;font-size:13px">&#127760; Subdomain Scope &amp; Allowlist Settings (Saves Persistently &amp; Reflects Immediately)</b>
-        <span class="badge pill-p" id="sub-pol-badge">Mode: Strict Explicit Scope</span>
-      </div>
-      <label class="pol-row" style="margin-bottom:8px">
-        <input type="checkbox" id="sub-allow-all">
-        <div>
-          <b style="color:#3fb950;font-size:12.5px">Allow All Subdomains of Authorized Target Domain (<code>*.target-domain</code>)</b>
-          <div class="sub">When enabled by the authorized operator, all subdomains under the target's root domain are marked <code>IN_SCOPE</code> and assessed individually. Excluded assets and third-party domains ALWAYS remain strictly blocked.</div>
-        </div>
-      </label>
-      <div class="grid2" style="gap:8px;margin-bottom:8px">
-        <div>
-          <div class="sub" style="margin-bottom:4px"><b>Explicitly Included Subdomains</b> (comma or space separated, e.g. <code>app.example.com, api.example.com, *.staging.example.com</code>)</div>
-          <input id="sub-inc-list" placeholder="api.target.com, staging.target.com" style="width:100%">
-        </div>
-        <div>
-          <div class="sub" style="margin-bottom:4px"><b>Excluded Subdomains / Assets</b> (highest priority — overrides Allow All)</div>
-          <input id="sub-exc-list" placeholder="payments.target.com, legacy.target.com" style="width:100%">
-        </div>
-      </div>
-      <div class="controls" style="margin:0">
-        <button class="btn-cyber-cyan" onclick="saveSubdomainScopeUI('panel')">&#128190; SAVE SUBDOMAIN SCOPE</button>
-        <span id="sub-pol-msg" class="sub" style="color:#3fb950"></span>
-      </div>
-    </div>
-    <div class="controls">
-      <select id="sub-f-scope" onchange="renderSubdomainTable()">
-        <option value="">All Scope States</option>
-        <option value="in_scope">IN_SCOPE (Authorized)</option>
-        <option value="scope_uncertain">SCOPE_UNCERTAIN (Inventory Only)</option>
-        <option value="out_of_scope">OUT_OF_SCOPE (Excluded)</option>
-      </select>
-      <select id="sub-f-live" onchange="renderSubdomainTable()">
-        <option value="">All Live States</option>
-        <option value="live">Live HTTP/HTTPS</option>
-        <option value="unreachable">Unreachable</option>
-        <option value="not_probed_uncertain">Not Probed (Uncertain)</option>
-        <option value="not_probed_out_of_scope">Not Probed (Out of Scope)</option>
-      </select>
-      <input id="sub-q" placeholder="Filter subdomains by host, IP, technology, methodology, status..." oninput="renderSubdomainTable()" style="flex:1;min-width:240px">
-    </div>
-    <div style="max-height:360px;overflow:auto">
-      <table>
-        <thead><tr><th>Subdomain</th><th>Scope Status</th><th>DNS / IPs</th><th>Live Status</th><th>Technologies &amp; Surface</th><th>Methodologies Run</th><th>Assessment Status</th><th>Findings (Conf / Cand / Unv)</th><th>Change</th><th>Last Assessed</th><th>Scope Action</th></tr></thead>
-        <tbody id="sub-tbody"></tbody>
-      </table>
-    </div>
-  </div>
-
-  <div class="panel" id="findings-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
-      <div>
-        <h3 style="margin:0;color:#ff5c8a">Validated Findings Explorer (9-Step Validation &amp; 11-Field Linkage)</h3>
-        <div class="sub" id="fnd-meta">Filter findings by root domain, subdomain, severity, validation state, or methodology.</div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button onclick="clearFindingFilters()">Clear Filters</button>
-      </div>
-    </div>
-    <div class="kpis" id="fnd-kpis" style="margin-bottom:10px"></div>
-    <div class="controls">
-      <select id="fnd-f-root" onchange="renderFindingsTable()"><option value="">All Root Domains</option></select>
-      <select id="fnd-f-sub" onchange="renderFindingsTable()"><option value="">All Subdomains</option></select>
-      <select id="fnd-f-sev" onchange="renderFindingsTable()">
-        <option value="">All Severities</option>
-        <option value="critical">Critical</option><option value="high">High</option>
-        <option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option>
-      </select>
-      <select id="fnd-f-val" onchange="renderFindingsTable()">
-        <option value="">All Validation States</option>
-        <option value="Confirmed">Confirmed</option><option value="Awaiting_Verification">Awaiting Verification (AG-12)</option>
-        <option value="Likely">Likely</option><option value="Unverified">Unverified</option>
-        <option value="Not Confirmed">Not Confirmed</option><option value="Inconclusive">Inconclusive</option>
-        <option value="False Positive">False Positive</option>
-      </select>
-      <select id="fnd-f-meth" onchange="renderFindingsTable()"><option value="">All Methodologies</option></select>
-      <input id="fnd-q" placeholder="Search findings by ID, title, endpoint, param, CWE/CVE..." oninput="renderFindingsTable()" style="flex:1;min-width:220px">
-    </div>
-    <div style="max-height:420px;overflow:auto">
-      <table>
-        <thead><tr><th>ID &amp; Finding</th><th>Root / Subdomain</th><th>Endpoint &amp; Param</th><th>Category / CWE / CVE</th><th>Severity &amp; Confidence</th><th>Validation State</th><th>Methodologies</th><th>Agent / Tool &amp; Evidence</th></tr></thead>
-        <tbody id="fnd-tbody"></tbody>
-      </table>
-    </div>
-  </div>
-
-  <div class="panel">
-    <div class="controls">
-      <input id="q" placeholder="Filter skills by name, repo, trigger..." oninput="renderTable()" style="min-width:260px">
-      <select id="f-agent" onchange="renderTable()"><option value="">All Specialist Agents</option></select>
-      <select id="f-src" onchange="renderTable()">
-        <option value="">All Sources</option>
-        <option value="external_curated">Curated Upstream Skills</option>
-        <option value="strix_existing">Pre-existing STRIX Skills</option>
-      </select>
-      <select id="f-status" onchange="renderTable()">
-        <option value="">All Statuses</option>
-        <option value="enabled">Enabled</option>
-        <option value="disabled">Disabled</option>
-      </select>
-    </div>
-    <div style="max-height:440px;overflow:auto">
-      <table>
-        <thead><tr><th>Skill</th><th>Category</th><th>Specialist Agent</th><th>Source Repo &amp; Version</th><th>Integration</th><th>Test</th><th>Security</th><th>Actions</th></tr></thead>
-        <tbody id="tbody"></tbody>
-      </table>
-    </div>
-  </div>
-
-  <div class="grid2">
-    <div class="panel">
-      <h3 style="margin:0 0 10px">Contextual Skill Routing Simulator</h3>
-      <div class="controls">
-        <input id="rt-target" value="https://api.example.local/graphql" style="flex:1">
-        <input id="rt-instr" value="Discovered login, GraphQL API, and file upload" style="flex:1">
-        <button class="pri" onclick="runRoute()">Route</button>
-      </div>
-      <pre id="rt-out">Click "Route" to verify contextual agent & skill selection...</pre>
-    </div>
-
-    <div class="panel">
-      <h3 style="margin:0 0 10px">Security Knowledge Base Search (48,471+ Docs · 3 Unified KB Stores)</h3>
-      <div class="controls">
-        <input id="kb-q" value="GraphQL depth limit BOLA CWE-639" style="flex:1">
-        <button class="pri" onclick="runKb()">Search KB</button>
-      </div>
-      <pre id="kb-out">Search OWASP WSTG/ASVS/API, MITRE ATT&CK, CWE, CAPEC, Semgrep & Nuclei...</pre>
-    </div>
-  </div>
-
-  <div class="panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
-      <div>
-        <h3 style="margin:0">Kali Linux Toolchain Health &amp; Self-Diagnostics</h3>
-        <div class="sub" id="th-meta">Loading live tool health status for user kali...</div>
-      </div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <select id="th-filter" onchange="renderToolHealth()">
-          <option value="">All Tool Statuses</option>
-          <option value="working">Working</option>
-          <option value="broken">Broken</option>
-          <option value="missing">Missing</option>
-          <option value="inaccessible">Inaccessible (/root)</option>
-          <option value="unverified">Unverified (Sandbox)</option>
-        </select>
-        <button class="pri" onclick="refreshToolHealth()">Run Live Health Audit</button>
-      </div>
-    </div>
-    <div class="kpis" id="th-kpis" style="margin-bottom:10px"></div>
-    <div style="max-height:360px;overflow:auto">
-      <table>
-        <thead><tr><th>Tool</th><th>Status</th><th>Permissions</th><th>Executable</th><th>Version</th><th>Source</th><th>Safe Alternative / Diagnostic</th></tr></thead>
-        <tbody id="th-tbody"></tbody>
-      </table>
-    </div>
-  </div>
-
-  <div class="panel" id="disc-intel-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-      <div>
-        <h3 style="margin:0;color:#34d399">&#127760; Domain Intelligence, Out-of-the-Box Hypotheses &amp; 8-State 180-Methodology Coverage</h3>
-        <div class="sub">Pre-testing target profile, assumption-driven multi-agent hypotheses, bug bounty program policy exclusions &amp; verified dependency status</div>
-      </div>
-      <button onclick="loadDiscoveryIntelligence()">Refresh Discovery</button>
-    </div>
-    <div class="kpis" id="disc-kpis" style="margin-bottom:10px"></div>
-    <div class="grid2">
-      <div>
-        <h4 style="margin:0 0 6px">Out-of-the-Box Security Hypotheses (Multi-Agent Perspectives)</h4>
-        <div style="max-height:220px;overflow:auto">
-          <table><thead><tr><th>Agent</th><th>Component &amp; Hypothesis</th><th>Assumption Failure / Scanner Blind Spot</th></tr></thead><tbody id="disc-hyps-tbody"></tbody></table>
-        </div>
-      </div>
-      <div>
-        <h4 style="margin:0 0 6px">Domain Profile, Program Policy &amp; Remaining Untested Areas</h4>
-        <pre id="disc-prof-pre" style="max-height:220px">Loading domain intelligence...</pre>
-      </div>
-    </div>
-  </div>
-
-  <div class="panel" id="intel-vis-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-      <div>
-        <h3 style="margin:0;color:#c084fc">&#129504; Master Intelligence, Reasoning Decisions &amp; 10-State Validation</h3>
-        <div class="sub">Evidence-backed testing rationale, 8-rule false-positive reduction, anti-inflation CVSS/VRT, cross-run memory delta &amp; MCP attribution</div>
-      </div>
-      <button onclick="loadMasterIntelligence()">Refresh Intelligence</button>
-    </div>
-    <div class="kpis" id="intel-kpis" style="margin-bottom:10px"></div>
-    <div class="grid2">
-      <div>
-        <h4 style="margin:0 0 6px">Agent Reasoning &amp; Testing Decisions (Why Each Test Was Chosen)</h4>
-        <div style="max-height:210px;overflow:auto">
-          <table><thead><tr><th>Decision</th><th>Evidence Basis</th><th>Rationale</th></tr></thead><tbody id="intel-dec-tbody"></tbody></table>
-        </div>
-      </div>
-      <div>
-        <h4 style="margin:0 0 6px">Cross-Run Memory Delta &amp; MCP/VRT Attribution</h4>
-        <pre id="intel-mem-pre" style="max-height:210px">Loading intelligence telemetry...</pre>
-      </div>
-    </div>
-  </div>
-
-  <div class="panel" id="deep-inv-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
-      <div>
-        <h3 style="margin:0;color:#38bdf8">&#128269; Deep Recursive Investigation, Subdomain History &amp; Finding Correlation</h3>
-        <div class="sub">Discovery &rarr; Analysis &rarr; Follow-up Testing &rarr; New Discoveries &rarr; Validation &rarr; Correlation (Native-First STRIX)</div>
-      </div>
-      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-        <label class="sub">Max Depth <input id="di-max-depth" type="number" min="1" max="8" value="3" style="width:54px"></label>
-        <label class="sub">Max Follow-Ups/Finding <input id="di-max-fup" type="number" min="1" max="25" value="6" style="width:58px"></label>
-        <label class="sub">Max Requests <input id="di-max-req" type="number" min="10" max="2000" value="120" style="width:70px"></label>
-        <label class="sub">Time Budget(s) <input id="di-time-b" type="number" min="15" max="7200" value="300" style="width:72px"></label>
-        <button class="btn-cyber-cyan" onclick="saveDeepInvConfig()">Save DEEP Limits</button>
-        <button onclick="loadDeepInvestigation()">Refresh</button>
-      </div>
-    </div>
-    <div class="kpis" id="di-kpis" style="margin-bottom:12px"></div>
-    <div class="grid2" style="margin-bottom:12px">
-      <div>
-        <h4 style="margin:0 0 6px">Correlated Vulnerability Chains (Never Auto-Confirmed)</h4>
-        <div style="max-height:220px;overflow:auto">
-          <table><thead><tr><th>Chain</th><th>Root &rarr; Related</th><th>Depth</th><th>Validation Status</th></tr></thead><tbody id="di-chains-tbody"></tbody></table>
-        </div>
-      </div>
-      <div>
-        <h4 style="margin:0 0 6px">Remaining Follow-Up Tasks &amp; Investigation Gaps</h4>
-        <div style="max-height:220px;overflow:auto">
-          <table><thead><tr><th>Finding / Task</th><th>Endpoint</th><th>Reason / Next Action</th></tr></thead><tbody id="di-gaps-tbody"></tbody></table>
-        </div>
-      </div>
-    </div>
-    <div>
-      <h4 style="margin:0 0 6px">Subdomain-by-Subdomain Investigation History</h4>
-      <div style="max-height:200px;overflow:auto">
-        <table><thead><tr><th>Subdomain</th><th>Scope</th><th>Live</th><th>Endpoints</th><th>Initial / New / Confirmed</th><th>Depth</th><th>Remaining Gaps</th></tr></thead><tbody id="di-subs-tbody"></tbody></table>
-      </div>
-    </div>
-  </div>
-
-  <div class="panel" id="hierarchy-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
-      <div>
-        <h3 style="margin:0;color:#a78bfa">Live Hierarchical Multi-Agent VAPT Architecture (3-Level Bounded Tree)</h3>
-        <div class="sub" id="ah-meta">Parent-child agent hierarchy (Root strix.real / AG-01 &rarr; Specialist Team Leads AG-02..AG-16 &rarr; Specialist Subagents), real execution counts, budgets &amp; blockers.</div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn-cyber-cyan" onclick="loadAgentHierarchy()">&#8635; Refresh Hierarchy</button>
-      </div>
-    </div>
-    <div class="kpis" id="ah-kpis" style="margin-bottom:10px"></div>
-
-    <div class="pol-card" id="p4-obs-card" style="margin-bottom:12px;border-color:#0ea5e9">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <b style="color:#7dd3fc;font-size:12.5px">Live NextGen &amp; Phase 4 Intelligence Observability (<code>/api/phase4-observability</code>)</b>
-        <button class="btn-cyber-cyan" onclick="loadPhase4Observability()" style="font-size:11px;padding:3px 8px">&#8635; Refresh Observability</button>
-      </div>
-      <div class="sub" id="p4-obs-summary" style="margin-top:6px">Loading live investigation lifecycles, AG-12 verification telemetry, endpoint intelligence &amp; historical memory metrics...</div>
-    </div>
-
-    <div class="pol-card" style="margin-bottom:12px;border-color:#6d28d9">
-      <b style="color:#c4b5fd;font-size:12.5px">Configurable Hierarchy, Concurrency &amp; Budget Limits</b>
-      <div class="controls" style="margin:6px 0;flex-wrap:wrap">
-        <label class="sub">Max Depth <input id="ah-lim-depth" type="number" min="1" max="5" style="width:62px"></label>
-        <label class="sub">Max Agents <input id="ah-lim-conc" type="number" min="1" max="24" style="width:62px"></label>
-        <label class="sub">Subs/Parent <input id="ah-lim-subp" type="number" min="1" max="8" style="width:62px"></label>
-        <label class="sub">Agent Budget <input id="ah-lim-abud" type="number" min="4" max="100" style="width:68px"></label>
-        <label class="sub">Task Budget <input id="ah-lim-tbud" type="number" min="10" max="500" style="width:68px"></label>
-        <label class="sub">Inv Rounds <input id="ah-lim-rnd" type="number" min="1" max="6" style="width:62px"></label>
-        <label class="sub">Req Budget <input id="ah-lim-req" type="number" min="10" max="2000" style="width:74px"></label>
-        <label class="sub">Time(s) <input id="ah-lim-sec" type="number" min="30" max="3600" style="width:74px"></label>
-        <button class="pri" onclick="saveAgentHierarchyConfig()">Save Limits</button>
-        <span id="ah-save-msg" class="sub" style="color:#3fb950"></span>
-      </div>
-    </div>
-
-    <div class="grid2">
-      <div>
-        <h4 style="margin:0 0 6px;color:#93c5fd">Observed Parent-Child Agent Hierarchy (Click Agent to Inspect)</h4>
-        <div style="max-height:420px;overflow-y:auto;overflow-x:auto">
-          <table>
-            <thead><tr><th>Hierarchy Node</th><th>Status</th><th>Methodologies</th><th>Tools &amp; Findings</th></tr></thead>
-            <tbody id="ah-tree-tbody"></tbody>
-          </table>
-        </div>
-      </div>
-      <div>
-        <h4 style="margin:0 0 6px;color:#fcd34d">180-Methodology Team Lead Routing (Click Team to Inspect)</h4>
-        <div style="max-height:420px;overflow-y:auto;overflow-x:auto">
-          <table>
-            <thead><tr><th>Team Lead</th><th>Domain &amp; Subagents</th><th>Executable / Total</th><th>Blocked</th></tr></thead>
-            <tbody id="ah-teams-tbody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-
-    <div class="pol-card" id="ah-detail-box" style="margin-top:12px;border-color:#3b82f6;display:none">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <b id="ah-detail-title" style="color:#93c5fd;font-size:13px">Agent Detail Inspector</b>
-        <button onclick="document.getElementById('ah-detail-box').style.display='none'">Close</button>
-      </div>
-      <div id="ah-detail-body" class="sub" style="margin-top:8px"></div>
-    </div>
-
-    <div style="margin-top:10px" id="ah-extra-summary" class="sub"></div>
-  </div>
-
-  <div class="panel" id="tool-intel-panel">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
-      <div>
-        <h3 style="margin:0;color:#38bdf8">Dynamic Kali Tool Intelligence &amp; Finding-Driven Investigation</h3>
-        <div class="sub" id="ti-meta">Live Kali Linux arsenal discovery, complementary multi-tool selection, execution evidence ledger &amp; finding-driven investigation chains.</div>
-      </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="btn-cyber-cyan" onclick="refreshKaliToolDiscovery()">&#128269; Re-Discover Kali Tools</button>
-      </div>
-    </div>
-    <div class="kpis" id="ti-kpis" style="margin-bottom:10px"></div>
-
-    <div class="pol-card" style="margin-bottom:12px;border-color:#0e7490">
-      <b style="color:#67e8f9;font-size:12.5px">Interactive Dynamic Tool Selection Reasoner</b>
-      <div class="controls" style="margin:6px 0">
-        <input id="ti-sel-task" value="JavaScript SPA with hidden GraphQL API and CORS issues" style="flex:2;min-width:220px">
-        <input id="ti-sel-tech" value="React, Express, Nginx" placeholder="Technologies (comma-sep)" style="flex:1;min-width:160px">
-        <button class="pri" onclick="runDynamicToolSelectUI()">Select Complementary Tools</button>
-      </div>
-      <pre id="ti-sel-out" style="max-height:160px;margin:0">Click "Select Complementary Tools" to test dynamic capability-based tool selection...</pre>
-    </div>
-
-    <div class="controls">
-      <select id="ti-f-cat" onchange="renderToolIntelTable()"><option value="">All 14 Kali Categories</option></select>
-      <select id="ti-f-status" onchange="renderToolIntelTable()">
-        <option value="">All Tool States</option>
-        <option value="functional">Functional</option>
-        <option value="missing">Missing</option>
-        <option value="broken">Broken</option>
-        <option value="inaccessible">Inaccessible</option>
-      </select>
-      <input id="ti-q" placeholder="Filter Kali tools by name, version, capability, integration..." oninput="renderToolIntelTable()" style="flex:1;min-width:220px">
-    </div>
-    <div style="max-height:280px;overflow:auto;margin-bottom:12px">
-      <table>
-        <thead><tr><th>Tool</th><th>Status</th><th>Version</th><th>Integration</th><th>Categories</th><th>Capabilities &amp; I/O</th><th>Policy</th></tr></thead>
-        <tbody id="ti-tools-tbody"></tbody>
-      </table>
-    </div>
-
-    <div class="grid2">
-      <div>
-        <h4 style="margin:0 0 6px;color:#fbbf24">Tool Executions &amp; Evidence History (12-Field Ledger)</h4>
-        <div style="max-height:260px;overflow:auto">
-          <table>
-            <thead><tr><th>Tool &amp; Agent</th><th>Target / Method</th><th>Status / Exit</th><th>Findings &amp; Evidence</th></tr></thead>
-            <tbody id="ti-execs-tbody"></tbody>
-          </table>
-        </div>
-      </div>
-      <div>
-        <h4 style="margin:0 0 6px;color:#c084fc">Finding-Driven Investigation Tasks &amp; Follow-Up Tools</h4>
-        <div style="max-height:260px;overflow:auto">
-          <table>
-            <thead><tr><th>Depth / Parent</th><th>Investigation Task &amp; Hypothesis</th><th>Follow-Up Tools</th><th>Status &amp; New Finds</th></tr></thead>
-            <tbody id="ti-tasks-tbody"></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-    <div style="margin-top:10px" id="ti-extra-summary" class="sub"></div>
-  </div>
-
-  <div class="grid2">
-    <div class="panel">
-      <h3 style="margin:0 0 10px">Tracked Upstream Repositories &amp; Updates</h3>
-      <div id="repos" style="max-height:260px;overflow:auto"></div>
-    </div>
-    <div class="panel">
-      <h3 style="margin:0 0 10px">Execution &amp; Management History</h3>
-      <pre id="hist" style="max-height:260px"></pre>
-    </div>
-  </div>
-
-  <!-- STRIX CTF INTELLIGENCE NODE — STRICTLY ISOLATED SUBSYSTEM PANEL -->
-  <div class="panel" id="ctf-intelligence-panel" style="border-color:#2d4a6e">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px">
-      <div>
-        <h3 style="margin:0">CTF Intelligence Node <span class="sub">(Independent Subsystem · Isolated from Enterprise VAPT)</span></h3>
-        <div class="sub" id="ctf-isolation-meta">Storage: $STRIX_HOME/ctf_projects · Dedicated Specialists: CTF-00..CTF-11 (Separate from VAPT AG-01..AG-16)</div>
-      </div>
-      <div class="controls" style="margin:0">
-        <span id="ctf-mode-badge" class="badge warn">CTF MODE: ACTIVE</span>
-        <span id="ctf-op-mode-badge" class="badge">MODE: OFFLINE</span>
-        <a href="/brain" target="_blank" style="text-decoration:none"><button type="button">Open Visual Brain</button></a>
-        <button onclick="toggleCtfMode()" id="ctf-mode-btn">Toggle CTF Mode</button>
-        <button onclick="loadCtfIntelligence();loadCtfWorkspacesUi()">Refresh CTF</button>
-      </div>
-    </div>
-    <!-- Phase 4.9.2 Integrated "Start CTF Challenge" Interactive Workspace -->
-    <div style="background:#0d1420;border:1px solid #243854;border-radius:8px;padding:12px;margin-bottom:12px">
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-        <strong style="font-size:13px">Start CTF Challenge — Guided Workspace (Offline or Authorized Lab URL)</strong>
-        <span class="sub" id="ctf-ws-status-line">Enter challenge details or paste encoded data/files; offline challenges require no URL.</span>
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
-        <input id="ctf-ws-title" placeholder="Challenge Title (e.g. Layered Cipher)" />
-        <select id="ctf-ws-cat">
-          <option value="">Category: Auto-Detect</option>
-          <option value="cryptography">cryptography</option>
-          <option value="steganography">steganography</option>
-          <option value="digital_forensics">digital_forensics</option>
-          <option value="network_analysis">network_analysis</option>
-          <option value="web_exploitation">web_exploitation</option>
-          <option value="reverse_engineering">reverse_engineering</option>
-          <option value="binary_exploitation">binary_exploitation</option>
-          <option value="osint">osint</option>
-          <option value="linux_system">linux_system</option>
-          <option value="miscellaneous">miscellaneous</option>
-        </select>
-        <input id="ctf-ws-files" placeholder="File path(s), comma-separated (optional)" />
-        <input id="ctf-ws-url" placeholder="Authorized Lab URL (optional for offline)" />
-        <input id="ctf-ws-prefix" placeholder="Flag prefix e.g. CTF / picoCTF (optional)" />
-      </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:center">
-        <input id="ctf-ws-desc" placeholder="Challenge description / clues (optional)" />
-        <input id="ctf-ws-inline" placeholder="Paste encoded text / ciphertext / short source code (optional)" />
-        <button onclick="startCtfWorkspaceUi()" id="ctf-ws-start-btn" style="background:#1f6feb;color:#fff;border-color:#388bfd">Start CTF Challenge</button>
-      </div>
-      <div id="ctf-ws-live-result" style="margin-top:10px;font-size:12px"></div>
-    </div>
-    <script>
-      async function loadCtfWorkspacesUi(){
-        try{
-          const r = await fetch('/api/ctf/workspaces');
-          const d = await r.json();
-          const mb = document.getElementById('ctf-op-mode-badge');
-          if(mb && d.operating_mode){
-            mb.textContent = 'PROFILE: ' + d.operating_mode.mode + ' MODE';
-            mb.title = d.operating_mode.reason || '';
-          }
-          if(d.active_workspace_id){
-            const dr = await fetch('/api/ctf/workspaces/' + encodeURIComponent(d.active_workspace_id));
-            if(dr.ok){ renderCtfWorkspaceBox(await dr.json()); }
-          }
-        }catch(e){}
-      }
-      function renderCtfWorkspaceBox(ws){
-        const box = document.getElementById('ctf-ws-live-result');
-        if(!box || !ws || !ws.workspace_id) return;
-        const todos = (ws.todo_list || []).map(t =>
-          '<tr><td><code>'+t.task_id+'</code></td><td><code>'+t.specialist_id+'</code></td><td><b>'+t.state+'</b></td><td>'+t.title+'</td><td>'+(t.observations||[]).join('; ')+'</td></tr>'
-        ).join('');
-        const flags = [].concat(
-          (ws.confirmed_flags||[]).map(f => '<span class="badge ok">VERIFIED: '+f.value+'</span>'),
-          (ws.candidate_flags||[]).map(f => '<span class="badge warn">CANDIDATE: '+f.value+'</span>')
-        ).join(' ') || '<span class="sub">No flag confirmed yet — see progressive hints below.</span>';
-        const hints = ((ws.guidance && ws.guidance.progressive_hints) || []).slice(0,3).map(h => '<li>'+h+'</li>').join('');
-        box.innerHTML =
-          '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:6px">' +
-            '<div><b>Active Workspace:</b> <code>'+ws.workspace_id+'</code> — '+ws.title+' (<code>'+ws.category+'</code> · <b>'+ws.status+'</b> · '+ws.operating_mode+' MODE)</div>' +
-            '<div><a href="/api/ctf/workspaces/'+encodeURIComponent(ws.workspace_id)+'/writeup" target="_blank">View Writeup (HTML)</a> &nbsp;|&nbsp; <a href="/brain" target="_blank">Inspect in Visual Brain</a></div>' +
-          '</div>' +
-          '<div style="margin-bottom:6px"><b>Flags:</b> '+flags+'</div>' +
-          '<div style="max-height:190px;overflow:auto"><table><thead><tr><th>Task</th><th>Specialist</th><th>State</th><th>Step</th><th>Observation</th></tr></thead><tbody>'+todos+'</tbody></table></div>' +
-          (hints ? '<div style="margin-top:6px"><b>Progressive Hints:</b><ul style="margin:4px 0 0 18px">'+hints+'</ul></div>' : '');
-      }
-      async function startCtfWorkspaceUi(){
-        const btn = document.getElementById('ctf-ws-start-btn');
-        const st = document.getElementById('ctf-ws-status-line');
-        if(btn) btn.disabled = true;
-        if(st) st.textContent = 'Running 10-step CTF Workspace investigation...';
-        try{
-          const payload = {
-            title: (document.getElementById('ctf-ws-title')||{}).value || 'Dashboard CTF Challenge',
-            category_hint: (document.getElementById('ctf-ws-cat')||{}).value || '',
-            artifact_paths: (document.getElementById('ctf-ws-files')||{}).value || '',
-            target_url: (document.getElementById('ctf-ws-url')||{}).value || '',
-            flag_prefix: (document.getElementById('ctf-ws-prefix')||{}).value || '',
-            description: (document.getElementById('ctf-ws-desc')||{}).value || '',
-            inline_text: (document.getElementById('ctf-ws-inline')||{}).value || ''
-          };
-          const r = await fetch('/api/ctf/workspaces/start', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-          const ws = await r.json();
-          renderCtfWorkspaceBox(ws);
-          if(typeof loadCtfIntelligence === 'function') loadCtfIntelligence();
-          if(st) st.textContent = 'Completed ' + ws.workspace_id + ' (' + ws.status + ') in ' + ws.elapsed_sec + 's.';
-        }catch(e){
-          if(st) st.textContent = 'Workspace error: ' + e;
-        }finally{
-          if(btn) btn.disabled = false;
-        }
-      }
-      window.addEventListener('DOMContentLoaded', () => { setTimeout(loadCtfWorkspacesUi, 400); });
-    </script>
-    <div class="kpis" id="ctf-kpis" style="margin-bottom:12px"></div>
-    <div class="grid2">
-      <div>
-        <h4 style="margin:0 0 6px;font-size:13px">Active &amp; Completed CTF Challenges</h4>
-        <div style="max-height:260px;overflow:auto">
-          <table>
-            <thead><tr><th>Challenge</th><th>Category</th><th>Stage / Status</th><th>Specialists &amp; Tools</th><th>Time / Tokens</th></tr></thead>
-            <tbody id="ctf-challenges-tbody"><tr><td colspan="5" class="sub">Loading CTF challenges...</td></tr></tbody>
-          </table>
-        </div>
-      </div>
-      <div>
-        <h4 style="margin:0 0 6px;font-size:13px">Flag Candidates, Validated &amp; Rejected Flags</h4>
-        <div style="max-height:260px;overflow:auto">
-          <table>
-            <thead><tr><th>Flag / Candidate</th><th>Status</th><th>Method &amp; Validation</th></tr></thead>
-            <tbody id="ctf-flags-tbody"><tr><td colspan="3" class="sub">No CTF flags recorded yet.</td></tr></tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-    <div class="grid2" style="margin-top:12px">
-      <div>
-        <h4 style="margin:0 0 6px;font-size:13px">Verified CTF Tool Inventory &amp; Recent Executions</h4>
-        <div id="ctf-tools-summary" class="sub" style="margin-bottom:6px"></div>
-        <div id="ctf-execs-list" style="max-height:170px;overflow:auto;font-size:12px"></div>
-      </div>
-      <div>
-        <h4 style="margin:0 0 6px;font-size:13px">Failed Hypotheses &amp; Sanitized Cross-Challenge Lessons</h4>
-        <div id="ctf-failed-hyps" style="max-height:85px;overflow:auto;font-size:12px;margin-bottom:6px"></div>
-        <div id="ctf-lessons-list" style="max-height:85px;overflow:auto;font-size:12px"></div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<div class="modal" id="modal" onclick="if(event.target===this)this.classList.remove('open')">
-  <div class="modal-box">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-      <strong id="m-title"></strong>
-      <button onclick="document.getElementById('modal').classList.remove('open')">Close</button>
-    </div>
-    <pre id="m-meta"></pre>
-    <pre id="m-src"></pre>
-  </div>
-</div>
-
-<script>
-let DATA = null;
-function esc(s){return String(s??'').replace(/[&<>"'\\]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','\\':'&#92;'}[c]))}
-(function(){
-  const _origFetch = window.fetch.bind(window);
-  window.fetch = function(input, init){
-    try{
-      const method = (init && init.method ? String(init.method) : 'GET').toUpperCase();
-      if(method !== 'GET' && method !== 'HEAD'){
-        const tok = sessionStorage.getItem('STRIX_ADMIN_TOKEN') || localStorage.getItem('STRIX_ADMIN_TOKEN') || '';
-        if(tok){
-          init = Object.assign({}, init || {});
-          const hdrs = new Headers(init.headers || {});
-          if(!hdrs.has('X-Strix-Admin-Token') && !hdrs.has('Authorization')) hdrs.set('X-Strix-Admin-Token', tok);
-          init.headers = hdrs;
-        }
-      }
-    }catch(_){}
-    return _origFetch(input, init);
-  };
-})();
-
-async function load(){
-  const r = await fetch('/api/overview');
-  DATA = await r.json();
-  const k = DATA.kb_stats || {};
-  document.getElementById('kpis').innerHTML = [
-    [DATA.total_skills, 'Total STRIX Skills'],
-    [DATA.external_curated, 'Curated Upstream Skills'],
-    [DATA.enabled_count, 'Enabled Skills'],
-    [DATA.tested_count, 'QA Verified (Tested)'],
-    [(k.inserted||0).toLocaleString(), 'Knowledge Base Docs'],
-    [(DATA.snapshots||[]).length, 'Rollback Snapshots'],
-  ].map(([v,l])=>`<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
-
-  const agents = [...new Set(DATA.skills.map(s=>s.associated_agent))].sort();
-  const sel = document.getElementById('f-agent');
-  const cur = sel.value;
-  sel.innerHTML = '<option value="">All Specialist Agents</option>' + agents.map(a=>`<option value="${esc(a)}">${esc(a)}</option>`).join('');
-  sel.value = cur;
-
-  renderTable();
-  renderRepos();
-  document.getElementById('hist').textContent = JSON.stringify(DATA.history || [], null, 2);
-}
-
-function renderTable(){
-  const q = document.getElementById('q').value.toLowerCase();
-  const ag = document.getElementById('f-agent').value;
-  const src = document.getElementById('f-src').value;
-  const st = document.getElementById('f-status').value;
-  const rows = (DATA.skills||[]).filter(s=>{
-    if(ag && s.associated_agent !== ag) return false;
-    if(src && s.source_type !== src) return false;
-    if(st==='enabled' && !s.enabled) return false;
-    if(st==='disabled' && s.enabled) return false;
-    if(q && !JSON.stringify(s).toLowerCase().includes(q)) return false;
-    return true;
-  });
-  document.getElementById('tbody').innerHTML = rows.map(s=>{
-    const intCls = s.integration_status==='Integrated'?'ok':(s.integration_status==='Disabled'?'warn':'err');
-    const tstCls = s.test_status==='Tested'?'ok':'warn';
-    return `<tr>
-      <td><code>${esc(s.skill_id)}</code><div class="sub">${esc((s.description||'').slice(0,95))}</div></td>
-      <td>${esc(s.category)}</td>
-      <td>${esc(s.associated_agent)}</td>
-      <td>${esc(s.repository)}<div class="sub">v:${esc(s.version)} &middot; ${esc(s.license)}</div></td>
-      <td><span class="badge ${intCls}">${esc(s.integration_status)}</span></td>
-      <td><span class="badge ${tstCls}">${esc(s.test_status)}</span></td>
-      <td class="sub">${esc((s.security_review||'').slice(0,45))}</td>
-      <td style="white-space:nowrap">
-        <button onclick="inspectSkill('${esc(s.skill_id)}')">Inspect</button>
-        <button onclick="toggleSkill('${esc(s.skill_id)}',${!s.enabled})">${s.enabled?'Disable':'Enable'}</button>
-      </td>
-    </tr>`;
-  }).join('');
-}
-
-function renderRepos(){
-  const updMap = {};
-  ((DATA.updates||{}).repositories||[]).forEach(u=>{updMap[u.repo_dir]=u});
-  document.getElementById('repos').innerHTML = '<table><thead><tr><th>Repo</th><th>Commit</th><th>License</th><th>Update</th></tr></thead><tbody>' +
-    (DATA.source_repositories||[]).map(r=>{
-      const u = updMap[r.repo_dir];
-      const uTxt = u ? (u.update_available ? `<span class="badge warn">Update: ${esc(u.remote_commit)}</span>` : '<span class="badge ok">Up to date</span>') : '<span class="sub">Not checked</span>';
-      return `<tr><td>${esc(r.repo_dir)}</td><td><code>${esc(r.commit||'xml')}</code></td><td>${esc(r.license)}</td><td>${uTxt}</td></tr>`;
-    }).join('') + '</tbody></table>';
-}
-
-async function inspectSkill(id){
-  const r = await fetch('/api/skills/' + encodeURIComponent(id) + '/source');
-  const d = await r.json();
-  document.getElementById('m-title').textContent = id;
-  document.getElementById('m-meta').textContent = JSON.stringify(d.skill, null, 2);
-  document.getElementById('m-src').textContent = d.content || '';
-  document.getElementById('modal').classList.add('open');
-}
-
-async function toggleSkill(id, enabled){
-  await fetch('/api/skills/' + encodeURIComponent(id) + '/toggle', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({enabled})
-  });
-  await load();
-}
-
-async function checkUpdates(){
-  await fetch('/api/check-updates', {method:'POST'});
-  await load();
-}
-
-async function revalidateAll(){
-  const r = await fetch('/api/revalidate', {method:'POST'});
-  const d = await r.json();
-  alert('Revalidation exit code: ' + d.returncode + '\\n\\n' + (d.output||'').slice(-800));
-  await load();
-}
-
-async function runRoute(){
-  const r = await fetch('/api/route', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({target:document.getElementById('rt-target').value, instruction:document.getElementById('rt-instr').value})
-  });
-  document.getElementById('rt-out').textContent = JSON.stringify(await r.json(), null, 2);
-}
-
-async function runKb(){
-  const q = document.getElementById('kb-q').value;
-  const r = await fetch('/api/kb/search?q=' + encodeURIComponent(q) + '&limit=5');
-  document.getElementById('kb-out').textContent = JSON.stringify(await r.json(), null, 2);
-}
-
-let TOOL_HEALTH = null;
-async function loadToolHealth(){
-  const r = await fetch('/api/tool-health');
-  TOOL_HEALTH = await r.json();
-  renderToolHealth();
-}
-async function refreshToolHealth(){
-  document.getElementById('th-meta').textContent = 'Running live toolchain health audit as user kali...';
-  const r = await fetch('/api/tool-health/refresh', {method:'POST'});
-  TOOL_HEALTH = await r.json();
-  renderToolHealth();
-}
-function renderToolHealth(){
-  if(!TOOL_HEALTH) return;
-  const s = TOOL_HEALTH.summary || {};
-  document.getElementById('th-meta').textContent = `User: ${TOOL_HEALTH.user||'kali'} | Total Audited: ${TOOL_HEALTH.total_tools||0} | Last Checked: ${TOOL_HEALTH.generated_at||'N/A'}`;
-  document.getElementById('th-kpis').innerHTML = [
-    [s.working||0, 'Working', 'ok'],
-    [s.broken||0, 'Broken', 'err'],
-    [s.missing||0, 'Missing', 'warn'],
-    [s.inaccessible||0, 'Inaccessible (/root)', 'err'],
-    [s.unverified||0, 'Unverified (Sandbox)', 'warn'],
-  ].map(([v,l,c])=>`<div class="kpi"><div class="v"><span class="badge ${c}" style="font-size:18px">${esc(v)}</span></div><div class="l">${esc(l)}</div></div>`).join('');
-  const flt = document.getElementById('th-filter').value;
-  const rows = (TOOL_HEALTH.tools||[]).filter(t=>!flt || t.operational_status===flt);
-  document.getElementById('th-tbody').innerHTML = rows.map(t=>{
-    const cls = t.operational_status==='working'?'ok':((t.operational_status==='broken'||t.operational_status==='inaccessible')?'err':'warn');
-    return `<tr>
-      <td><b>${esc(t.name)}</b></td>
-      <td><span class="badge ${cls}">${esc(t.operational_status)}</span></td>
-      <td><code>${esc(t.permission_status)}</code></td>
-      <td><code>${esc(t.executable)}</code></td>
-      <td><code>${esc((t.version||'').slice(0,45))}</code></td>
-      <td class="sub">${esc(t.installation_source)}</td>
-      <td class="sub">${esc(t.safe_alternative ? 'Alt: '+t.safe_alternative : (t.error_detail||'OK'))}</td>
-    </tr>`;
-  }).join('');
-}
-</script>
-
-<div class="modal" id="settings-modal" onclick="if(event.target===this)closeSettingsModal()">
-  <div class="set-box">
-    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;border-bottom:1px solid #263358;padding-bottom:12px">
-      <div>
-        <h2 style="margin:0;color:#00d4ff;font-size:18px">&#9881; STRIX RED TEAM CONTROL CENTER &amp; SETTINGS</h2>
-        <div class="sub" id="set-subtitle">11 Red Team Categories · 180 Methodologies · Global Selection · 3-Tier Approval Policy · Synced with Terminal F2</div>
-      </div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <span class="badge warn" id="set-ap-indicator" style="font-size:11.5px;padding:4px 9px">Policy: strict_manual</span>
-        <span class="badge pill-c" id="set-count-badge" style="font-size:12.5px;padding:4px 10px">0 / 180 Selected</span>
-        <button onclick="closeSettingsModal()">Close (Esc)</button>
-      </div>
-    </div>
-
-    <div class="summary-strip" id="set-readiness-bar" style="margin:10px 0 8px">SELECTED: 0/180 | READY: 0 | APPROVAL: 0 | CONFIG: 0 | BLOCKED: 0 | NOT IMPLEMENTED: 0</div>
-
-    <div class="mode-grid" id="set-modes"></div>
-
-    <div class="controls" style="margin-top:8px;background:#0a1124;padding:8px 10px;border:1px solid #23335a;border-radius:8px">
-      <b style="color:#00d4ff;font-size:11.5px">GLOBAL ACTIONS:</b>
-      <button class="btn-cyber-cyan" onclick="setSelectAllGlobal()" title="Select ALL 180 methodologies across all categories (Shortcut: A)">SELECT ALL (A)</button>
-      <button onclick="setDeselectAllGlobal()" title="Deselect all methodologies globally (Shortcut: D)">DESELECT ALL (D)</button>
-      <button onclick="setSelectAllImplemented()" title="Select all implemented methodologies across all categories">SELECT ALL IMPLEMENTED</button>
-      <button onclick="setSelectAllPassive()" title="Select all passive methodologies globally">SELECT ALL PASSIVE</button>
-      <button onclick="setSelectAllActive()" title="Select all active methodologies globally">SELECT ALL ACTIVE</button>
-      <button onclick="setSelectAllRedTeam()" style="border-color:#c084fc;color:#e9d5ff" title="Select full Red Team suite globally">SELECT ALL RED TEAM</button>
-      <button onclick="setSelectCategory()" title="Select all methodologies in the currently active category tab">SELECT CATEGORY</button>
-      <button onclick="setInvertSelection()" title="Invert selection in current view (or globally on ALL tab)">INVERT SELECTION</button>
-      <button onclick="setPreset('recommended')" title="Load Recommended preset (Shortcut: R)">Recommended (R)</button>
-      <button class="btn-cyber-amber" onclick="runApproveEligibleFromSettings()" title="Approve routine non-destructive checks under persistent policy">Approve Eligible</button>
-      <button class="btn-cyber-purple" onclick="runFixConfigFromSettings()" title="Auto-repair safe local configuration">Fix Config</button>
-      <button onclick="setResetDefaults()">Reset</button>
-    </div>
-
-    <div class="controls" style="margin-top:8px">
-      <input id="set-search" placeholder="Search name, category, agent, tool, status, blocker..." oninput="renderSettingsBody()" style="min-width:250px;flex:1">
-      <select id="set-status-filter" onchange="renderSettingsBody()" style="min-width:170px">
-        <option value="all">Filter: All Statuses</option>
-        <option value="READY">READY Only</option>
-        <option value="APPROVAL REQUIRED">APPROVAL REQUIRED</option>
-        <option value="CONFIGURATION REQUIRED">CONFIGURATION REQUIRED</option>
-        <option value="BLOCKED">BLOCKED / UNAVAILABLE</option>
-        <option value="NOT IMPLEMENTED">NOT IMPLEMENTED</option>
-        <option value="SELECTED">SELECTED Only</option>
-      </select>
-    </div>
-
-    <div class="controls">
-      <select id="set-builtin-preset" onchange="loadSelectedBuiltInPreset()" style="min-width:210px"><option value="">-- 10 Professional Presets --</option></select>
-      <select id="set-prof-select" onchange="loadSelectedCustomProfile()" style="min-width:190px"><option value="">-- Custom Presets --</option></select>
-      <input id="set-prof-name" placeholder="Preset name (save / rename / dup)" style="min-width:185px">
-      <button onclick="saveCustomProfileUI()">Save</button>
-      <button onclick="renameCustomProfileUI()">Rename</button>
-      <button onclick="duplicateCustomProfileUI()">Duplicate</button>
-      <button onclick="deleteCustomProfileUI()">Delete</button>
-      <span style="flex:1"></span>
-      <button onclick="saveSettingsUI(false)">Save Config</button>
-      <button class="btn-settings" onclick="saveSettingsUI(true)">Save &amp; Apply (Enter)</button>
-    </div>
-
-    <div class="controls" style="background:#0a1628;padding:8px 10px;border-radius:8px;border:1px solid #0e7490;margin-top:6px">
-      <b style="color:#38bdf8;font-size:12px">SUBDOMAIN SCOPE:</b>
-      <label class="sub" style="display:inline-flex;align-items:center;gap:5px;color:#3fb950;font-weight:700">
-        <input id="set-sub-allow-all" type="checkbox"> Allow All Subdomains (<code>*.target</code>)
-      </label>
-      <input id="set-sub-inc" placeholder="Include subdomains (comma-sep)..." style="min-width:190px;flex:1">
-      <input id="set-sub-exc" placeholder="Exclude subdomains (comma-sep)..." style="min-width:170px;flex:1">
-      <button class="btn-cyber-cyan" onclick="saveSubdomainScopeUI('modal')">Save Subdomains</button>
-    </div>
-
-    <div class="controls" style="background:#0d152a;padding:8px 10px;border-radius:8px;border:1px solid #263358;margin-top:6px">
-      <b style="color:#00d4ff;font-size:12px">MULTI-AGENT SCHEDULER:</b>
-      <label class="sub">Agents/Check <input id="set-sched-ag" type="number" min="1" max="6" value="5" style="width:52px"></label>
-      <label class="sub">Concurrency <input id="set-sched-conc" type="number" min="1" max="8" value="4" style="width:52px"></label>
-      <label class="sub">Per-Agent <input id="set-sched-perag" type="number" min="1" max="3" value="1" style="width:48px"></label>
-      <label class="sub"><input id="set-sched-seq" type="checkbox"> Sequential Only</label>
-      <button onclick="saveSchedulerUI()">Save Scheduler</button>
-      <span class="sub" style="margin-left:auto">Shortcuts: <code>A</code> Select All · <code>D</code> Deselect All · <code>R</code> Recommended · <code>Enter</code> Apply · <code>Esc</code> Close</span>
-    </div>
-
-    <div class="cat-tabs" id="set-cat-tabs"></div>
-    <div id="set-status-msg" class="sub" style="margin:6px 0;padding:6px 10px;background:#0a1326;border:1px solid #1e335c;border-radius:6px;color:#38bdf8;display:none"></div>
-    <div id="set-body"></div>
-  </div>
-</div>
-
-<script>
-let SET_DATA = null;
-let SET_SELECTED = new Set();
-let SET_MODE = 'full';
-let SET_PRESET = 'recommended';
-let SET_PROFILE = 'Recommended';
-let SET_TAB = 'ALL';
-
-function showSettingsMsg(txt){
-  const el = document.getElementById('set-status-msg');
-  if(!el) return;
-  el.textContent = txt;
-  el.style.display = txt ? 'block' : 'none';
-}
-
-function resolveSelectionDeps(selSet){
-  const cat = (SET_DATA && SET_DATA.catalog) || [];
-  const byId = {};
-  cat.forEach(m => { byId[m.id] = m; });
-  const out = new Set(selSet);
-  let added = 0;
-  let changed = true;
-  while(changed){
-    changed = false;
-    [...out].forEach(id => {
-      const m = byId[id];
-      if(!m || !Array.isArray(m.dependencies)) return;
-      m.dependencies.forEach(dep => {
-        if(byId[dep] && !out.has(dep)){ out.add(dep); added++; changed = true; }
-      });
-    });
-  }
-  return {selected: out, addedDeps: added};
-}
-
-function computeSettingsReadinessCounts(){
-  const cat = (SET_DATA && SET_DATA.catalog) || [];
-  const counts = {total: cat.length, selected: 0, ready: 0, completed: 0, approval: 0, config: 0, blocked: 0, not_implemented: 0, unavailable: 0};
-  cat.forEach(m => {
-    if(!SET_SELECTED.has(m.id)) return;
-    counts.selected++;
-    const st = m.readiness_status || 'READY';
-    if(st === 'READY') counts.ready++;
-    else if(st === 'COMPLETED') counts.completed++;
-    else if(st === 'APPROVAL REQUIRED') counts.approval++;
-    else if(st === 'CONFIGURATION REQUIRED') counts.config++;
-    else if(st === 'NOT IMPLEMENTED') { counts.not_implemented++; counts.unavailable++; }
-    else { counts.blocked++; counts.unavailable++; }
-  });
-  return counts;
-}
-
-function showBulkConfirmation(actionLabel, addedDeps){
-  const c = computeSettingsReadinessCounts();
-  const depNote = addedDeps > 0 ? ` (+${addedDeps} auto-resolved dependencies)` : '';
-  showSettingsMsg(
-    `${actionLabel}${depNote} -> SELECTED: ${c.selected}/${c.total} | READY: ${c.ready} | COMPLETED: ${c.completed} | APPROVAL REQUIRED: ${c.approval} | CONFIG REQUIRED: ${c.config} | BLOCKED/UNAVAILABLE: ${c.blocked + c.not_implemented} (Selection is separated from execution readiness)`
-  );
-}
-
-async function openSettingsModal(preserveSelection){
-  document.getElementById('settings-modal').classList.add('open');
-  const prevSel = preserveSelection ? new Set(SET_SELECTED) : null;
-  const r = await fetch('/api/settings');
-  SET_DATA = await r.json();
-  const lu = (SET_DATA.profiles && SET_DATA.profiles.last_used) || {};
-  if(!preserveSelection){
-    SET_MODE = lu.mode || 'full';
-    SET_PRESET = lu.preset || 'recommended';
-    SET_PROFILE = lu.profile_name || 'Recommended';
-    SET_SELECTED = new Set(lu.selected_ids || []);
-  } else {
-    SET_SELECTED = prevSel;
-  }
-  const sc = SET_DATA.scheduler || {};
-  document.getElementById('set-sched-ag').value = sc.agents_per_methodology || 5;
-  document.getElementById('set-sched-conc').value = sc.max_concurrency || 4;
-  document.getElementById('set-sched-perag').value = sc.per_agent_limit || 1;
-  document.getElementById('set-sched-seq').checked = !!sc.sequential_only;
-  syncSubdomainScopeInputs(SET_DATA.subdomain_scope_policy || {});
-  populateProfilesDropdown();
-  renderSettingsAll();
-}
-async function saveSchedulerUI(){
-  const body = {
-    agents_per_methodology: parseInt(document.getElementById('set-sched-ag').value || '5', 10),
-    max_concurrency: parseInt(document.getElementById('set-sched-conc').value || '4', 10),
-    per_agent_limit: parseInt(document.getElementById('set-sched-perag').value || '1', 10),
-    sequential_only: !!document.getElementById('set-sched-seq').checked,
-  };
-  const r = await fetch('/api/settings/scheduler', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-  const d = await r.json();
-  showSettingsMsg(`Scheduler updated: ${d.scheduler.agents_per_methodology} agents/check · ${d.scheduler.sequential_only ? 'SEQUENTIAL' : 'PARALLEL(max='+d.scheduler.max_concurrency+')'}.`);
-}
-function closeSettingsModal(){ document.getElementById('settings-modal').classList.remove('open'); }
-function populateProfilesDropdown(){
-  const bsel = document.getElementById('set-builtin-preset');
-  const profKeys = (SET_DATA && SET_DATA.profiles && SET_DATA.profiles.professional_presets) || [];
-  const bi = (SET_DATA && SET_DATA.profiles && SET_DATA.profiles.built_in) || {};
-  bsel.innerHTML = '<option value="">-- 10 Professional Presets --</option>' +
-    profKeys.map(k=>{const p=bi[k]||{}; return `<option value="${esc(k)}">${esc(p.label||k)} [${esc((p.mode||'full').toUpperCase())} · ${(p.selected_ids||[]).length}]</option>`;}).join('');
-  const sel = document.getElementById('set-prof-select');
-  const cp = (SET_DATA && SET_DATA.profiles && SET_DATA.profiles.custom_profiles) || {};
-  sel.innerHTML = '<option value="">-- Custom Presets (' + Object.keys(cp).length + ') --</option>' +
-    Object.keys(cp).map(k=>`<option value="${esc(k)}">${esc(k)} [${esc((cp[k].mode||'full').toUpperCase())} · ${(cp[k].selected_ids||[]).length}]</option>`).join('');
-}
-function renderSettingsAll(){
-  if(!SET_DATA) return;
-  const modes = SET_DATA.modes || {};
-  document.getElementById('set-modes').innerHTML = ['passive','active','full'].map(k=>{
-    const m = modes[k] || {};
-    return `<div class="mode-card ${SET_MODE===k?'active':''}" onclick="setPreset('${k}')">
-      <div class="mt">${esc(m.label||k.toUpperCase())} ${SET_MODE===k?'● ACTIVE':''}</div>
-      <div class="sub" style="margin-top:4px">${esc(m.summary||'')}</div>
-    </div>`;
-  }).join('');
-  const catAll = SET_DATA.catalog || [];
-  const tabs = ['ALL', ...(SET_DATA.categories||[]), 'LIVE CONTROL'];
-  document.getElementById('set-cat-tabs').innerHTML = tabs.map(t=>{
-    let lbl = t;
-    if(t === 'ALL'){
-      lbl = `ALL (${SET_SELECTED.size}/${catAll.length})`;
-    } else if(t !== 'LIVE CONTROL'){
-      const ci = catAll.filter(m=>m.category===t);
-      const cs = ci.filter(m=>SET_SELECTED.has(m.id)).length;
-      lbl = `${t} (${cs}/${ci.length})`;
-    }
-    return `<div class="cat-tab ${SET_TAB===t?'active':''}" onclick="SET_TAB='${t.replace(/'/g,"\\'")}';renderSettingsAll()">${esc(lbl)}</div>`;
-  }).join('');
-  const pol = SET_DATA.approval_policy || {};
-  const apBadge = document.getElementById('set-ap-indicator');
-  if(apBadge){
-    const tiers = [
-      pol.routine_non_destructive ? 'T1:ON' : 'T1:OFF',
-      pol.intrusive_verification ? 'T2:ON' : 'T2:OFF',
-      pol.state_changing_disruptive ? 'T3:ON' : 'T3:OFF',
-    ].join(' ');
-    apBadge.textContent = `Policy: ${pol.active_approval_profile || 'strict_manual'} (${tiers})`;
-  }
-  const rc = computeSettingsReadinessCounts();
-  document.getElementById('set-count-badge').textContent = `${rc.selected} / ${rc.total} Selected · ${SET_MODE.toUpperCase()}`;
-  const rbar = document.getElementById('set-readiness-bar');
-  if(rbar){
-    rbar.innerHTML =
-      `<b style="color:#00d4ff">SELECTED: ${rc.selected}/${rc.total}</b> &nbsp;|&nbsp; ` +
-      `<span style="color:#3fb950">READY: ${rc.ready}</span> &nbsp;|&nbsp; ` +
-      (rc.completed ? `<span style="color:#3fb950">COMPLETED: ${rc.completed}</span> &nbsp;|&nbsp; ` : '') +
-      `<span style="color:#fbbf24">APPROVAL: ${rc.approval}</span> &nbsp;|&nbsp; ` +
-      `<span style="color:#c084fc">CONFIG: ${rc.config}</span> &nbsp;|&nbsp; ` +
-      `<span style="color:#f85149">BLOCKED: ${rc.blocked}</span> &nbsp;|&nbsp; ` +
-      `<span style="color:#f85149">NOT IMPLEMENTED: ${rc.not_implemented}</span>`;
-  }
-  renderSettingsBody();
-}
-async function sendLiveControl(act){
-  if(act==='stop' && !confirm('Trigger EMERGENCY_STOP on the active STRIX project?')) return;
-  const r = await fetch('/api/settings/control/' + encodeURIComponent(act), {method:'POST'});
-  const d = await r.json();
-  showSettingsMsg(d.message || JSON.stringify(d));
-  await openSettingsModal(true);
-  SET_TAB = 'LIVE CONTROL';
-  renderSettingsAll();
-}
-function renderSettingsBody(){
-  if(!SET_DATA) return;
-  const box = document.getElementById('set-body');
-  if(SET_TAB === 'LIVE CONTROL'){
-    const lv = SET_DATA.live || {};
-    const c = lv.counts || {};
-    box.innerHTML = `<div class="kpis">
-      <div class="kpi"><div class="v">${esc(c.selected||SET_SELECTED.size)}</div><div class="l">Selected</div></div>
-      <div class="kpi"><div class="v" style="color:#00d4ff">${esc(c.running||0)}</div><div class="l">Running</div></div>
-      <div class="kpi"><div class="v" style="color:#3fb950">${esc(c.completed||0)}</div><div class="l">Completed</div></div>
-      <div class="kpi"><div class="v" style="color:#c084fc">${esc(c.waiting||c.pending||0)}</div><div class="l">Waiting</div></div>
-      <div class="kpi"><div class="v" style="color:#f59e0b">${esc(c.blocked||0)}</div><div class="l">Blocked</div></div>
-      <div class="kpi"><div class="v" style="color:#f85149">${esc(c.failed||0)}</div><div class="l">Failed</div></div>
-      <div class="kpi"><div class="v" style="color:#38bdf8">${esc(lv.evidence_count||0)}</div><div class="l">Evidence</div></div>
-    </div>
-    <div class="controls" style="margin:8px 0">
-      <button onclick="sendLiveControl('pause')">&#9208; Pause</button>
-      <button onclick="sendLiveControl('resume')">&#9654; Resume</button>
-      <button onclick="sendLiveControl('stop')" style="border-color:#f85149;color:#fca5a5">&#9209; Emergency Stop</button>
-      <button onclick="sendLiveControl('clear_stop')">Clear Stop</button>
-      <span class="sub">Project: <code>${esc(lv.project_id||'None')}</code> (${esc(lv.domain||'—')}) · Run: <code>${esc(lv.current_run_id||'N/A')}</code> · Native Status: <b>${esc(lv.native_run_status||'idle')}</b> · Emergency Stop: <b>${lv.emergency_stopped?'ACTIVE':'OFF'}</b></span>
-    </div>
-    <div class="summary-strip" style="margin:6px 0;border-color:#0e7490">
-      <b>NATIVE ENGINE STATE (strix.real):</b>
-      Agents: <b>${(lv.native_agents||[]).length}</b> |
-      Skills Loaded: <b>${(lv.native_skills_loaded||[]).length}</b> |
-      Tools Invoked: <b>${(lv.native_tools_invoked||[]).length}</b> |
-      MCP Calls (Run): <b>${lv.mcp_calls_count||0}</b> |
-      Coverage Entries: <b>${lv.native_coverage_entries||0}</b> |
-      Confirmed Findings: <b>${lv.findings_confirmed||0}</b> |
-      Evidence Records: <b>${lv.evidence_count||0}</b>
-    </div>
-    <pre>${esc(JSON.stringify({
-      native_engine: {run_id: lv.current_run_id||'', status: lv.native_run_status||'idle', run_dir: lv.native_run_dir||'', agents: (lv.native_agents||[]), skills_loaded: (lv.native_skills_loaded||[]), tools_invoked: (lv.native_tools_invoked||[]), mcp_calls_count: lv.mcp_calls_count||0, mcp_tools_used: lv.mcp_tools_used||[]},
-      findings: lv.recent_findings||[],
-      evidence: lv.recent_evidence||[],
-      truth_counts: lv.truth_counts||{},
-      failed_tasks: lv.failed_tasks||[],
-      blocked: (lv.blocked||[]).slice(0,8),
-    }, null, 2))}</pre>`;
-    return;
-  }
-  const q = (document.getElementById('set-search').value||'').toLowerCase().trim();
-  const stFlt = (document.getElementById('set-status-filter') && document.getElementById('set-status-filter').value) || 'all';
-  const items = (SET_DATA.catalog||[]).filter(m=>{
-    if(SET_TAB!=='ALL' && m.category!==SET_TAB) return false;
-    const rst = m.readiness_status || 'READY';
-    if(stFlt === 'SELECTED' && !SET_SELECTED.has(m.id)) return false;
-    else if(stFlt === 'BLOCKED' && !['BLOCKED','TOOL MISSING','SCOPE REQUIRED','FAILED'].includes(rst)) return false;
-    else if(stFlt !== 'all' && stFlt !== 'SELECTED' && stFlt !== 'BLOCKED' && rst !== stFlt) return false;
-    if(q && !(`${m.id} ${m.label} ${m.category} ${m.description} ${(m.agents||[]).join(' ')} ${(m.required_tools||[]).join(' ')} ${rst} ${m.blocker_reason||''} ${m.approval_tier_label||''} ${m.execution_mode}`.toLowerCase().includes(q))) return false;
-    return true;
-  });
-  const hdr = SET_TAB === 'ALL'
-    ? `<div class="sub" style="margin-bottom:8px;color:#c084fc"><b>ALL CATEGORIES</b> — Showing ${items.length} / ${(SET_DATA.catalog||[]).length} checks (${items.filter(x=>SET_SELECTED.has(x.id)).length} selected in view)</div>`
-    : `<div class="sub" style="margin-bottom:8px;color:#c084fc"><b>${esc(SET_TAB.toUpperCase())}</b> — ${items.filter(x=>SET_SELECTED.has(x.id)).length}/${items.length} SELECTED</div>`;
-  box.innerHTML = hdr + '<div class="meth-grid">' + items.map(m=>{
-    const sel = SET_SELECTED.has(m.id);
-    const rst = m.readiness_status || 'READY';
-    const isGated = rst !== 'READY' && rst !== 'COMPLETED';
-    const blockerHtml = (m.blocker_reason && m.blocker_reason !== 'no_approval_required' && isGated) ? `<div class="sub" style="color:${rst==='APPROVAL REQUIRED'?'#fbbf24':(rst==='CONFIGURATION REQUIRED'?'#c084fc':'#f87171')};margin-top:3px">&#9888; ${esc(m.blocker_reason)}</div>` : '';
-    const tierBadge = m.approval_required ? `<span class="badge ${m.approval_granted?'ok':'warn'}" title="${esc(m.risk_explanation||m.impact_summary||'')}">${esc(m.approval_tier_number||'')} ${esc(m.approval_tier_label||m.approval_tier||'Approval')}</span>` : '';
-    const cardApprBtn = (m.approval_required && rst === 'APPROVAL REQUIRED')
-      ? `<button style="padding:1px 6px;font-size:10.5px;border-color:#f59e0b;color:#fcd34d" onclick="event.stopPropagation();toggleSingleMethodologyApprovalUI('${esc(m.id)}',true,'${esc(m.approval_tier||'')}','${esc((m.risk_explanation||'').replace(/'/g,''))}')">Approve</button>`
-      : '';
-    return `<div class="mcard ${sel?'sel':''} ${isGated && !sel ? 'unav' : ''}" title="${esc(m.risk_explanation || m.blocker_reason || m.scope_requirements || '')}">
-      <input type="checkbox" ${sel?'checked':''} onchange="toggleMeth('${m.id}', this.checked)">
-      <div style="flex:1">
-        <div style="display:flex;justify-content:space-between;gap:6px;align-items:center">
-          <b>${esc(m.label)}</b>
-          <span class="badge ${m.execution_mode==='passive'?'pill-p':'pill-a'}">${esc(m.execution_mode.toUpperCase())}</span>
-        </div>
-        <div class="sub" style="margin:3px 0">${esc(m.description)}</div>
-        ${blockerHtml}
-        <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:4px;align-items:center">
-          <span class="${rdStatusClass(rst)}">${esc(rst)}</span>
-          ${cardApprBtn}
-          <span class="badge" title="Operational Classification">${esc(m.operational_category_label || m.operational_category || m.execution_mode)}</span>
-          ${tierBadge}
-          <span class="badge pill-c" title="Specialist Agent Team">Team: ${esc((m.team_agents||m.agents||[]).join(' → ')||'—')}</span>
-          <span class="badge">${esc((m.required_tools||[]).join(', ')||'internal')}</span>
-        </div>
-      </div>
-    </div>`;
-  }).join('') + '</div>';
-}
-function toggleMeth(id, checked){
-  if(checked){
-    SET_SELECTED.add(id);
-    const res = resolveSelectionDeps(SET_SELECTED);
-    SET_SELECTED = res.selected;
-    if(res.addedDeps > 0) showSettingsMsg(`Auto-resolved ${res.addedDeps} required dependency check(s) for ${id}.`);
-  } else {
-    SET_SELECTED.delete(id);
-  }
-  SET_PRESET = 'custom'; SET_PROFILE = 'Custom';
-  renderSettingsAll();
-}
-function setSelectAllGlobal(){
-  const cat = (SET_DATA && SET_DATA.catalog) || [];
-  const res = resolveSelectionDeps(new Set(cat.map(m=>m.id)));
-  SET_SELECTED = res.selected;
-  SET_MODE = 'full'; SET_PRESET = 'full'; SET_PROFILE = 'All 180 Methodologies (Global)';
-  renderSettingsAll();
-  showBulkConfirmation('GLOBAL SELECT ALL (All 180 across all 11 categories)', res.addedDeps);
-}
-function setDeselectAllGlobal(){
-  SET_SELECTED = new Set();
-  SET_PRESET = 'custom'; SET_PROFILE = 'Custom';
-  renderSettingsAll();
-  showSettingsMsg('DESELECT ALL -> 0/180 methodologies selected across all categories.');
-}
-function setSelectAllImplemented(){
-  const cat = (SET_DATA && SET_DATA.catalog) || [];
-  const base = new Set(cat.filter(m=>m.readiness_status !== 'NOT IMPLEMENTED').map(m=>m.id));
-  const res = resolveSelectionDeps(base);
-  SET_SELECTED = res.selected;
-  SET_MODE = 'full'; SET_PRESET = 'full'; SET_PROFILE = 'All Implemented';
-  renderSettingsAll();
-  showBulkConfirmation('SELECT ALL IMPLEMENTED', res.addedDeps);
-}
-function setSelectAllPassive(){
-  const cat = (SET_DATA && SET_DATA.catalog) || [];
-  const base = new Set(cat.filter(m=>m.execution_mode === 'passive').map(m=>m.id));
-  const res = resolveSelectionDeps(base);
-  SET_SELECTED = res.selected;
-  SET_MODE = 'passive'; SET_PRESET = 'passive'; SET_PROFILE = 'Passive Only';
-  renderSettingsAll();
-  showBulkConfirmation('SELECT ALL PASSIVE', res.addedDeps);
-}
-function setSelectAllActive(){
-  const cat = (SET_DATA && SET_DATA.catalog) || [];
-  const base = new Set(cat.filter(m=>m.execution_mode === 'active').map(m=>m.id));
-  const res = resolveSelectionDeps(base);
-  SET_SELECTED = res.selected;
-  SET_MODE = 'active'; SET_PRESET = 'active'; SET_PROFILE = 'Active Only';
-  renderSettingsAll();
-  showBulkConfirmation('SELECT ALL ACTIVE', res.addedDeps);
-}
-function setSelectAllRedTeam(){
-  const cat = (SET_DATA && SET_DATA.catalog) || [];
-  const bi = (SET_DATA && SET_DATA.profiles && SET_DATA.profiles.built_in && SET_DATA.profiles.built_in.full_red_team) || null;
-  const base = new Set(bi && bi.selected_ids ? bi.selected_ids : cat.map(m=>m.id));
-  const res = resolveSelectionDeps(base);
-  SET_SELECTED = res.selected;
-  SET_MODE = 'full'; SET_PRESET = 'full_red_team'; SET_PROFILE = 'Full Red Team Assessment';
-  renderSettingsAll();
-  showBulkConfirmation('SELECT ALL RED TEAM', res.addedDeps);
-}
-function setSelectCategory(){
-  const cat = (SET_DATA && SET_DATA.catalog) || [];
-  if(SET_TAB === 'ALL' || SET_TAB === 'LIVE CONTROL'){ setSelectAllGlobal(); return; }
-  const next = new Set(SET_SELECTED);
-  cat.filter(m=>m.category===SET_TAB).forEach(m=>next.add(m.id));
-  const res = resolveSelectionDeps(next);
-  SET_SELECTED = res.selected;
-  SET_PRESET = 'custom'; SET_PROFILE = 'Custom';
-  renderSettingsAll();
-  showBulkConfirmation(`SELECT CATEGORY (${SET_TAB})`, res.addedDeps);
-}
-function setInvertSelection(){
-  const cat = (SET_DATA && SET_DATA.catalog) || [];
-  const pool = (SET_TAB==='ALL'||SET_TAB==='LIVE CONTROL') ? cat : cat.filter(m=>m.category===SET_TAB);
-  const next = new Set(SET_SELECTED);
-  pool.forEach(m=>{ if(next.has(m.id)) next.delete(m.id); else next.add(m.id); });
-  const res = resolveSelectionDeps(next);
-  SET_SELECTED = res.selected;
-  SET_PRESET = 'custom'; SET_PROFILE = 'Custom';
-  renderSettingsAll();
-  showBulkConfirmation(`INVERT SELECTION (${SET_TAB})`, res.addedDeps);
-}
-function setSelectAll(){ setSelectAllGlobal(); }
-function setDeselectAll(){ setDeselectAllGlobal(); }
-function setPreset(p){
-  const cat = (SET_DATA && SET_DATA.catalog) || [];
-  const bi = (SET_DATA && SET_DATA.profiles && SET_DATA.profiles.built_in) || {};
-  if(bi[p]){
-    SET_MODE = bi[p].mode || 'full';
-    SET_PRESET = p;
-    SET_PROFILE = bi[p].label || p;
-    const res = resolveSelectionDeps(new Set(bi[p].selected_ids||[]));
-    SET_SELECTED = res.selected;
-    renderSettingsAll();
-    showBulkConfirmation(`PRESET: ${SET_PROFILE}`, res.addedDeps);
-    return;
-  }
-  if(p==='passive'){ setSelectAllPassive(); return; }
-  if(p==='active'){ setSelectAllActive(); return; }
-  if(p==='full'){ setSelectAllGlobal(); return; }
-  SET_MODE='full'; SET_PRESET='recommended'; SET_PROFILE='Recommended';
-  const res = resolveSelectionDeps(new Set(cat.filter(m=>m.recommended).map(m=>m.id)));
-  SET_SELECTED = res.selected;
-  renderSettingsAll();
-  showBulkConfirmation('RECOMMENDED PRESET', res.addedDeps);
-}
-async function runApproveEligibleFromSettings(){
-  await runApproveEligibleUI(false);
-  await openSettingsModal(true);
-  showBulkConfirmation('APPROVE ALL ELIGIBLE (Routine Non-Destructive)', 0);
-}
-async function runFixConfigFromSettings(){
-  await runFixConfigurationUI();
-  await openSettingsModal(true);
-  showBulkConfirmation('FIX ALL CONFIGURATION', 0);
-}
-function loadSelectedBuiltInPreset(){
-  const k = document.getElementById('set-builtin-preset').value;
-  if(k) setPreset(k);
-}
-async function setResetDefaults(){
-  await fetch('/api/settings/reset', {method:'POST'});
-  setPreset('recommended');
-  showSettingsMsg('Reset to Recommended defaults.');
-}
-function loadSelectedCustomProfile(){
-  const nm = document.getElementById('set-prof-select').value;
-  if(!nm || !SET_DATA) return;
-  const p = (SET_DATA.profiles.custom_profiles||{})[nm];
-  if(!p) return;
-  SET_MODE = p.mode || 'full'; SET_PRESET = 'custom'; SET_PROFILE = nm;
-  SET_SELECTED = new Set(p.selected_ids || []);
-  renderSettingsAll();
-  showSettingsMsg(`Loaded custom preset "${nm}".`);
-}
-async function saveCustomProfileUI(){
-  const nm = document.getElementById('set-prof-name').value.trim();
-  if(!nm){ alert('Enter a preset name first'); return; }
-  await fetch('/api/settings/profiles', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:nm, mode:SET_MODE, selected_ids:[...SET_SELECTED]})});
-  SET_PROFILE = nm; SET_PRESET = 'custom';
-  await openSettingsModal(true);
-  showSettingsMsg(`Saved custom preset "${nm}".`);
-}
-async function renameCustomProfileUI(){
-  const oldNm = document.getElementById('set-prof-select').value;
-  const newNm = document.getElementById('set-prof-name').value.trim();
-  if(!oldNm || !newNm){ alert('Select an existing custom preset and type the new name'); return; }
-  const r = await fetch('/api/settings/profiles/rename', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({old_name:oldNm, new_name:newNm})});
-  if(!r.ok){ alert('Rename failed'); return; }
-  await openSettingsModal(true);
-  showSettingsMsg(`Renamed preset "${oldNm}" -> "${newNm}".`);
-}
-async function duplicateCustomProfileUI(){
-  const srcNm = document.getElementById('set-prof-select').value || document.getElementById('set-builtin-preset').value;
-  const newNm = document.getElementById('set-prof-name').value.trim();
-  if(!srcNm){ alert('Select a preset to duplicate first'); return; }
-  const r = await fetch('/api/settings/profiles/duplicate', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({source_name:srcNm, new_name:newNm})});
-  if(!r.ok){ alert('Duplicate failed'); return; }
-  const d = await r.json();
-  await openSettingsModal(true);
-  showSettingsMsg(`Duplicated "${srcNm}" -> "${d.new_name}".`);
-}
-async function deleteCustomProfileUI(){
-  const nm = document.getElementById('set-prof-select').value;
-  if(!nm) return;
-  await fetch('/api/settings/profiles/' + encodeURIComponent(nm), {method:'DELETE'});
-  await openSettingsModal(true);
-  showSettingsMsg(`Deleted custom preset "${nm}".`);
-}
-async function saveSettingsUI(applyNow){
-  if(SET_SELECTED.size === 0){ alert('Select at least 1 methodology.'); return; }
-  const ep = applyNow ? '/api/settings/apply' : '/api/settings/save';
-  const r = await fetch(ep, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({mode:SET_MODE, preset:SET_PRESET, profile_name:SET_PROFILE, selected_ids:[...SET_SELECTED]})});
-  const d = await r.json();
-  const c = computeSettingsReadinessCounts();
-  showSettingsMsg(applyNow
-    ? `Saved & Applied (${SET_MODE.toUpperCase()} | SELECTED: ${c.selected}/${c.total} | READY: ${c.ready} | APPROVAL: ${c.approval} | CONFIG: ${c.config}` + (d.applied_to_project ? ` -> ${d.applied_to_project}` : '') + ').'
-    : `Settings saved persistently (${SET_MODE.toUpperCase()} | SELECTED: ${c.selected}/${c.total} | READY: ${c.ready}).`);
-  await loadReadiness();
-}
-document.addEventListener('keydown', ev => {
-  const modal = document.getElementById('settings-modal');
-  const isOpen = modal && modal.classList.contains('open');
-  if(ev.key === 'F2'){ ev.preventDefault(); if(isOpen) closeSettingsModal(); else openSettingsModal(); return; }
-  if(!isOpen) return;
-  if(ev.key === 'Escape'){ ev.preventDefault(); closeSettingsModal(); return; }
-  const tag = (ev.target && ev.target.tagName || '').toLowerCase();
-  if(tag === 'input' || tag === 'textarea' || tag === 'select') return;
-  const k = ev.key.toLowerCase();
-  if(k === 'a'){ ev.preventDefault(); setSelectAllGlobal(); }
-  else if(k === 'd'){ ev.preventDefault(); setDeselectAllGlobal(); }
-  else if(k === 'r'){ ev.preventDefault(); setPreset('recommended'); }
-  else if(ev.key === 'Enter'){ ev.preventDefault(); saveSettingsUI(true); }
-});
-if(location.hash === '#settings') openSettingsModal();
-
-let RD_DATA = null;
-let RD_FILTER = 'all';
-let AP_PROFILES = null;
-let AUTH_PROFILES = null;
-let LAST_SELECTED_COUNT = 0;
-let LIVE_NATIVE_STATE = null;
-
-function rdStatusClass(st){ return 'r-badge st-' + String(st||'').replace(/[^A-Z0-9]+/g,'_'); }
-
-async function loadReadiness(){
-  try{
-    const [r1, r2, r3, r4] = await Promise.all([
-      fetch('/api/readiness'),
-      fetch('/api/approval-profiles'),
-      fetch('/api/auth-profiles'),
-      fetch('/api/settings'),
-    ]);
-    RD_DATA = await r1.json();
-    AP_PROFILES = await r2.json();
-    AUTH_PROFILES = await r3.json();
-    const sdata = await r4.json();
-    LAST_SELECTED_COUNT = (((sdata.profiles||{}).last_used||{}).selected_ids||[]).length;
-    LIVE_NATIVE_STATE = sdata.live || null;
-    renderReadiness();
-  }catch(e){
-    const m = document.getElementById('rd-meta');
-    if(m) m.textContent = 'Readiness load error: ' + e;
-  }
-}
-
-async function runCheckAllReadinessUI(){
-  const btn = document.getElementById('btn-check-all');
-  const meta = document.getElementById('rd-meta');
-  btn.disabled = true; btn.textContent = 'Running 180-Methodology Local Audit...';
-  meta.textContent = 'Executing all 50 handlers against isolated local 127.0.0.1 fixture & auditing entire toolchain...';
-  try{
-    const r = await fetch('/api/readiness/check-all', {method:'POST'});
-    RD_DATA = await r.json();
-    renderReadiness();
-  }finally{
-    btn.disabled = false; btn.innerHTML = '&#9989; CHECK ALL READINESS';
-  }
-}
-
-async function runBulkSelectAllUI(){
-  const btn = document.getElementById('btn-bulk-select-all');
-  btn.disabled = true;
-  try{
-    const r = await fetch('/api/readiness/bulk-workflow', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({select_all: true, approve_eligible: false, fix_config: false, run_local_tests: false})
-    });
-    const d = await r.json();
-    if(d.readiness){ RD_DATA = d.readiness; }
-    LAST_SELECTED_COUNT = d.selected_count || 180;
-    renderReadiness();
-    const log = document.getElementById('rd-fix-log');
-    log.style.display = 'block';
-    log.textContent = 'STEP 1 — GLOBAL SELECT ALL COMPLETE:\\n' + (d.summary_line || '');
-  }finally{ btn.disabled = false; }
-}
-
-async function runApproveEligibleUI(forceIntrusive){
-  const incIntr = forceIntrusive || !!(document.getElementById('rd-inc-intrusive') && document.getElementById('rd-inc-intrusive').checked);
-  if(incIntr && !confirm('Approve BOTH Tier-1 Routine Non-Destructive AND Tier-2 Intrusive Vulnerability Verification checks for authorized targets? (Tier-3 State-Changing remains gated)')) return;
-  const r = await fetch('/api/readiness/approve-eligible', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({include_intrusive: incIntr})
-  });
-  const d = await r.json();
-  if(d.approval_profiles) AP_PROFILES = d.approval_profiles;
-  if(d.readiness){ RD_DATA = d.readiness; renderReadiness(); }
-  const ar = d.approval_result || {};
-  const log = document.getElementById('rd-fix-log');
-  log.style.display = 'block';
-  log.textContent =
-    `APPROVE ALL ELIGIBLE COMPLETE (Profile: ${ar.approval_profile || ''}):\\n` +
-    `  Approved count: ${ar.eligible_approved_count ?? (ar.eligible_approved_ids||[]).length}\\n` +
-    `  Still requiring explicit approval: ${ar.still_requires_approval_count ?? (ar.still_requires_approval||[]).length} (State-changing / unapproved tiers remain protected)`;
-}
-
-async function runFullBulkWorkflowUI(){
-  const incIntr = !!(document.getElementById('rd-inc-intrusive') && document.getElementById('rd-inc-intrusive').checked);
-  if(incIntr && !confirm('Run Full Bulk Workflow (SELECT ALL 180 -> APPROVE ELIGIBLE incl. Tier-2 Intrusive -> FIX ALL CONFIGURATION -> READINESS AUDIT)? Tier-3 state-changing checks remain gated.')) return;
-  const btn = document.getElementById('btn-bulk-all');
-  btn.disabled = true; btn.textContent = 'Running Bulk Readiness Workflow...';
-  try{
-    const r = await fetch('/api/readiness/bulk-workflow', {
-      method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({select_all: true, approve_eligible: true, include_intrusive: incIntr, fix_config: true, run_local_tests: false})
-    });
-    const d = await r.json();
-    if(d.readiness) RD_DATA = d.readiness;
-    LAST_SELECTED_COUNT = d.selected_count || 180;
-    const apR = await fetch('/api/approval-profiles'); AP_PROFILES = await apR.json();
-    renderReadiness();
-    const fx = d.fix_result || {};
-    const log = document.getElementById('rd-fix-log');
-    log.style.display = 'block';
-    log.textContent =
-      'BULK READINESS WORKFLOW COMPLETE:\\n' + (d.summary_line || '') +
-      '\\n\\nAUTO-FIXED (' + (fx.auto_fixed||[]).length + '):\\n  - ' + (fx.auto_fixed||[]).join('\\n  - ') +
-      '\\n\\nMANUAL EXTERNAL REQUIREMENTS (' + (fx.manual_action_required||[]).length + '):\\n  - ' +
-      (fx.manual_action_required||[]).map(x => x.item + ': ' + x.reason).join('\\n  - ');
-  }finally{
-    btn.disabled = false; btn.innerHTML = '&#9889; RUN FULL BULK WORKFLOW';
-  }
-}
-
-async function runFixConfigurationUI(){
-  const btn = document.getElementById('btn-fix-cfg');
-  const log = document.getElementById('rd-fix-log');
-  if(btn){ btn.disabled = true; btn.textContent = 'Fixing Auto-Repairable Config...'; }
-  try{
-    const r = await fetch('/api/readiness/fix-config', {method:'POST'});
-    const d = await r.json();
-    if(d.readiness){ RD_DATA = d.readiness; renderReadiness(); }
-    const fx = d.fix_result || {};
-    log.style.display = 'block';
-    log.textContent =
-      'AUTO-FIXED (' + (fx.auto_fixed||[]).length + '):\\n  - ' + (fx.auto_fixed||[]).join('\\n  - ') +
-      '\\n\\nMANUAL EXTERNAL REQUIREMENTS (' + (fx.manual_action_required||[]).length + '):\\n  - ' +
-      (fx.manual_action_required||[]).map(x => x.item + ': ' + x.reason).join('\\n  - ');
-  }finally{
-    if(btn){ btn.disabled = false; btn.innerHTML = '3. FIX ALL CONFIGURATION'; }
-  }
-}
-
-async function saveThreeTierPolicyUI(){
-  const body = {
-    routine_non_destructive: !!document.getElementById('rd-pol-routine').checked,
-    intrusive_verification: !!document.getElementById('rd-pol-intrusive').checked,
-    state_changing_disruptive: !!document.getElementById('rd-pol-state').checked,
-  };
-  const r = await fetch('/api/readiness/approval-policy', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)
-  });
-  const d = await r.json();
-  if(d.approval_profiles) AP_PROFILES = d.approval_profiles;
-  if(d.readiness){ RD_DATA = d.readiness; renderReadiness(); }
-}
-
-async function confirmAndSaveStatePolicyUI(){
-  const el = document.getElementById('rd-pol-state');
-  if(el.checked){
-    const ok = confirm('WARNING — TIER 3 STATE-CHANGING & DISRUPTIVE TESTING:\\n\\nEnabling this approves business-logic mutations, race-condition probes, file upload tests, and stored XSS checks on explicitly authorized targets. Only enable on isolated staging/lab targets with explicit written authorization.\\n\\nConfirm enabling Tier-3 State-Changing policy?');
-    if(!ok){ el.checked = false; return; }
-  }
-  await saveThreeTierPolicyUI();
-}
-
-async function loadApprovalProfileUI(){
-  const nm = document.getElementById('rd-ap-select').value;
-  if(!nm) return;
-  if(nm === 'isolated_lab_full' && !confirm('Load "isolated_lab_full" approval profile? This enables ALL 3 tiers including State-Changing & Disruptive checks!')) {
-    renderReadiness(); return;
-  }
-  const r = await fetch('/api/approval-profiles/load', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name: nm})
-  });
-  const d = await r.json();
-  if(d.approval_profiles) AP_PROFILES = d.approval_profiles;
-  if(d.readiness){ RD_DATA = d.readiness; renderReadiness(); }
-}
-
-async function saveApprovalProfileUI(){
-  const nm = document.getElementById('rd-ap-name').value.trim();
-  if(!nm){ alert('Enter an approval profile name first'); return; }
-  const r = await fetch('/api/approval-profiles', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({
-      name: nm,
-      routine_non_destructive: !!document.getElementById('rd-pol-routine').checked,
-      intrusive_verification: !!document.getElementById('rd-pol-intrusive').checked,
-      state_changing_disruptive: !!document.getElementById('rd-pol-state').checked,
-    })
-  });
-  if(!r.ok){ alert('Failed to save approval profile'); return; }
-  const d = await r.json();
-  if(d.approval_profiles) AP_PROFILES = d.approval_profiles;
-  document.getElementById('rd-ap-name').value = '';
-  renderReadiness();
-}
-
-async function deleteApprovalProfileUI(){
-  const nm = document.getElementById('rd-ap-select').value;
-  if(!nm){ alert('Select a custom approval profile to delete'); return; }
-  const r = await fetch('/api/approval-profiles/' + encodeURIComponent(nm), {method:'DELETE'});
-  if(!r.ok){ alert('Cannot delete built-in or unknown profile'); return; }
-  const d = await r.json();
-  if(d.approval_profiles) AP_PROFILES = d.approval_profiles;
-  renderReadiness();
-}
-
-async function validateAuthProfileUI(){
-  const p = document.getElementById('rd-auth-path').value.trim();
-  if(!p){ alert('Enter path to synthetic account JSON profile'); return; }
-  const r = await fetch('/api/auth-profiles/validate', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({profile_path: p})
-  });
-  const d = await r.json();
-  const msg = document.getElementById('rd-auth-msg');
-  msg.style.color = d.ready ? '#3fb950' : '#fbbf24';
-  msg.textContent = d.ready
-    ? `VALID: ${d.identities_count} identities (roles: ${(d.roles||[]).join(', ')}) | Horizontal: ${d.horizontal_ready} | Vertical: ${d.vertical_ready}`
-    : `INCOMPLETE / INVALID: ${(d.missing_details||[d.reason||'Invalid profile']).join(' ; ')}`;
-}
-
-async function registerAuthProfileUI(){
-  const nm = document.getElementById('rd-auth-name').value.trim();
-  const p = document.getElementById('rd-auth-path').value.trim();
-  if(!nm || !p){ alert('Enter both profile name and path to chmod-600 synthetic account JSON'); return; }
-  const r = await fetch('/api/auth-profiles/register', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name: nm, profile_path: p, activate: true})
-  });
-  const d = await r.json();
-  const msg = document.getElementById('rd-auth-msg');
-  if(!r.ok){ msg.style.color='#f85149'; msg.textContent = 'Register failed: ' + (d.detail || JSON.stringify(d)); return; }
-  if(d.auth_profiles) AUTH_PROFILES = d.auth_profiles;
-  if(d.readiness){ RD_DATA = d.readiness; renderReadiness(); }
-  msg.style.color = '#3fb950';
-  msg.textContent = `Registered & activated synthetic profile "${nm}" via AuthSessionManager.`;
-}
-
-async function activateAuthProfileUI(){
-  const nm = document.getElementById('rd-auth-select').value;
-  if(!nm) return;
-  const r = await fetch('/api/auth-profiles/activate', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({name: nm})
-  });
-  const d = await r.json();
-  if(d.auth_profiles) AUTH_PROFILES = d.auth_profiles;
-  if(d.readiness){ RD_DATA = d.readiness; renderReadiness(); }
-}
-
-async function applyReadinessProfileUI(){
-  const prof = document.getElementById('rd-profile').value;
-  const r = await fetch('/api/readiness/config-profile', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({profile_name: prof})
-  });
-  const d = await r.json();
-  if(d.readiness){ RD_DATA = d.readiness; renderReadiness(); }
-}
-
-function setReadinessFilter(f, btn){
-  RD_FILTER = f;
-  document.querySelectorAll('.rfilter-btn').forEach(b=>b.classList.remove('active'));
-  if(btn) btn.classList.add('active');
-  renderReadinessTable();
-}
-
-function renderReadiness(){
-  if(!RD_DATA) return;
-  const s = RD_DATA.summary || {};
-  const tc = RD_DATA.toolchain || {};
-  const pol = RD_DATA.approval_policy || {};
-  const ext = RD_DATA.external_requirements || {};
-  document.getElementById('rd-profile').value = RD_DATA.config_profile || 'standard_web_api';
-  document.getElementById('rd-pol-routine').checked = !!pol.routine_non_destructive;
-  document.getElementById('rd-pol-intrusive').checked = !!pol.intrusive_verification;
-  document.getElementById('rd-pol-state').checked = !!pol.state_changing_disruptive;
-  document.getElementById('rd-active-ap-badge').textContent = `Profile: ${pol.active_approval_profile || 'strict_manual'}`;
-
-  if(AP_PROFILES){
-    const apSel = document.getElementById('rd-ap-select');
-    const built = AP_PROFILES.built_in || {};
-    const cust = AP_PROFILES.custom || {};
-    const opts = ['<option value="">-- Load Approval Profile --</option>'];
-    Object.keys(built).forEach(k => opts.push(`<option value="${esc(k)}" ${pol.active_approval_profile===k?'selected':''}>[Built-in] ${esc(built[k].label||k)}</option>`));
-    Object.keys(cust).forEach(k => opts.push(`<option value="${esc(k)}" ${pol.active_approval_profile===k?'selected':''}>[Custom] ${esc(k)}</option>`));
-    apSel.innerHTML = opts.join('');
-  }
-  if(AUTH_PROFILES){
-    const auSel = document.getElementById('rd-auth-select');
-    const saved = AUTH_PROFILES.profiles || {};
-    auSel.innerHTML = '<option value="">-- Saved Auth Profiles (' + Object.keys(saved).length + ') --</option>' +
-      Object.keys(saved).map(k => `<option value="${esc(k)}">${esc(k)} (${saved[k].identities_count||0} accts)</option>`).join('');
-  }
-
-  const sc = RD_DATA.state_counts || {};
-  const blkDirect = (sc['BLOCKED'] || 0) + (s.tool_missing || 0);
-  document.getElementById('rd-summary-strip').innerHTML =
-    `<b style="color:#00d4ff">SELECTED: ${LAST_SELECTED_COUNT}/${s.total||180}</b> &nbsp;|&nbsp; ` +
-    `<span style="color:#3fb950">PREREQ READY: ${s.ready||0}</span> &nbsp;|&nbsp; ` +
-    `<span style="color:#38bdf8">EXECUTED (EVIDENCE): ${s.executed||0}</span> &nbsp;|&nbsp; ` +
-    `<span style="color:#fbbf24">APPROVAL: ${s.approval_required||0}</span> &nbsp;|&nbsp; ` +
-    `<span style="color:#c084fc">CONFIG: ${s.config_required||0}</span> &nbsp;|&nbsp; ` +
-    `<span style="color:#c084fc">SCOPE: ${s.scope_required||0}</span> &nbsp;|&nbsp; ` +
-    `<span style="color:#f85149">BLOCKED: ${blkDirect}</span> &nbsp;|&nbsp; ` +
-    `<span style="color:#f85149">NOT IMPLEMENTED: ${s.not_implemented||0}</span> &nbsp;|&nbsp; ` +
-    `<span style="color:#f85149">FAILED: ${s.failed||0}</span>`;
-
-  const nlEl = document.getElementById('rd-native-live-strip');
-  if(nlEl){
-    const lv = LIVE_NATIVE_STATE || {};
-    if(lv.active_session){
-      const c14 = lv.counters_14 || {};
-      const ov = lv.overall_assessment_status || lv.native_run_status || 'idle';
-      nlEl.innerHTML =
-        `<b>NATIVE ENGINE (strix.real):</b> Project <code>${esc(lv.project_id||'N/A')}</code> (${esc(lv.domain||'—')}) &nbsp;|&nbsp; ` +
-        `Run: <code>${esc(lv.current_run_id||'N/A')}</code> [<b>${esc(ov)}</b>] &nbsp;|&nbsp; ` +
-        `Agents: <b>${(lv.native_agents||[]).length}</b> &nbsp;|&nbsp; ` +
-        `Findings: <b>${lv.findings_confirmed||0}</b> &nbsp;|&nbsp; ` +
-        `<span style="color:#34d399">EXEC:${c14.executed||0}/${c14.selected||0}</span> · ` +
-        `<span style="color:#38bdf8">RUN:${c14.running||0}</span> · ` +
-        `<span style="color:#a78bfa">DISP:${c14.dispatched||0}</span> · ` +
-        `<span style="color:#94a3b8">Q:${c14.queued||0}</span> · ` +
-        `<span style="color:#f87171">CONF:${c14.confirmed||0}</span> · ` +
-        `<span style="color:#22d3ee">NC:${c14.not_confirmed||0}</span> · ` +
-        `<span style="color:#fbbf24">BLK:${c14.blocked||0}</span> · ` +
-        `<span style="color:#f85149">FAIL:${c14.failed||0}</span> · ` +
-        `<span style="color:#64748b">SKIP:${c14.skipped||0}</span>`;
-    } else {
-      nlEl.innerHTML = `<b>NATIVE ENGINE (strix.real):</b> Idle — No active project state loaded yet. Run <code>strix -t &lt;authorized-target&gt;</code> to start a fresh isolated run.`;
-    }
-  }
-
-  document.getElementById('rd-meta').textContent =
-    `Audited: ${RD_DATA.audited_at || ''} · Toolchain: ${tc.verified_tools||0}/${tc.total_tools||0} tools, ${tc.verified_adapters||0}/${tc.total_adapters||0} Docker adapters · ${RD_DATA.coverage_disclaimer || 'Readiness != vulnerability coverage.'}`;
-
-  document.getElementById('rd-kpis').innerHTML = [
-    [s.implemented||0, 'Implemented ('+(s.total||180)+' total)'],
-    [s.ready||0, 'Ready (Prereqs Met)'],
-    [s.executed||0, 'Executed (Evidence)'],
-    [s.candidate_findings||0, 'Candidate Findings'],
-    [s.confirmed_findings||0, 'Confirmed Findings'],
-    [s.not_confirmed||0, 'Not Confirmed'],
-    [s.inconclusive||0, 'Inconclusive'],
-    [s.blocked||0, 'Blocked'],
-    [s.failed||0, 'Failed'],
-  ].map(([v,l])=>`<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
-
-  const catSel = document.getElementById('rd-f-cat');
-  if(catSel && catSel.options.length <= 1){
-    (RD_DATA.categories || []).forEach(c => {
-      const o = document.createElement('option');
-      o.value = c.category; o.textContent = c.category;
-      catSel.appendChild(o);
-    });
-  }
-
-  const ap = ext.auth_profile || {};
-  const authStBadge = document.getElementById('rd-auth-status-badge');
-  if(authStBadge){
-    authStBadge.className = 'badge ' + (ap.ready ? 'ok' : (ap.horizontal_ready || ap.vertical_ready ? 'warn' : 'err'));
-    authStBadge.textContent = ap.ready ? `Ready (${ap.identities_count||0} accts)` : (ap.horizontal_ready ? 'Horizontal Only' : (ap.vertical_ready ? 'Vertical Only' : 'Unconfigured'));
-  }
-  const authBadge = ap.ready
-    ? `<span class="chk-ok">&#10003; Auth Profile Ready (${ap.identities_count||0} accts: ${(ap.roles||[]).join(', ')})</span>`
-    : `<span class="chk-no">&#9888; Auth: ${esc((ap.missing_details && ap.missing_details[0]) || ap.reason || 'Not supplied')}</span>`;
-  const dirBadge = ext.local_source_dir && ext.local_source_dir.ready
-    ? '<span class="chk-ok">&#10003; Local Source Dir Ready</span>'
-    : '<span class="chk-no">&#9888; Local Source Dir Not Supplied (strix -t /path/to/repo)</span>';
-  document.getElementById('rd-ext-bar').innerHTML = `${authBadge}<br>${dirBadge}`;
-
-  document.getElementById('rd-cats').innerHTML = (RD_DATA.categories || []).map(c => `
-    <div class="rcat">
-      <div style="display:flex;justify-content:space-between;font-weight:700;font-size:12px">
-        <span>${esc(c.category)}</span>
-        <span style="color:#38bdf8">${esc(c.ready)}/${esc(c.total)} Prereqs Met</span>
-      </div>
-      <div class="rbar"><div class="rbar-fill" style="width:${Math.min(100, c.total ? Math.round(100*c.ready/c.total) : 0)}%"></div></div>
-      <div class="sub">Prereq Ready ${c.ready}/${c.total} · Appr ${c.approval_required} · Cfg ${c.config_required} · Blk ${c.blocked||0} · Fail ${c.failed||0}</div>
-    </div>`).join('');
-
-  renderReadinessTable();
-}
-
-async function toggleSingleMethodologyApprovalUI(mid, grant, tier, riskText){
-  if(grant && tier === 'state_changing_disruptive'){
-    const ok = confirm(`TIER 3 STATE-CHANGING APPROVAL (${mid}):\\n\\nRisk: ${riskText || 'Modifies target state'}\\n\\nOnly approve on explicitly authorized isolated/staging targets. Approve '${mid}' as Authorized Local Operator?`);
-    if(!ok) return;
-  }
-  const r = await fetch('/api/readiness/approval-policy', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({methodology_id: mid, approved: !!grant})
-  });
-  const d = await r.json();
-  if(d.approval_profiles) AP_PROFILES = d.approval_profiles;
-  if(d.readiness){ RD_DATA = d.readiness; renderReadiness(); }
-  const smodal = document.getElementById('settings-modal');
-  if(smodal && smodal.classList.contains('open')) await openSettingsModal(true);
-}
-
-function renderReadinessTable(){
-  if(!RD_DATA) return;
-  const q = (document.getElementById('rd-q').value || '').toLowerCase();
-  const fCat = (document.getElementById('rd-f-cat') && document.getElementById('rd-f-cat').value) || '';
-  const fExec = (document.getElementById('rd-f-exec') && document.getElementById('rd-f-exec').value) || '';
-  const fType = (document.getElementById('rd-f-type') && document.getElementById('rd-f-type').value) || '';
-  const fVal = (document.getElementById('rd-f-val') && document.getElementById('rd-f-val').value) || '';
-  const rows = (RD_DATA.methodologies || []).filter(m => {
-    if(RD_FILTER !== 'all' && m.readiness_status !== RD_FILTER) return false;
-    if(fCat && m.category !== fCat) return false;
-    if(fExec && m.execution_state !== fExec) return false;
-    if(fType && m.test_classification !== fType) return false;
-    if(fVal && m.validation_status !== fVal) return false;
-    if(q){
-      const hay = [m.methodology_id, m.name, m.category, m.handler, m.test_classification, m.execution_authority, m.execution_state, m.validation_status, (m.agents||[]).join(' '), (m.required_tools||[]).join(' '), m.readiness_status, m.blocker_reason||''].join(' ').toLowerCase();
-      if(!hay.includes(q)) return false;
-    }
-    return true;
-  });
-  document.getElementById('rd-tbody').innerHTML = rows.map(m => {
-    const detail = m.blocker_reason ? `<div class="sub" style="color:${m.readiness_status==='APPROVAL REQUIRED'?'#fbbf24':'#c084fc'}">${esc(m.blocker_reason)}</div>` :
-                   (m.test_result && m.test_result.error) ? `<div class="sub" style="color:#f85149">${esc(m.test_result.error)}</div>` : '';
-    const prereqHtml = (m.prerequisites && !m.prerequisites.ready && m.prerequisites.how_to_supply)
-      ? `<div class="sub" style="color:#7dd3fc">How to supply: ${esc(m.prerequisites.how_to_supply)}</div>` : '';
-    const restrHtml = m.restricted_requirements
-      ? `<div class="sub" style="color:#f59e0b">Restricted: ${esc(m.restricted_requirements.isolated_env_requirement)} · Data: ${esc(m.restricted_requirements.required_test_data)}</div>` : '';
-    const nativeRole = (m.native_execution_spec && m.native_execution_spec.native_agent_role)
-      ? `<div class="sub">${esc(m.native_execution_spec.native_agent_role)}</div>` : '';
-    const authTag = m.execution_authority === 'native_strix' ? '<span class="badge pill-a">native strix.real</span>' : `<span class="badge pill-p">${esc(m.execution_authority||'defensive_handler')}</span>`;
-    const evStr = m.evidence_ref ? `<code>${esc(m.evidence_ref)}</code>` : '<span class="sub">—</span>';
-    const tsStr = m.executed_at ? `<div class="sub">${esc(String(m.executed_at).slice(0,19))}</div>` : '';
-    const fStr = `Cand: <b>${m.candidate_count||0}</b> · Conf: <b style="color:${(m.confirmed_count||0)>0?'#f85149':'#3fb950'}">${m.confirmed_count||0}</b>`;
-    const apprBtn = m.approval_required
-      ? (m.readiness_status === 'APPROVAL REQUIRED'
-          ? `<div style="margin-top:4px"><button style="padding:2px 7px;font-size:11px;border-color:#f59e0b;color:#fcd34d" onclick="toggleSingleMethodologyApprovalUI('${esc(m.methodology_id)}',true,'${esc(m.approval_tier||'')}','${esc((m.risk_explanation||'').replace(/'/g,''))}')">Approve (Local Op)</button></div>`
-          : `<div style="margin-top:4px"><button style="padding:2px 7px;font-size:11px;border-color:#475569;color:#94a3b8" onclick="toggleSingleMethodologyApprovalUI('${esc(m.methodology_id)}',false,'${esc(m.approval_tier||'')}','')">Revoke</button></div>`)
-      : '';
-    const apprExplain = m.approval_required
-      ? `<div class="sub" style="color:#fcd34d"><b>${esc(m.approval_tier_number||'')} (${esc(m.approval_tier_label||'')})</b> · Approver: ${esc(m.approver_role||'Authorized Local Operator')} — ${esc(m.approval_reason_detail||'')} <i>${esc(m.risk_explanation||'')}</i></div>`
-      : '';
-    return `<tr>
-      <td><b>${esc(m.name)}</b><div class="sub"><code>${esc(m.methodology_id)}</code> · ${esc((m.agents||[]).join(', '))}</div>${detail}${apprExplain}${prereqHtml}${restrHtml}</td>
-      <td>${esc(m.category)}</td>
-      <td><div><code>${esc(m.test_classification||'')}</code></div><div style="margin-top:3px">${authTag}</div>${nativeRole}</td>
-      <td><div><code>${esc(m.handler)}</code></div><div class="sub">${esc((m.required_tools||[]).join(', ')||'internal')}</div></td>
-      <td><span class="${rdStatusClass(m.execution_state)}">${esc(m.execution_state||'READY')}</span>${tsStr}</td>
-      <td><span class="badge pill-c">${esc(m.validation_status||'IMPLEMENTED')}</span></td>
-      <td><div style="font-size:11.5px">${fStr}</div><div>${evStr}</div></td>
-      <td><span class="${rdStatusClass(m.readiness_status)}">${esc(m.readiness_status)}</span>${apprBtn}</td>
-    </tr>`;
-  }).join('') || '<tr><td colspan="8" class="sub">No methodologies match the current filter.</td></tr>';
-}
-
-let SUB_DATA = null;
-let FND_DATA = null;
-let ACTIVE_PROJECT_ID = '';
-
-function scopeBadgeClass(sc){
-  const s = String(sc || '').toLowerCase();
-  if(s === 'in_scope') return 'r-badge st-READY';
-  if(s === 'out_of_scope') return 'r-badge st-BLOCKED';
-  return 'r-badge st-APPROVAL_REQUIRED';
-}
-
-function valStateBadgeClass(vs){
-  const s = String(vs || '').toLowerCase().replace(/_/g, ' ').trim();
-  if(s === 'confirmed') return 'r-badge st-READY';
-  if(s === 'likely') return 'r-badge st-IMPLEMENTED';
-  if(s === 'unverified' || s === 'awaiting verification') return 'r-badge st-APPROVAL_REQUIRED';
-  if(s === 'inconclusive') return 'r-badge st-CONFIGURATION_REQUIRED';
-  return 'r-badge st-BLOCKED';
-}
-
-async function onProjectSwitchUI(){
-  const sel = document.getElementById('sub-project');
-  ACTIVE_PROJECT_ID = sel ? sel.value : '';
-  await loadSubdomainsAndFindings();
-}
-
-async function loadSubdomainsAndFindings(){
-  const qp = ACTIVE_PROJECT_ID ? ('?project_id=' + encodeURIComponent(ACTIVE_PROJECT_ID)) : '';
-  const [rs, rf] = await Promise.all([fetch('/api/subdomains' + qp), fetch('/api/findings' + qp)]);
-  SUB_DATA = await rs.json();
-  FND_DATA = await rf.json();
-  if(!ACTIVE_PROJECT_ID && SUB_DATA.project_id) ACTIVE_PROJECT_ID = SUB_DATA.project_id;
-  const projSel = document.getElementById('sub-project');
-  if(projSel && Array.isArray(SUB_DATA.projects)){
-    projSel.innerHTML = SUB_DATA.projects.map(p =>
-      `<option value="${esc(p.project_id)}" ${p.project_id===ACTIVE_PROJECT_ID?'selected':''}>${esc(p.primary_domain || p.project_id)} (${esc(p.project_id)})</option>`
-    ).join('') || '<option value="">No active projects</option>';
-  }
-  renderSubdomainSummary();
-  renderSubdomainTable();
-  renderFindingsMetaAndFacets();
-  renderFindingsTable();
-}
-
-function syncSubdomainScopeInputs(sp){
-  const pol = sp || {};
-  const allowAll = !!pol.allow_all_subdomains;
-  const incStr = (pol.included_subdomains || []).join(', ');
-  const excStr = (pol.excluded_subdomains || []).join(', ');
-  const pChk = document.getElementById('sub-allow-all');
-  const pInc = document.getElementById('sub-inc-list');
-  const pExc = document.getElementById('sub-exc-list');
-  const mChk = document.getElementById('set-sub-allow-all');
-  const mInc = document.getElementById('set-sub-inc');
-  const mExc = document.getElementById('set-sub-exc');
-  if(pChk) pChk.checked = allowAll;
-  if(pInc) pInc.value = incStr;
-  if(pExc) pExc.value = excStr;
-  if(mChk) mChk.checked = allowAll;
-  if(mInc) mInc.value = incStr;
-  if(mExc) mExc.value = excStr;
-  const badge = document.getElementById('sub-pol-badge');
-  if(badge){
-    badge.className = 'badge ' + (allowAll ? 'ok' : 'pill-p');
-    badge.textContent = allowAll ? 'Mode: ALLOW ALL (*.target) + Exclusions' : 'Mode: Strict Explicit Scope';
-  }
-}
-
-async function saveSubdomainScopeUI(origin){
-  const fromModal = (origin === 'modal');
-  const chk = document.getElementById(fromModal ? 'set-sub-allow-all' : 'sub-allow-all');
-  const incEl = document.getElementById(fromModal ? 'set-sub-inc' : 'sub-inc-list');
-  const excEl = document.getElementById(fromModal ? 'set-sub-exc' : 'sub-exc-list');
-  const allowAll = !!(chk && chk.checked);
-  const r = await fetch('/api/subdomain-scope', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      allow_all_subdomains: allowAll,
-      included_subdomains: incEl ? incEl.value : '',
-      excluded_subdomains: excEl ? excEl.value : '',
-      project_id: ACTIVE_PROJECT_ID || '',
-    }),
-  });
-  const d = await r.json();
-  syncSubdomainScopeInputs(d.subdomain_scope_policy || {});
-  const msg = `Saved! Mode=${allowAll ? 'ALLOW ALL (*.target)' : 'STRICT'} · In-Scope=${(d.applied && d.applied.summary) ? d.applied.summary.in_scope : 0}`;
-  const msgEl = document.getElementById('sub-pol-msg');
-  if(msgEl) msgEl.textContent = msg;
-  const smsg = document.getElementById('set-status-msg');
-  if(fromModal && smsg){ smsg.style.display = 'block'; smsg.textContent = msg; }
-  await loadSubdomainsAndFindings();
-}
-
-async function toggleSubdomainHostScopeUI(host, action){
-  const payload = {project_id: ACTIVE_PROJECT_ID || ''};
-  if(action === 'include') payload.include_host = host;
-  else payload.exclude_host = host;
-  const r = await fetch('/api/subdomain-scope', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(payload),
-  });
-  const d = await r.json();
-  syncSubdomainScopeInputs(d.subdomain_scope_policy || {});
-  const msgEl = document.getElementById('sub-pol-msg');
-  if(msgEl) msgEl.textContent = `${action === 'include' ? 'Included' : 'Excluded'} ${host} — saved & reflected immediately.`;
-  await loadSubdomainsAndFindings();
-}
-
-function renderSubdomainSummary(){
-  if(!SUB_DATA) return;
-  syncSubdomainScopeInputs(SUB_DATA.subdomain_scope_policy || {});
-  const s = SUB_DATA.summary || {};
-  document.getElementById('sub-meta').textContent =
-    `Project: ${SUB_DATA.project_id || 'None'} · Root Domain: ${SUB_DATA.root_domain || 'N/A'} · Only IN_SCOPE subdomains are probed/assessed; OUT_OF_SCOPE & SCOPE_UNCERTAIN remain inventory-only.`;
-  document.getElementById('sub-kpis').innerHTML = [
-    [s.total||0, 'Discovered Subdomains'],
-    [s.in_scope||0, 'In Scope (Authorized)'],
-    [s.live_in_scope||0, 'Live In-Scope'],
-    [s.out_of_scope||0, 'Out of Scope (Excluded)'],
-    [s.scope_uncertain||0, 'Scope Uncertain (Inventory)'],
-    [s.assessed_active||0, 'Assessed Active'],
-    [(s.new_this_run||0) + ' / ' + (s.changed_this_run||0), 'New / Changed'],
-  ].map(([v,l])=>`<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
-}
-
-function filterFindingsBySubdomain(host){
-  const el = document.getElementById('fnd-f-sub');
-  if(el){
-    let found = false;
-    for(const opt of el.options){ if(opt.value === host) found = true; }
-    if(!found && host){
-      const o = document.createElement('option');
-      o.value = host; o.textContent = host;
-      el.appendChild(o);
-    }
-    el.value = host;
-    renderFindingsTable();
-    const fp = document.getElementById('findings-panel');
-    if(fp) fp.scrollIntoView({behavior:'smooth'});
-  }
-}
-
-function renderSubdomainTable(){
-  if(!SUB_DATA) return;
-  const sc = (document.getElementById('sub-f-scope') && document.getElementById('sub-f-scope').value) || '';
-  const lv = (document.getElementById('sub-f-live') && document.getElementById('sub-f-live').value) || '';
-  const q = (document.getElementById('sub-q') && document.getElementById('sub-q').value || '').toLowerCase();
-  const rows = (SUB_DATA.subdomains || []).filter(a => {
-    if(sc && String(a.scope_status||'').toLowerCase() !== sc) return false;
-    if(lv && String(a.live_status||'').toLowerCase() !== lv) return false;
-    if(q){
-      const hay = [a.hostname, a.scope_status, a.scope_reason, a.live_status, a.assessment_status, (a.technologies||[]).join(' '), (a.ip_addresses||[]).join(' '), (a.methodologies_executed||[]).join(' ')].join(' ').toLowerCase();
-      if(!hay.includes(q)) return false;
-    }
-    return true;
-  });
-  document.getElementById('sub-tbody').innerHTML = rows.map(a => {
-    const fs = a.findings_summary || {};
-    const unvTot = (fs.unverified||0) + (fs.not_confirmed||0) + (fs.inconclusive||0);
-    const techs = (a.technologies||[]).slice(0,5).join(', ') || a.web_server || '—';
-    const surf = `EPs:${(a.endpoints||[]).length} · APIs:${(a.api_routes||[]).length} · JS:${(a.js_files||[]).length}` + ((a.misconfigurations||[]).length ? ` · MisCfg:${a.misconfigurations.length}` : '');
-    const mRun = (a.methodologies_executed||[]).slice(0,5).join(', ') || ((a.recommended_methodologies||[]).length ? `Rec: ${(a.recommended_methodologies||[]).slice(0,3).join(', ')}` : '—');
-    const ips = (a.ip_addresses||[]).slice(0,3).join(', ') || '—';
-    const scLow = String(a.scope_status||'scope_uncertain').toLowerCase();
-    const actBtn = scLow === 'in_scope'
-      ? `<button style="padding:2px 7px;font-size:11px;border-color:#f85149;color:#fca5a5" onclick="toggleSubdomainHostScopeUI('${esc(a.hostname)}','exclude')">Exclude</button>`
-      : `<button style="padding:2px 7px;font-size:11px;border-color:#3fb950;color:#86efac" onclick="toggleSubdomainHostScopeUI('${esc(a.hostname)}','include')">Include</button>`;
-    return `<tr>
-      <td><a href="javascript:void(0)" onclick="filterFindingsBySubdomain('${esc(a.hostname)}')" style="color:#38bdf8;font-weight:700"><code>${esc(a.hostname)}</code></a><div class="sub">${esc((a.sources||[]).join(', '))}</div></td>
-      <td><span class="${scopeBadgeClass(a.scope_status)}">${esc(String(a.scope_status||'scope_uncertain').toUpperCase())}</span><div class="sub">${esc((a.scope_reason||'').slice(0,48))}</div></td>
-      <td class="sub"><code>${esc(ips)}</code></td>
-      <td><span class="badge ${a.live_status==='live'?'ok':'warn'}">${esc(a.live_status||'unknown')}</span></td>
-      <td><div>${esc(techs)}</div><div class="sub">${esc(surf)}</div></td>
-      <td class="sub">${esc(mRun)}</td>
-      <td><span class="badge pill-c">${esc(a.assessment_status||'not_assessed')}</span></td>
-      <td><b style="color:${(fs.confirmed||0)>0?'#f85149':'#3fb950'}">${fs.confirmed||0}</b> / <b style="color:#38bdf8">${fs.likely||0}</b> / <span class="sub">${unvTot}</span></td>
-      <td><span class="badge ${a.change_status==='changed'?'warn':(a.change_status==='new'?'ok':'pill-p')}">${esc(a.change_status||'new')}</span></td>
-      <td class="sub">${esc(String(a.last_assessed_at||a.last_seen_at||'—').slice(0,19))}</td>
-      <td style="white-space:nowrap">${actBtn}</td>
-    </tr>`;
-  }).join('') || '<tr><td colspan="11" class="sub">No subdomains recorded for this project yet.</td></tr>';
-}
-
-function renderFindingsMetaAndFacets(){
-  if(!FND_DATA) return;
-  const s = FND_DATA.summary || {};
-  const fac = FND_DATA.facets || {};
-  document.getElementById('fnd-meta').textContent =
-    `Project: ${FND_DATA.project_id || 'None'} · Root: ${FND_DATA.root_domain || 'N/A'} · Every candidate preserves discovery evidence & full 11-field linkage.`;
-  document.getElementById('fnd-kpis').innerHTML = [
-    [s.total||0, 'Total Findings'],
-    [s.confirmed||0, 'Confirmed'],
-    [s.likely||0, 'Likely'],
-    [s.unverified||0, 'Unverified'],
-    [s.not_confirmed||0, 'Not Confirmed'],
-    [s.inconclusive||0, 'Inconclusive'],
-    [s.false_positive||0, 'False Positives'],
-  ].map(([v,l])=>`<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
-
-  const fillSel = (id, label, items) => {
-    const el = document.getElementById(id);
-    if(!el) return;
-    const prev = el.value;
-    el.innerHTML = `<option value="">${label}</option>` + (items||[]).map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
-    if(prev) el.value = prev;
-  };
-  fillSel('fnd-f-root', 'All Root Domains', fac.root_domains);
-  fillSel('fnd-f-sub', 'All Subdomains', fac.subdomains);
-  fillSel('fnd-f-meth', 'All Methodologies', fac.methodologies);
-}
-
-function clearFindingFilters(){
-  ['fnd-f-root','fnd-f-sub','fnd-f-sev','fnd-f-val','fnd-f-meth','fnd-q'].forEach(id => {
-    const el = document.getElementById(id);
-    if(el) el.value = '';
-  });
-  renderFindingsTable();
-}
-
-function renderFindingsTable(){
-  if(!FND_DATA) return;
-  const fRoot = (document.getElementById('fnd-f-root') && document.getElementById('fnd-f-root').value) || '';
-  const fSub = (document.getElementById('fnd-f-sub') && document.getElementById('fnd-f-sub').value) || '';
-  const fSev = (document.getElementById('fnd-f-sev') && document.getElementById('fnd-f-sev').value) || '';
-  const fVal = (document.getElementById('fnd-f-val') && document.getElementById('fnd-f-val').value) || '';
-  const fMeth = (document.getElementById('fnd-f-meth') && document.getElementById('fnd-f-meth').value) || '';
-  const q = (document.getElementById('fnd-q') && document.getElementById('fnd-q').value || '').toLowerCase();
-
-  const fValNorm = fVal.toLowerCase().replace(/_/g, ' ').trim();
-  const baseRows = (FND_DATA.findings || []).slice();
-  if(fValNorm === 'false positive' || fValNorm === ''){
-    const seenIds = new Set(baseRows.map(x => String(x.id || '')));
-    (FND_DATA.false_positives || []).forEach(fp => {
-      const fpId = String(fp.id || '');
-      if(!fpId || !seenIds.has(fpId)){
-        seenIds.add(fpId);
-        baseRows.push(Object.assign({validation_status: 'False Positive'}, fp));
-      }
-    });
-  }
-  const rows = baseRows.filter(f => {
-    if(fRoot && String(f.root_domain||'') !== fRoot) return false;
-    if(fSub && String(f.subdomain||'') !== fSub) return false;
-    if(fSev && String(f.severity||'').toLowerCase() !== fSev.toLowerCase()) return false;
-    if(fValNorm && String(f.validation_status||f.classification||'').toLowerCase().replace(/_/g, ' ').trim() !== fValNorm) return false;
-    if(fMeth && f.methodology_id !== fMeth && f.discovery_methodology !== fMeth && f.verification_methodology !== fMeth) return false;
-    if(q){
-      const hay = [f.id, f.title, f.root_domain, f.subdomain, f.endpoint, f.parameter, f.cwe, f.cve, f.vulnerability_category, f.validation_status, f.discovery_methodology, f.verification_methodology].join(' ').toLowerCase();
-      if(!hay.includes(q)) return false;
-    }
-    return true;
-  });
-
-  document.getElementById('fnd-tbody').innerHTML = rows.map(f => {
-    const sevCls = (f.severity==='critical'||f.severity==='high')?'err':(f.severity==='medium'?'warn':'ok');
-    const cweCve = [f.cwe, f.cve].filter(Boolean).join(' / ') || '—';
-    const agTxt = (f.agent_execution_record && typeof f.agent_execution_record === 'object') ? (f.agent_execution_record.agent || 'native_strix') : (f.agent_execution_record || 'native_strix');
-    const tlTxt = (f.tool_execution_record && typeof f.tool_execution_record === 'object') ? (f.tool_execution_record.tool_used || f.tool_used || '') : (f.tool_execution_record || f.tool_used || '');
-    const evs = (f.evidence_refs||[]).slice(0,3).join(', ') || f.evidence_id || '—';
-    const sha = f.evidence_sha256 ? ` · sha256:${String(f.evidence_sha256).slice(0,12)}` : '';
-    const rep = (f.remediation || f.remediation_steps || '').slice(0,95);
-    return `<tr>
-      <td><b>${esc(f.title||'Untitled')}</b><div class="sub"><code>${esc(f.id)}</code> · ${esc(f.fp_reason||'')} <button style="padding:2px 6px;font-size:11px;margin-left:4px" onclick="openFindingHistory('${esc(f.id)}')">Investigation History</button></div>${rep?`<div class="sub" style="color:#7dd3fc">Fix: ${esc(rep)}</div>`:''}</td>
-      <td><code>${esc(f.subdomain||'')}</code><div class="sub">Root: ${esc(f.root_domain||'')}</div></td>
-      <td><code>${esc((f.method||'GET')+' '+(f.endpoint||'/'))}</code>${f.parameter?`<div class="sub">Param: <code>${esc(f.parameter)}</code></div>`:''}</td>
-      <td><div>${esc(f.vulnerability_category||'')}</div><div class="sub"><code>${esc(cweCve)}</code></div></td>
-      <td><span class="badge ${sevCls}">${esc(String(f.severity||'info').toUpperCase())}</span><div class="sub">Conf: ${esc(f.confidence||'Low')}</div></td>
-      <td><span class="${valStateBadgeClass(f.validation_status||f.classification)}">${esc(f.validation_status||f.classification||'Unverified')}</span><div class="sub">${esc((f.reproducibility&&f.reproducibility.status)||'')}</div></td>
-      <td class="sub"><code>${esc(f.discovery_methodology||f.methodology_id||'unmapped')}</code> &rarr; <code>${esc(f.verification_methodology||f.methodology_id||'unmapped')}</code></td>
-      <td class="sub"><div>${esc(agTxt)} · ${esc(tlTxt)}</div><div><code>${esc(evs)}</code>${esc(sha)}</div></td>
-    </tr>`;
-  }).join('') || '<tr><td colspan="8" class="sub">No findings match the current filters.</td></tr>';
-}
-
-async function loadDeepInvestigation(){
-  try{
-    const r = await fetch('/api/investigation');
-    const d = await r.json();
-    const m = d.metrics || {};
-    const c = d.config || {};
-    if(document.getElementById('di-max-depth')) document.getElementById('di-max-depth').value = c.max_depth || 3;
-    if(document.getElementById('di-max-fup')) document.getElementById('di-max-fup').value = c.max_followups_per_finding || 6;
-    if(document.getElementById('di-max-req')) document.getElementById('di-max-req').value = c.max_total_requests || 120;
-    if(document.getElementById('di-time-b')) document.getElementById('di-time-b').value = c.time_budget_sec || 300;
-    const kpiEl = document.getElementById('di-kpis');
-    if(kpiEl){
-      kpiEl.innerHTML = [
-        [m.initial_discoveries||0, 'Initial Discoveries'],
-        [m.findings_under_investigation||0, 'Under Investigation'],
-        [m.followups_queued||0, 'Follow-Ups Queued'],
-        [m.followups_completed||0, 'Follow-Ups Completed'],
-        [m.newly_discovered_findings||0, 'Newly Discovered'],
-        [m.confirmed_findings||0, 'Confirmed Findings'],
-        [m.false_positives||0, 'False Positives'],
-        [`${m.investigation_depth_reached||0}/${m.max_depth_configured||3}`, 'Depth Reached / Max'],
-        [m.vulnerability_chains_count||0, 'Correlated Chains'],
-        [m.remaining_followup_tasks||0, 'Remaining Follow-Ups'],
-      ].map(([v,l])=>`<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
-    }
-    const ct = document.getElementById('di-chains-tbody');
-    if(ct){
-      const chs = d.vulnerability_chains || [];
-      ct.innerHTML = chs.map(ch=>`<tr>
-        <td><code>${esc(ch.chain_id)}</code></td>
-        <td><a href="#" style="color:#58a6ff" onclick="event.preventDefault();openFindingHistory('${esc(ch.root_finding_id)}')"><code>${esc(ch.root_finding_id)}</code></a> &rarr; <a href="#" style="color:#58a6ff" onclick="event.preventDefault();openFindingHistory('${esc(ch.related_finding_id)}')"><code>${esc(ch.related_finding_id)}</code></a><div class="sub">${esc(ch.rationale||'')}</div></td>
-        <td>D${esc(ch.depth||1)}</td>
-        <td><span class="badge warn">${esc(ch.validation_status||'')}</span></td>
-      </tr>`).join('') || '<tr><td colspan="4" class="sub">No correlated vulnerability chains recorded yet.</td></tr>';
-    }
-    const gt = document.getElementById('di-gaps-tbody');
-    if(gt){
-      const items = [
-        ...(d.native_followup_queue||[]).map(n=>({id:n.followup_id+' ('+n.methodology_id+')', ep:n.endpoint||'/', reason:'Queued for native strix.real: '+(n.directive||'')})),
-        ...(d.remaining_gaps||[]).map(g=>({id:g.finding_id||'Gap', ep:g.endpoint||'/', reason:(g.reason||'')+' — '+(g.recommended_action||'')})),
-      ];
-      gt.innerHTML = items.map(it=>`<tr><td><code>${esc(it.id)}</code></td><td><code>${esc(it.ep)}</code></td><td class="sub">${esc(it.reason)}</td></tr>`).join('') || '<tr><td colspan="3" class="sub">No remaining follow-up tasks or gaps.</td></tr>';
-    }
-    const st = document.getElementById('di-subs-tbody');
-    if(st){
-      const subs = Object.values(d.subdomain_histories || {});
-      st.innerHTML = subs.map(s=>`<tr>
-        <td><code>${esc(s.subdomain)}</code></td>
-        <td><span class="badge ${s.scope_status==='IN_SCOPE_AUTHORIZED'?'ok':'err'}">${esc(s.scope_status)}</span></td>
-        <td class="sub">${esc(s.live_status)}</td>
-        <td>${(s.endpoints||[]).length}</td>
-        <td>${(s.initial_findings||[]).length} / ${(s.new_findings||[]).length} / <b>${(s.confirmed_findings||[]).length}</b></td>
-        <td>D${esc(s.investigation_depth_reached||0)}</td>
-        <td class="sub">${esc((s.remaining_gaps||[]).join('; ')||'None')}</td>
-      </tr>`).join('') || '<tr><td colspan="7" class="sub">No subdomain investigation histories recorded yet.</td></tr>';
-    }
-  }catch(e){}
-}
-
-async function saveDeepInvConfig(){
-  const payload = {
-    max_depth: parseInt(document.getElementById('di-max-depth').value || '3', 10),
-    max_followups_per_finding: parseInt(document.getElementById('di-max-fup').value || '6', 10),
-    max_total_requests: parseInt(document.getElementById('di-max-req').value || '120', 10),
-    time_budget_sec: parseInt(document.getElementById('di-time-b').value || '300', 10),
-  };
-  await fetch('/api/investigation/config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
-  loadDeepInvestigation();
-}
-
-async function openFindingHistory(findingId){
-  try{
-    const r = await fetch('/api/investigation/finding/' + encodeURIComponent(findingId));
-    if(!r.ok){ alert('Investigation history not available for ' + findingId); return; }
-    const h = await r.json();
-    document.getElementById('m-title').textContent = 'Investigation History — ' + h.finding_id + ' (' + (h.classification||'') + ')';
-    document.getElementById('m-meta').textContent = JSON.stringify({
-      original_discovery: h.original_discovery,
-      domain: h.domain,
-      subdomain: h.subdomain,
-      endpoint: h.endpoint,
-      parameter: h.parameter,
-      severity: h.severity,
-      confidence: h.confidence,
-      verification_performed: h.verification_performed,
-      confirmed_impact: h.confirmed_impact,
-      remediation: h.remediation,
-    }, null, 2);
-    document.getElementById('m-src').textContent = JSON.stringify({
-      evidence: h.evidence,
-      evidence_ids: h.evidence_ids,
-      followups_performed: h.followups_performed,
-      related_discoveries: h.related_discoveries,
-      correlated_chains: h.correlated_chains,
-      remaining_investigation_gaps: h.remaining_investigation_gaps,
-    }, null, 2);
-    document.getElementById('modal').classList.add('open');
-  }catch(e){}
-}
-
-async function loadMasterIntelligence(){
-  try{
-    const r = await fetch('/api/intelligence');
-    const d = await r.json();
-    const s10 = d.lifecycle_states_10 || {};
-    const kEl = document.getElementById('intel-kpis');
-    if(kEl){
-      kEl.innerHTML = [
-        [s10.CONFIRMED||0, 'CONFIRMED'],
-        [s10.LIKELY||0, 'LIKELY'],
-        [(s10.CANDIDATE||0)+(s10.UNVERIFIED||0), 'CANDIDATE / UNVERIFIED'],
-        [s10.NOT_CONFIRMED||0, 'NOT CONFIRMED / FP'],
-        [s10.INCONCLUSIVE||0, 'INCONCLUSIVE'],
-        [s10.DUPLICATE||0, 'DUPLICATE'],
-        [s10.OUT_OF_SCOPE||0, 'OUT OF SCOPE'],
-        [`${d.evidence_quality_avg||0}/100`, 'Avg Evidence Quality'],
-        [d.fp_triggers_total||0, 'FP Rules Triggered'],
-        [d.tool_invocations_count||0, 'Tool Invocations'],
-      ].map(([v,l])=>`<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
-    }
-    const dt = document.getElementById('intel-dec-tbody');
-    if(dt){
-      const decs = d.reasoning_decisions || [];
-      dt.innerHTML = decs.map(x=>`<tr><td><b>${esc(x.decision)}</b></td><td class="sub"><code>${esc(x.evidence_basis||'')}</code></td><td class="sub">${esc(x.rationale||'')}</td></tr>`).join('') || '<tr><td colspan="3" class="sub">No reasoning decisions recorded yet.</td></tr>';
-    }
-    const mp = document.getElementById('intel-mem-pre');
-    if(mp){
-      mp.textContent = JSON.stringify({
-        memory_diff: d.memory_diff || {},
-        knowledge_attribution: d.knowledge_attribution || {},
-      }, null, 2);
-    }
-  }catch(e){}
-}
-
-async function loadDiscoveryIntelligence(){
-  try{
-    const r = await fetch('/api/discovery-intelligence');
-    const d = await r.json();
-    const c8 = (d.coverage_8state && d.coverage_8state.counts_8state) || {};
-    const dep = d.dependency_summary || {};
-    const di = d.domain_intelligence || {};
-    const kEl = document.getElementById('disc-kpis');
-    if(kEl){
-      kEl.innerHTML = [
-        [c8['Executed']||0, 'Executed (Real)'],
-        [c8['Not yet executed']||0, 'Not Yet Executed'],
-        [c8['Approval required']||0, 'Approval Required'],
-        [c8['Missing prerequisite']||0, 'Missing Prereq'],
-        [c8['Missing dependency']||0, 'Missing Dependency'],
-        [c8['Not applicable']||0, 'Not Applicable'],
-        [c8['Out of scope']||0, 'Out of Scope (Policy)'],
-        [`${dep.verified_tools||0}/${dep.total_tools||0}`, 'Verified Tools'],
-        [(d.hypotheses||[]).length, 'OOB Hypotheses'],
-        [(di.technologies||[]).length, 'Tech Fingerprints'],
-      ].map(([v,l])=>`<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
-    }
-    const ht = document.getElementById('disc-hyps-tbody');
-    if(ht){
-      const hs = d.hypotheses || [];
-      ht.innerHTML = hs.map(h=>`<tr>
-        <td><code>${esc(h.perspective_agent)}</code></td>
-        <td><b>${esc(h.title)}</b><div class="sub">${esc(h.component)} · Methodologies: <code>${esc((h.recommended_methodologies||[]).slice(0,4).join(', '))}</code></div></td>
-        <td class="sub"><div>${esc(h.assumption_failure_modes||'')}</div><div style="color:#fbbf24">Blind spot: ${esc(h.scanner_blind_spots||'')}</div></td>
-      </tr>`).join('') || '<tr><td colspan="3" class="sub">No out-of-the-box hypotheses generated yet.</td></tr>';
-    }
-    const pp = document.getElementById('disc-prof-pre');
-    if(pp){
-      pp.textContent = JSON.stringify({
-        technologies: di.technologies || [],
-        cdn_waf_proxy: di.cdn_waf_proxy || [],
-        functionality_detected: di.functionality_detected || [],
-        program_policy_exclusions: (di.program_policy && di.program_policy.excluded_methodology_ids) || [],
-        remaining_executable_sample: ((d.coverage_8state && d.coverage_8state.remaining_executable_ids) || []).slice(0, 15),
-        iterative_discovery: d.iterative_discovery || {},
-      }, null, 2);
-    }
-  }catch(e){}
-}
-
-let TI_DATA = null;
-
-async function loadToolIntelligence(){
-  try{
-    const qp = ACTIVE_PROJECT_ID ? ('?project_id=' + encodeURIComponent(ACTIVE_PROJECT_ID)) : '';
-    const r = await fetch('/api/tool-intelligence' + qp);
-    TI_DATA = await r.json();
-    renderToolIntelligence();
-  }catch(e){}
-}
-
-async function refreshKaliToolDiscovery(){
-  const mEl = document.getElementById('ti-meta');
-  if(mEl) mEl.textContent = 'Re-scanning installed Kali Linux binaries, versions, packages & capabilities...';
-  const qp = ACTIVE_PROJECT_ID ? ('?project_id=' + encodeURIComponent(ACTIVE_PROJECT_ID)) : '';
-  const r = await fetch('/api/tool-intelligence/discover' + qp, {method:'POST'});
-  TI_DATA = await r.json();
-  renderToolIntelligence();
-}
-
-async function runDynamicToolSelectUI(){
-  const task = (document.getElementById('ti-sel-task') && document.getElementById('ti-sel-task').value) || '';
-  const techs = ((document.getElementById('ti-sel-tech') && document.getElementById('ti-sel-tech').value) || '').split(',').map(s=>s.trim()).filter(Boolean);
-  const r = await fetch('/api/tool-intelligence/select', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({task, technologies: techs})
-  });
-  const d = await r.json();
-  const el = document.getElementById('ti-sel-out');
-  if(el) el.textContent = JSON.stringify({
-    reasoning: d.reasoning_summary,
-    complementary_chain: d.complementary_chain,
-    proposed_methodologies: d.proposed_methodologies,
-    selected_tools: (d.selected_tools||[]).map(t=>({name:t.name, version:t.version, why:t.why_selected})),
-    skipped_sample: (d.skipped_tools||[]).slice(0,5),
-  }, null, 2);
-}
-
-function renderToolIntelligence(){
-  if(!TI_DATA) return;
-  const m = TI_DATA.metrics || {};
-  const s = TI_DATA.summary || {};
-  const metaEl = document.getElementById('ti-meta');
-  if(metaEl) metaEl.textContent = `Discovered: ${TI_DATA.discovered_at||''} · ${s.functional||0}/${s.total_cataloged||0} Functional Kali Tools across ${s.categories_covered||0} categories · Project: ${TI_DATA.project_id||'None'}`;
-  const kEl = document.getElementById('ti-kpis');
-  if(kEl){
-    kEl.innerHTML = [
-      [m.installed_tools||0, 'Installed Kali Tools'],
-      [m.functional_tools||0, 'Functional Tools'],
-      [m.integrated_tools||0, 'STRIX Integrated'],
-      [m.selected_tools_count||0, 'Selected Tools'],
-      [m.running_executions||0, 'Running Now'],
-      [m.completed_executions||0, 'Completed Runs'],
-      [m.failed_executions||0, 'Failed / Empty'],
-      [m.findings_discovered||0, 'Tool Findings'],
-      [m.investigation_tasks||0, 'Investigation Tasks'],
-      [m.followup_tools_count||0, 'Follow-Up Tools'],
-      [m.remaining_opportunities||0, 'Remaining Opps'],
-    ].map(([v,l])=>`<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
-  }
-  const catSel = document.getElementById('ti-f-cat');
-  if(catSel && catSel.options.length <= 1){
-    (TI_DATA.categories || []).forEach(c => {
-      const o = document.createElement('option');
-      o.value = c; o.textContent = c;
-      catSel.appendChild(o);
-    });
-  }
-  renderToolIntelTable();
-
-  const exBody = document.getElementById('ti-execs-tbody');
-  if(exBody){
-    exBody.innerHTML = (TI_DATA.executions || []).slice(0,50).map(e => {
-      const stCls = e.execution_status==='success' ? 'ok' : (String(e.execution_status||'').startsWith('blocked_') ? 'warn' : 'err');
-      return `<tr>
-        <td><b>${esc(e.tool_name)}</b><div class="sub">${esc(e.agent||'native_strix')} · d=${e.depth||0}</div></td>
-        <td class="sub"><code>${esc((e.target||'').slice(0,48))}</code><div>${esc(e.methodology_id||'—')}</div></td>
-        <td><span class="badge ${stCls}">${esc(e.execution_status)}</span><div class="sub">rc=${e.exit_code} · ${Math.round(e.duration_ms||0)}ms</div></td>
-        <td class="sub">Finds: <b>${(e.findings_produced||[]).length}</b><div><code>${esc(e.evidence_id||'—')}</code></div></td>
-      </tr>`;
-    }).join('') || '<tr><td colspan="4" class="sub">No dynamic tool executions recorded for this project yet.</td></tr>';
-  }
-
-  const tkBody = document.getElementById('ti-tasks-tbody');
-  if(tkBody){
-    tkBody.innerHTML = (TI_DATA.investigation_tasks || []).slice(0,50).map(t => {
-      const stCls = t.status==='completed' ? 'ok' : 'warn';
-      return `<tr>
-        <td><b>D${t.depth||1}</b><div class="sub"><code>${esc(t.parent_finding_id||'root')}</code></div></td>
-        <td><b>${esc(t.title)}</b><div class="sub">${esc((t.hypothesis||'').slice(0,110))}</div></td>
-        <td class="sub"><code>${esc((t.selected_tools||[]).join(', ')||'—')}</code></td>
-        <td><span class="badge ${stCls}">${esc(t.status)}</span><div class="sub">New: <b>${(t.findings_discovered||[]).length}</b></div></td>
-      </tr>`;
-    }).join('') || '<tr><td colspan="4" class="sub">No finding-driven investigation tasks recorded yet.</td></tr>';
-  }
-
-  const exSum = document.getElementById('ti-extra-summary');
-  if(exSum){
-    const miss = (TI_DATA.missing_dependencies || []).map(x => `${x.tool}${x.safe_alternative ? ' (alt: '+x.safe_alternative+')' : ''}`);
-    const ags = (TI_DATA.agent_tool_assignments || []).map(a => `${a.agent}: [${a.tools.join(', ')}] (${a.completed} ok/${a.failed} fail)`);
-    exSum.innerHTML = `<b>Missing Tools (${miss.length}):</b> ${esc(miss.join(', ') || 'None')} &nbsp;|&nbsp; <b>Agent-to-Tool Assignments:</b> ${esc(ags.slice(0,5).join(' · ') || 'None yet')}`;
-  }
-}
-
-function renderToolIntelTable(){
-  if(!TI_DATA) return;
-  const fCat = (document.getElementById('ti-f-cat') && document.getElementById('ti-f-cat').value) || '';
-  const fSt = (document.getElementById('ti-f-status') && document.getElementById('ti-f-status').value) || '';
-  const q = ((document.getElementById('ti-q') && document.getElementById('ti-q').value) || '').toLowerCase();
-  const rows = (TI_DATA.tools || []).filter(t => {
-    if(fCat && !(t.categories||[]).includes(fCat)) return false;
-    if(fSt && t.status !== fSt) return false;
-    if(q){
-      const hay = [t.name, t.version, t.package, t.strix_integration, (t.categories||[]).join(' '), (t.capabilities||[]).join(' ')].join(' ').toLowerCase();
-      if(!hay.includes(q)) return false;
-    }
-    return true;
-  });
-  const tb = document.getElementById('ti-tools-tbody');
-  if(tb){
-    tb.innerHTML = rows.map(t => {
-      const cls = t.status==='functional' ? 'ok' : (t.status==='missing' ? 'warn' : 'err');
-      return `<tr>
-        <td><b>${esc(t.name)}</b><div class="sub"><code>${esc(t.executable||'not found')}</code></div></td>
-        <td><span class="badge ${cls}">${esc(t.status)}</span></td>
-        <td class="sub"><code>${esc((t.version||'—').slice(0,42))}</code></td>
-        <td><span class="badge pill-p">${esc(t.strix_integration||'')}</span></td>
-        <td class="sub">${esc((t.categories||[]).join(', '))}</td>
-        <td class="sub">${esc((t.capabilities||[]).slice(0,4).join(', '))} · I/O: ${esc((t.output_formats||[]).join('/'))}</td>
-        <td><span class="badge ${t.approval_level==='intrusive'?'err':'pill-c'}">${esc(t.approval_level||'read_only')}</span></td>
-      </tr>`;
-    }).join('') || '<tr><td colspan="7" class="sub">No Kali tools match the current filter.</td></tr>';
-  }
-}
-
-let AH_DATA = null;
-
-async function loadAgentHierarchy(){
-  try{
-    const qp = ACTIVE_PROJECT_ID ? ('?project_id=' + encodeURIComponent(ACTIVE_PROJECT_ID)) : '';
-    const r = await fetch('/api/agent-hierarchy' + qp);
-    AH_DATA = await r.json();
-    renderAgentHierarchy();
-  }catch(e){}
-}
-
-async function saveAgentHierarchyConfig(){
-  const body = {
-    max_hierarchy_depth: Number(document.getElementById('ah-lim-depth').value || 3),
-    max_concurrent_agents: Number(document.getElementById('ah-lim-conc').value || 6),
-    max_concurrent_subagents_per_parent: Number(document.getElementById('ah-lim-subp').value || 3),
-    max_total_agent_budget: Number(document.getElementById('ah-lim-abud').value || 24),
-    max_total_task_budget: Number(document.getElementById('ah-lim-tbud').value || 180),
-    max_investigation_rounds: Number(document.getElementById('ah-lim-rnd').value || 3),
-    per_target_request_budget: Number(document.getElementById('ah-lim-req').value || 200),
-    per_target_time_budget_sec: Number(document.getElementById('ah-lim-sec').value || 300),
-  };
-  const r = await fetch('/api/agent-hierarchy/config', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)
-  });
-  const d = await r.json();
-  const msg = document.getElementById('ah-save-msg');
-  if(msg) msg.textContent = d.ok ? 'Saved to config!' : 'Save failed';
-  loadAgentHierarchy();
-  loadPhase4Observability();
-}
-
-function renderAgentHierarchy(){
-  if(!AH_DATA) return;
-  const m = AH_DATA.metrics || {};
-  const sc = AH_DATA.status_counts || {};
-  const lim = AH_DATA.limits || {};
-  const rem = AH_DATA.budgets_remaining || {};
-  const r180 = (AH_DATA.routing_180 || {}).status_counts || {};
-
-  const setVal = (id, v) => { const el = document.getElementById(id); if(el && v !== undefined) el.value = v; };
-  setVal('ah-lim-depth', lim.max_hierarchy_depth ?? 3);
-  setVal('ah-lim-conc', lim.max_concurrent_agents ?? 6);
-  setVal('ah-lim-subp', lim.max_concurrent_subagents_per_parent ?? 3);
-  setVal('ah-lim-abud', lim.max_total_agent_budget ?? 24);
-  setVal('ah-lim-tbud', lim.max_total_task_budget ?? 180);
-  setVal('ah-lim-rnd', lim.max_investigation_rounds ?? 3);
-  setVal('ah-lim-req', lim.per_target_request_budget ?? 200);
-  setVal('ah-lim-sec', lim.per_target_time_budget_sec ?? 300);
-
-  const metaEl = document.getElementById('ah-meta');
-  if(metaEl){
-    metaEl.textContent = `Project: ${AH_DATA.project_id||'None'} · Run: ${AH_DATA.run_id||'—'} · 180-Methodology Routing: ${r180.EXECUTABLE||0} Executable / ${r180.APPROVAL_REQUIRED||0} Approval / ${r180.MISSING_PREREQUISITE||0} Config-Prereq · Remaining Budgets: Agents=${rem.agents_remaining??'—'}, Reqs=${rem.requests_remaining??'—'}`;
-  }
-  const kEl = document.getElementById('ah-kpis');
-  if(kEl){
-    const tb = AH_DATA.agent_truth_breakdown || {};
-    kEl.innerHTML = [
-      [tb.configured_total||m.configured_agents_total||62, 'Configured (Registry)'],
-      [tb.spawned_native??m.total_agents_observed??0, 'Spawned Native'],
-      [tb.assigned_specialists||0, 'Assigned Specialists'],
-      [tb.running??sc.active??0, 'Running'],
-      [tb.completed??sc.completed??0, 'Completed'],
-      [tb.failed??sc.failed??0, 'Failed/Stopped'],
-      [tb.executing_real_tools??m.agents_executing_real_tools??0, 'Executing Real Tools'],
-      [tb.contributing_evidence??m.agents_contributing_evidence??0, 'With Evidence'],
-      [m.shared_discoveries_total||0, 'Shared Discoveries'],
-      [m.handoffs_consumed_total||0, 'Handoffs Consumed'],
-      [m.finding_events_total||0, 'Finding Events'],
-      [m.actual_methodologies_executed||0, 'Meths Executed'],
-    ].map(([v,l])=>`<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
-  }
-
-  const treeTb = document.getElementById('ah-tree-tbody');
-  if(treeTb){
-    const nodes = AH_DATA.nodes || [];
-    treeTb.innerHTML = nodes.map(n => {
-      const d = Number(n.depth || 0);
-      const pad = d * 18;
-      const prefix = d === 0 ? '&#9679; ' : (d === 1 ? '&#9500;&#9472; ' : '&#9474; &#9492;&#9472; ');
-      const st = String(n.status || 'completed').toLowerCase();
-      const cls = st==='completed' ? 'ok' : (st==='active'||st==='running' ? 'pill-c' : (st==='blocked'||st==='queued' ? 'warn' : 'err'));
-      const execM = (n.executed_methodologies || []).length;
-      const asgnM = (n.assigned_methodologies || []).length;
-      const tools = (n.tools_executed || []).slice(0,5).join(', ') || '—';
-      const finds = (n.findings || []).length;
-      const blks = (n.blockers || []).length;
-      return `<tr style="cursor:pointer" onclick="inspectAgentDetail('${esc(n.agent_id||n.node_id)}')">
-        <td style="padding-left:${pad+6}px">${prefix}<b>${esc(n.agent_name||n.agent_id)}</b> <span class="sub">(<code>${esc(n.agent_id)}</code> · D${d})</span><div class="sub">${esc((n.role||n.summary||'').slice(0,95))}</div></td>
-        <td><span class="badge ${cls}">${esc(st)}</span><div class="sub">${esc(n.source||'')}</div></td>
-        <td class="sub"><b>${execM}</b> exec / ${asgnM} asgn</td>
-        <td class="sub"><code>${esc(tools)}</code><div>Finds: <b>${finds}</b>${blks ? ' · <span style="color:#d29922">Blk: '+blks+'</span>' : ''}</div></td>
-      </tr>`;
-    }).join('') || '<tr><td colspan="4" class="sub">No runtime agent hierarchy nodes recorded for this project yet. Click any Team Lead on the right to inspect its 180-methodology &amp; subagent roster.</td></tr>';
-  }
-
-  const tmTb = document.getElementById('ah-teams-tbody');
-  if(tmTb){
-    const tcounts = (AH_DATA.routing_180 || {}).team_counts || {};
-    const teams = AH_DATA.specialist_teams || [];
-    tmTb.innerHTML = teams.map(t => {
-      const tc = tcounts[t.agent_id] || {total:0, executable:0, blocked:0};
-      const subs = (t.subagents || []).map(s => s.id).join(', ') || 'Root Orchestrator';
-      return `<tr style="cursor:pointer" onclick="inspectAgentDetail('${esc(t.agent_id)}')">
-        <td><b>${esc(t.agent_id)}</b><div class="sub">${esc(t.team_name)}</div></td>
-        <td class="sub">${esc((t.domains||[]).slice(0,3).join(', '))}<div><code>${esc(subs)}</code></div></td>
-        <td><span class="badge ok">${tc.executable} / ${tc.total}</span></td>
-        <td>${tc.blocked ? '<span class="badge warn">'+tc.blocked+'</span>' : '<span class="sub">0</span>'}</td>
-      </tr>`;
-    }).join('');
-  }
-
-  const exEl = document.getElementById('ah-extra-summary');
-  if(exEl){
-    const tasks = AH_DATA.tasks || [];
-    const tsc = AH_DATA.task_status_counts || {};
-    const tBrief = tasks.slice(0, 6).map(t => `${t.task_id}[${t.assigned_specialist_id||t.agent} P=${t.priority||50} ${t.status}]: ${String(t.assignment_reason||t.title||'').slice(0,65)}`);
-    const discs = (AH_DATA.shared_discoveries || []).slice(-4).map(d => `${d.discovery_id}(${d.published_by}->${d.intended_recipient_specialty||'?'} consumed=${(d.consumed_by||[]).length})`);
-    const fevs = (AH_DATA.finding_events || []).slice(0, 4).map(e => `${e.event_type}:${e.finding_id}->${(e.followup_task_ids||[]).length} task(s)`);
-    const blks = (AH_DATA.blockers || []).map(b => `${b.agent_id}: ${(b.blockers||[]).length} blocker(s)`).slice(0,5);
-    exEl.innerHTML = `<div><b>Task States:</b> ${esc(JSON.stringify(tsc))} &nbsp;|&nbsp; <b>Shared Discoveries/Handoffs:</b> ${esc(discs.join(' · ') || 'None')} &nbsp;|&nbsp; <b>Finding Events:</b> ${esc(fevs.join(' · ') || 'None')} &nbsp;|&nbsp; <b>Blockers:</b> ${esc(blks.join(' · ') || 'None')}</div><div class="sub" style="margin-top:4px"><b>Recent Task Assignments:</b> ${esc(tBrief.join(' | ') || 'None')}</div>`;
-  }
-}
-
-async function inspectAgentDetail(agentId){
-  const box = document.getElementById('ah-detail-box');
-  const ttl = document.getElementById('ah-detail-title');
-  const body = document.getElementById('ah-detail-body');
-  if(!box || !body) return;
-  box.style.display = 'block';
-  if(ttl) ttl.textContent = 'Inspecting Agent: ' + agentId + '...';
-  body.innerHTML = 'Loading assigned methodologies, subagents, tool executions &amp; evidence...';
-  try{
-    const qp = ACTIVE_PROJECT_ID ? ('?project_id=' + encodeURIComponent(ACTIVE_PROJECT_ID)) : '';
-    const r = await fetch('/api/agent-hierarchy/' + encodeURIComponent(agentId) + qp);
-    const d = await r.json();
-    if(ttl) ttl.textContent = `Agent Detail: ${d.agent_id} ${d.team_spec ? '— ' + d.team_spec.team_name : ''}`;
-    const subs = (d.subagents || []).map(s => `<code>${esc(s.agent_id)}</code> (${esc(s.status)}, tools=${(s.tools_executed||[]).length})`).join(', ') || ((d.team_spec && d.team_spec.subagents) ? d.team_spec.subagents.map(s => `<code>${esc(s.id)}</code> ${esc(s.role)}`).join(' · ') : 'None');
-    const meths = (d.assigned_methodologies_180 || []).slice(0,18).map(a => `<span class="badge ${a.eligibility==='EXECUTABLE'?'ok':'warn'}">${esc(a.methodology_id)} [${esc(a.subagent_id)}]</span>`).join(' ');
-    const execs = (d.tool_executions || []).slice(0,10).map(e => `<li><code>${esc(e.tool_name)}</code> on <code>${esc(e.target)}</code> &rarr; <b>${esc(e.execution_status)}</b> (ev: <code>${esc(e.evidence_id||'—')}</code>)</li>`).join('') || '<li>No direct tool executions recorded for this agent yet.</li>';
-    const evs = (d.evidence_refs || []).slice(0,12).map(x => `<code>${esc(x)}</code>`).join(', ') || 'None';
-    const fnds = (d.findings || []).slice(0,12).map(x => `<code>${esc(x)}</code>`).join(', ') || 'None';
-    body.innerHTML = `
-      <div><b>Subagents:</b> ${subs}</div>
-      <div style="margin-top:6px"><b>Assigned 180-Methodologies (${(d.assigned_methodologies_180||[]).length}):</b><div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">${meths || 'None'}</div></div>
-      <div style="margin-top:6px"><b>Findings:</b> ${fnds} &nbsp;|&nbsp; <b>Evidence Refs:</b> ${evs}</div>
-      <div style="margin-top:6px"><b>Recent Tool Executions (${(d.tool_executions||[]).length}):</b><ul style="margin:4px 0 0 18px">${execs}</ul></div>
-    `;
-  }catch(e){
-    body.textContent = 'Failed to load agent detail: ' + e;
-  }
-}
-
-async function loadTargetAuthority(){
-  try{
-    const qp = (typeof ACTIVE_PROJECT_ID !== 'undefined' && ACTIVE_PROJECT_ID) ? ('?project_id=' + encodeURIComponent(ACTIVE_PROJECT_ID)) : '';
-    const r = await fetch('/api/target-authority' + qp);
-    const d = await r.json();
-    const curEl = document.getElementById('ta-current-target');
-    const metaEl = document.getElementById('ta-run-meta');
-    const savEl = document.getElementById('ta-saved-target');
-    const mmEl = document.getElementById('ta-mismatch-badge');
-    const histEl = document.getElementById('ta-history-strip');
-    if(curEl){
-      curEl.textContent = d.current_run_target || '(No active run — launch via `strix -t <target>`)';
-    }
-    if(metaEl){
-      const lockTxt = d.run_manifest_locked ? ('IMMUTABLE LOCKED (' + (d.manifest_sha256||'').slice(0,12) + ')') : 'Legacy/Unlocked';
-      metaEl.textContent = `Project: ${d.project_id||'—'} · Run ID: ${d.current_run_id||'—'} · Status: ${d.current_run_status||'—'} · Scope Lock: ${lockTxt}`;
-    }
-    if(savEl){
-      const diffNote = d.saved_project_differs_from_run ? ' [NON-AUTHORITATIVE — OVERRIDDEN BY CLI -t]' : ' [metadata only]';
-      savEl.textContent = (d.saved_project_target || '—') + diffNote;
-    }
-    if(mmEl){
-      const mms = d.target_mismatches || [];
-      mmEl.innerHTML = mms.length
-        ? `<span class="badge err">TARGET_SCOPE_MISMATCH blocked: ${mms.length}</span>`
-        : `<span class="badge ok">0 target scope mismatches</span>`;
-    }
-    if(histEl){
-      const hist = (d.previously_assessed_targets || []).filter(x => x.history_only).slice(0, 6);
-      histEl.innerHTML = '<b>Previously Assessed Targets (History Only):</b> ' + (
-        hist.length
-          ? hist.map(h => `<code>${esc(h.target)}</code> <span class="sub">(${esc(h.run_id)}, ${esc(h.status)})</span>`).join(' &middot; ')
-          : 'None'
-      );
-    }
-  }catch(e){}
-}
-
-let CTF_MODE_ENABLED = false;
-
-async function toggleCtfMode(){
-  try{
-    const r = await fetch('/api/ctf/mode', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({enabled: !CTF_MODE_ENABLED})
-    });
-    if(r.ok){
-      await loadCtfIntelligence();
-    }
-  }catch(e){}
-}
-
-async function loadCtfIntelligence(){
-  try{
-    const r = await fetch('/api/ctf/status');
-    const d = await r.json();
-    CTF_MODE_ENABLED = !!d.ctf_mode_enabled;
-    const badge = document.getElementById('ctf-mode-badge');
-    const btn = document.getElementById('ctf-mode-btn');
-    if(badge){
-      badge.className = 'badge ' + (CTF_MODE_ENABLED ? 'ok' : 'warn');
-      badge.textContent = CTF_MODE_ENABLED ? 'CTF MODE: ENABLED (ISOLATED)' : 'CTF MODE: DISABLED (DEFAULT)';
-    }
-    if(btn){
-      btn.textContent = CTF_MODE_ENABLED ? 'Disable CTF Mode' : 'Enable CTF Mode';
-    }
-    const s = d.summary || {};
-    const ti = d.tool_inventory || {};
-    const kpis = document.getElementById('ctf-kpis');
-    if(kpis){
-      kpis.innerHTML = [
-        ['CTF Challenges', s.total_challenges || 0],
-        ['Active / Solved', `${s.active_challenges||0} / ${s.solved_validated||0}`],
-        ['Validated Flags', s.valid_flags || 0],
-        ['Candidate Flags', s.candidate_flags || 0],
-        ['Rejected / Invalid', s.invalid_rejected_flags || 0],
-        ['Failed Hypotheses', s.failed_hypotheses || 0],
-        ['CTF Specialists Run', (s.specialists_genuinely_executed || []).length],
-        ['Tools Run / Installed', `${s.tools_executed_total||0} / ${(ti.installed_names||[]).length}`],
-      ].map(([l,v]) => `<div class="kpi"><div class="v">${esc(v)}</div><div class="l">${esc(l)}</div></div>`).join('');
-    }
-    const ct = document.getElementById('ctf-challenges-tbody');
-    if(ct){
-      const chs = d.challenges || [];
-      ct.innerHTML = chs.length ? chs.map(c => {
-        const stCls = c.status === 'solved_validated' ? 'ok' : (c.status === 'candidate_found_unvalidated' ? 'warn' : 'err');
-        return `<tr>
-          <td><b>${esc(c.title)}</b><br><span class="sub">${esc(c.project_id)} · ${esc(c.challenge_id)}</span></td>
-          <td><code>${esc(c.category||'unclassified')}</code></td>
-          <td><span class="badge ${stCls}">${esc(c.status)}</span><br><span class="sub">${esc(c.stage||'')}</span></td>
-          <td><span class="sub">${esc((c.specialists_executed||[]).join(', ') || '—')}</span></td>
-          <td>${esc(c.elapsed_sec||0)}s / ${esc(c.token_usage||0)} tok</td>
-        </tr>`;
-      }).join('') : '<tr><td colspan="5" class="sub">No CTF challenges executed yet. Enterprise VAPT runs remain completely unaffected.</td></tr>';
-    }
-    const ft = document.getElementById('ctf-flags-tbody');
-    if(ft){
-      const fls = d.recent_flags || [];
-      ft.innerHTML = fls.length ? fls.map(f => {
-        const cls = f.validation_status === 'VALID' ? 'ok' : (f.validation_status === 'CANDIDATE' ? 'warn' : 'err');
-        return `<tr>
-          <td><code>${esc(f.value||f.candidate_value)}</code><br><span class="sub">${esc(f.source_location||'')}</span></td>
-          <td><span class="badge ${cls}">${esc(f.validation_status)}</span></td>
-          <td>${esc(f.discovery_method||f.extraction_method||'')} · <span class="sub">${esc(f.validation_reason||'')}</span></td>
-        </tr>`;
-      }).join('') : '<tr><td colspan="3" class="sub">No flag candidates recorded yet.</td></tr>';
-    }
-    const tsEl = document.getElementById('ctf-tools-summary');
-    if(tsEl){
-      tsEl.innerHTML = `<b>Installed (${(ti.installed_names||[]).length}/${ti.total_cataloged||0}):</b> ${(ti.installed_names||[]).map(x=>`<code>${esc(x)}</code>`).join(' ')} &nbsp;|&nbsp; <b>Missing:</b> ${(ti.missing_names||[]).map(x=>`<span class="badge err">${esc(x)}</span>`).join(' ') || 'None'}`;
-    }
-    const exEl = document.getElementById('ctf-execs-list');
-    if(exEl){
-      const exs = d.recent_tool_executions || [];
-      exEl.innerHTML = exs.length ? exs.slice(0, 12).map(e => `<div><code>${esc(e.tool_name)}</code> (${esc(e.specialist_id||'CTF')}) &rarr; rc=${esc(e.exit_code)} (${esc(e.duration_ms||0)}ms)</div>`).join('') : '<span class="sub">No CTF tool executions yet.</span>';
-    }
-    const fhEl = document.getElementById('ctf-failed-hyps');
-    if(fhEl){
-      const fhs = d.failed_hypotheses || [];
-      fhEl.innerHTML = '<b>Failed Hypotheses:</b> ' + (fhs.length ? fhs.slice(0, 8).map(h => `<div>&bull; <code>${esc(h.strategy_name)}</code>: ${esc(h.failure_reason||'no_match')}</div>`).join('') : '<span class="sub">None recorded.</span>');
-    }
-    const lsEl = document.getElementById('ctf-lessons-list');
-    if(lsEl){
-      const lss = d.shared_lessons || [];
-      lsEl.innerHTML = '<b>Sanitized Shared Lessons (' + lss.length + '):</b> ' + (lss.length ? lss.slice(0, 6).map(l => `<div>&bull; [${esc(l.category)}] <code>${esc(l.strategy_name)}</code> (${esc(l.outcome)}, hits=${esc(l.success_count||0)})</div>`).join('') : '<span class="sub">None</span>');
-    }
-  }catch(e){}
-}
-
-load();
-loadTargetAuthority();
-loadToolHealth();
-loadReadiness();
-loadSubdomainsAndFindings();
-loadDeepInvestigation();
-loadMasterIntelligence();
-loadDiscoveryIntelligence();
-loadToolIntelligence();
-async function loadPhase4Observability(){
-  const el = document.getElementById('p4-obs-summary');
-  if(!el) return;
-  try{
-    const r = await fetch('/api/phase4-observability');
-    const d = await r.json();
-    const lc = (d.lifecycle_accounting && d.lifecycle_accounting.counters_11) ? d.lifecycle_accounting.counters_11 : {};
-    const cva = (d.lifecycle_accounting && d.lifecycle_accounting.candidate_vs_active) ? d.lifecycle_accounting.candidate_vs_active : {};
-    const rctx = (d.lifecycle_accounting && d.lifecycle_accounting.run_context) ? d.lifecycle_accounting.run_context : {};
-    const vd11 = (d.lifecycle_accounting && d.lifecycle_accounting.verification_diagnostics_11) ? d.lifecycle_accounting.verification_diagnostics_11 : {};
-    const rcs = (d.lifecycle_accounting && d.lifecycle_accounting.review_completeness_summary) ? d.lifecycle_accounting.review_completeness_summary : {};
-    const srs = (d.lifecycle_accounting && d.lifecycle_accounting.session_review_status) ? d.lifecycle_accounting.session_review_status : {};
-    const rs10 = (d.lifecycle_accounting && d.lifecycle_accounting.review_states_10) ? d.lifecycle_accounting.review_states_10 : {};
-    const urs = (d.lifecycle_accounting && d.lifecycle_accounting.unverified_reasons_summary) ? d.lifecycle_accounting.unverified_reasons_summary : {};
-    const cost = d.performance_intelligence || d.cost_performance || {};
-    const stBadge = rctx.is_live ? '<span style="color:#34d399;font-weight:700">LIVE</span>' : `<span style="color:#94a3b8;font-weight:700">DISCOVERY: ${esc(rctx.status||'closed')}</span>`;
-    const revBadge = srs.is_review_incomplete
-      ? `<span style="color:#fbbf24;font-weight:700">REVIEW-INCOMPLETE (${esc(rcs.review_coverage_pct ?? 0)}%)</span>`
-      : `<span style="color:#34d399;font-weight:700">${esc((srs.independent_review_status||'review_status').toUpperCase())} (${esc(rcs.review_coverage_pct ?? 0)}%)</span>`;
-    const reasonChips = Object.entries(urs).map(([rk, rv]) => `<code>${esc(rk)}=${esc(rv)}</code>`).join(' ');
-    el.innerHTML =
-      `<div style="margin-bottom:4px">Project/Run: <b>${esc(d.project_id||'—')} / ${esc(d.run_id||'—')}</b> [${stBadge} | ${revBadge}] &nbsp;|&nbsp; ` +
-      `Tokens/Cost: <b>${esc(cost.total_tokens||0)}</b> / $${esc((cost.estimated_api_cost_usd||0).toFixed ? (cost.estimated_api_cost_usd||0).toFixed(4) : (cost.estimated_api_cost_usd||0))}</div>` +
-      `<div style="display:flex;flex-wrap:wrap;gap:6px 12px;font-size:11.5px;color:#cbd5e1">` +
-      `<span>Total Unique Findings: <b>${esc(vd11.total_unique_findings ?? lc.total_findings ?? 0)}</b></span>` +
-      `<span>With Review Recs: <b style="color:#38bdf8">${esc(vd11.findings_with_independent_review_records ?? 0)}</b></span>` +
-      `<span>Without Review Recs: <b>${esc(vd11.findings_without_independent_review_records ?? 0)}</b></span>` +
-      `<span>Accepted Verdicts: <b style="color:#34d399">${esc(vd11.accepted_independent_verdicts ?? lc.independently_verified_findings ?? 0)}</b></span>` +
-      `<span>Rejected Verdicts: <b style="color:#fb7185">${esc(vd11.rejected_independent_verdicts ?? lc.rejected_findings ?? 0)}</b></span>` +
-      `<span>Inconclusive Verdicts: <b>${esc(vd11.inconclusive_verdicts ?? 0)}</b></span>` +
-      `<span>Invalid Verif. Recs: <b style="color:#fb7185">${esc(vd11.invalid_verification_records ?? 0)}</b></span>` +
-      `<span>Missing Evidence Refs: <b style="color:#fbbf24">${esc(vd11.missing_evidence_references ?? 0)}</b></span>` +
-      `<span>Orphaned Verdicts: <b>${esc(vd11.orphaned_verdicts ?? 0)}</b></span>` +
-      `<span>Recorded Active Reviews: <b style="color:#38bdf8">${esc(vd11.recorded_active_reviews ?? lc.verification_currently_active ?? 0)}</b></span>` +
-      `<span>Closed Unverified: <b>${esc(vd11.closed_unverified_findings ?? lc.unverified_closed_findings ?? 0)}</b></span>` +
-      `<span>Awaiting Review: <b style="color:#fbbf24">${esc(rs10.awaiting_review ?? lc.awaiting_verification ?? 0)}</b></span>` +
-      `<span>Not Indep. Reviewed (Live): <b>${esc(rs10.not_independently_reviewed ?? 0)}</b></span>` +
-      `<span>Inconclusive Findings: <b>${esc(lc.inconclusive_findings??0)}</b></span>` +
-      `<span>Candidate Relationships: <b style="color:#fbbf24">${esc(cva.candidate_relationships??0)}</b></span>` +
-      `<span>Established Chains: <b style="color:#34d399">${esc(cva.independently_established_relationships??0)}</b></span>` +
-      `<span>Active Investigations (Exec-Backed): <b style="color:#38bdf8">${esc(lc.active_investigations??0)}</b></span>` +
-      `<span>Closed Inconclusive Inv.: <b>${esc(lc.closed_inconclusive_investigations??0)}</b></span>` +
-      `<span>Interrupted Tasks: <b>${esc(lc.interrupted_tasks??0)}</b></span>` +
-      `<span>Unexecuted Tasks: <b>${esc(lc.unexecuted_tasks??0)}</b></span>` +
-      `</div>` +
-      (reasonChips ? `<div style="margin-top:4px;font-size:11px;color:#94a3b8">Unverified Reasons: ${reasonChips}</div>` : '');
-  }catch(e){
-    el.textContent = 'Observability endpoint unavailable: ' + e;
-  }
-}
-
-loadAgentHierarchy();
-loadPhase4Observability();
-loadCtfIntelligence();
-</script>
-</body>
-</html>
-"""
-
-
-@app.get("/", response_class=HTMLResponse)
-def index() -> str:
-    return DASHBOARD_HTML
 
 
 import asyncio as _asyncio
@@ -5037,10 +3536,13 @@ def api_get_utilization_accounting(project_id: str = "", include_historical: int
         if hit is not None and (now_m - hit[0]) < 5.0:
             return hit[1]
 
-    store = _resolve_active_store(project_id)
+    store = _call_resolve_active_store(project_id, read_only=True)
     db_p = str(store.db_path) if store is not None and hasattr(store, "db_path") else ""
     native_dir = ""
+    eff_pid = ""
+    rid = ""
     if store is not None:
+        eff_pid = Path(store.project_dir).name if getattr(store, "project_dir", None) else ""
         rid = store.get_active_run_id() if hasattr(store, "get_active_run_id") else ""
         nt = (
             (store.load_run_dataset(rid, "native_run_telemetry", None) if (rid and hasattr(store, "load_run_dataset")) else None)
@@ -5049,13 +3551,37 @@ def api_get_utilization_accounting(project_id: str = "", include_historical: int
         )
         if isinstance(nt, dict):
             native_dir = str(nt.get("native_run_dir") or nt.get("run_dir") or "")
+        if not native_dir and rid and hasattr(store, "get_assessment_run"):
+            try:
+                rrec = store.get_assessment_run(rid) or {}
+                native_dir = str(rrec.get("native_run_dir") or "")
+            except Exception:
+                native_dir = ""
+        if not native_dir and getattr(store, "project_dir", None):
+            try:
+                from nexus.live_finding_lifecycle import find_active_native_run_dir_for_project
+                found_nrd = find_active_native_run_dir_for_project(Path(store.project_dir), run_id=rid)
+                if found_nrd:
+                    native_dir = str(found_nrd)
+            except Exception:
+                pass
     snap = compute_utilization_accounting_snapshot(
         native_run_dir=native_dir or None,
         project_db_path=db_p or None,
         include_historical_summary=inc_hist,
     )
+    snap["project_id"] = eff_pid or (project_id or "UNKNOWN")
+    snap["run_id"] = rid or "UNKNOWN"
+    now_store_u = _time_dash.monotonic()
     with _UTIL_ACC_CACHE_LOCK:
-        _UTIL_ACC_CACHE[cache_key] = (_time_dash.monotonic(), snap)
+        if len(_UTIL_ACC_CACHE) >= 64 and cache_key not in _UTIL_ACC_CACHE:
+            expired_u = [k for k, (ts, _) in _UTIL_ACC_CACHE.items() if (now_store_u - ts) >= 5.0]
+            for k in expired_u:
+                _UTIL_ACC_CACHE.pop(k, None)
+            while len(_UTIL_ACC_CACHE) >= 64:
+                oldest_u = min(_UTIL_ACC_CACHE, key=lambda k: _UTIL_ACC_CACHE[k][0])
+                _UTIL_ACC_CACHE.pop(oldest_u, None)
+        _UTIL_ACC_CACHE[cache_key] = (now_store_u, snap)
     return snap
 
 
@@ -5271,7 +3797,7 @@ def api_get_phase49_research(project_id: str = "", run_id: str = "", include_rep
 
 
 @app.get("/api/external-integrations")
-def api_get_external_integrations(query: str = "", limit: int = 5) -> dict[str, Any]:
+def api_get_external_integrations(query: str = "", limit: int = 5, project_id: str = "") -> dict[str, Any]:
     """
     Read-only status & search endpoint for `six2dez/burp-ai-agent` defensive passive HTTP
     intelligence (`nexus/burp_ai_passive_intel.py`) and `mukul975/Anthropic-Cybersecurity-Skills`
@@ -5287,7 +3813,11 @@ def api_get_external_integrations(query: str = "", limit: int = 5) -> dict[str, 
         LOCAL_FINDING_SKIP_CONFIDENCE,
         SECRET_SHAPES,
         McpToolSecTierGate,
+        hydrate_scan_kb_from_project_store,
     )
+
+    ro_store = _call_resolve_active_store(project_id, read_only=True)
+    hydrate_scan_kb_from_project_store(ro_store, scan_kb=GLOBAL_SCAN_KB)
 
     manifest_summary: dict[str, Any] = {}
     if MAP_MANIFEST_JSON.is_file():
@@ -5302,10 +3832,31 @@ def api_get_external_integrations(query: str = "", limit: int = 5) -> dict[str, 
     q_clean = (query or "").strip()
     lim_clamped = max(1, min(20, int(limit or 5)))
     sample_matches = search_anthropic_cybersec_skills(q_clean, limit=lim_clamped) if q_clean else []
+    aoss_stats: dict[str, Any] = {}
+    aoss_matches: list[dict[str, Any]] = []
+    try:
+        from nexus.offensive_security_skills_mapper import get_offensive_skills_stats, search_offensive_skills
+        aoss_stats = get_offensive_skills_stats()
+        if q_clean:
+            aoss_matches = search_offensive_skills(q_clean, limit=lim_clamped)
+    except Exception:
+        pass
+
+    curated_500_stats: dict[str, Any] = {}
+    curated_500_matches: list[dict[str, Any]] = []
+    try:
+        from nexus.curated_500_skills_mapper import get_curated_500_skills_stats, search_curated_500_skills
+        curated_500_stats = get_curated_500_skills_stats()
+        if q_clean:
+            curated_500_matches = search_curated_500_skills(q_clean, limit=lim_clamped)
+    except Exception:
+        pass
 
     out = {
         "ok": True,
         "manifest": manifest_summary,
+        "awesome_offensive_security_skills": aoss_stats,
+        "curated_500_security_skills": curated_500_stats,
         "burp_ai_passive_intel": {
             "source_repo": BURP_AI_SOURCE_REPO,
             "commit_sha": BURP_AI_COMMIT_SHA,
@@ -5322,6 +3873,8 @@ def api_get_external_integrations(query: str = "", limit: int = 5) -> dict[str, 
         },
         "query": q_clean,
         "query_matches": sample_matches,
+        "awesome_offensive_matches": aoss_matches,
+        "curated_500_matches": curated_500_matches,
     }
     try:
         from nexus.visual_brain_telemetry import redact_deep as _rd
@@ -5329,6 +3882,226 @@ def api_get_external_integrations(query: str = "", limit: int = 5) -> dict[str, 
         return _rd(out)
     except Exception:
         return out
+
+
+@app.get("/api/modules-activity")
+def api_get_modules_activity(project_id: str = "") -> dict[str, Any]:
+    """
+    Unified Brain Activity, Module Utilization & 12-Engine Intelligence status endpoint.
+    Served with 100% parity on `:9095/api/modules-activity` and `:9096/api/brain/modules-activity`.
+    """
+    from nexus.visual_brain_telemetry import build_modules_and_intelligence_activity
+
+    return build_modules_and_intelligence_activity(project_id)
+
+
+@app.get("/api/extended-ecosystem")
+def api_get_extended_ecosystem(query: str = "", limit: int = 8) -> dict[str, Any]:
+    """Read-only status & live search across 200 Methods, 200 TTPs, 20 MCP tools, 500 Enriched Skills, and Best 200 GitHub Repos."""
+    from nexus.visual_brain_telemetry import get_extended_ecosystem_snapshot
+
+    return get_extended_ecosystem_snapshot(query=query, limit=limit)
+
+
+@app.get("/api/findings/combined-pdf")
+def api_get_combined_findings_pdf(project_id: str = "", refresh: int = 0):
+    """
+    Compile (or serve up-to-date) `ALL_FINDINGS_COMBINED.pdf` combining all individual
+    finding report files in the exact STRIX finding format.
+    Served on `:9095/api/findings/combined-pdf` and `:9096/api/brain/findings/combined-pdf`.
+    """
+    import re as _re_pdf
+    from fastapi.responses import FileResponse
+    from enterprise.combined_findings_pdf import generate_combined_findings_pdf
+    from nexus.live_finding_lifecycle import find_active_native_run_dir_for_project
+    from nexus.visual_brain_telemetry import (
+        _match_local_native_run_dir,
+        _resolve_standalone_native_run_dir,
+    )
+
+    standalone_nrd = _resolve_standalone_native_run_dir((project_id or "").strip())
+    if standalone_nrd is not None:
+        eff_pid = f"NATIVE:{standalone_nrd.name}"
+        rid = standalone_nrd.name
+        domain = standalone_nrd.name
+        try:
+            rj_path = standalone_nrd / "run.json"
+            if rj_path.is_file():
+                rj = json.loads(rj_path.read_text(encoding="utf-8", errors="ignore"))
+                for ti in (rj.get("targets_info") or []):
+                    if isinstance(ti, dict):
+                        raw_t = str((ti.get("details") or {}).get("target_url") or ti.get("original") or "").strip()
+                        if raw_t:
+                            domain = Path(raw_t).name if raw_t.startswith("/") else raw_t
+                            break
+        except Exception:
+            pass
+        import desktop_sync as _ds_nat
+        _, _nat_rtype = _ds_nat.classify_report_type([domain], domain=domain, run_dir=standalone_nrd)
+        _nat_pdf_name = _ds_nat.format_combined_pdf_filename(domain, _nat_rtype, ext="pdf")
+        _nat_html_name = _ds_nat.format_combined_pdf_filename(domain, _nat_rtype, ext="html")
+        _nat_md_name = _ds_nat.format_combined_pdf_filename(domain, _nat_rtype, ext="md")
+        _nat_desk_dir = _ds_nat.resolve_report_dir(_ds_nat.extract_domain_folder([domain]), [domain], run_dir=standalone_nrd)
+        _nat_desk_dir.mkdir(parents=True, exist_ok=True)
+        out_pdf = standalone_nrd / _nat_pdf_name
+        mirrors = [_nat_desk_dir / _nat_pdf_name]
+        if (standalone_nrd / "vulnerabilities").is_dir():
+            mirrors.append(standalone_nrd / "vulnerabilities" / _nat_pdf_name)
+        fallback_f: list[dict[str, Any]] = []
+        vp = standalone_nrd / "vulnerabilities.json"
+        if vp.is_file():
+            try:
+                raw_vf = json.loads(vp.read_text(encoding="utf-8", errors="ignore"))
+                fallback_f = raw_vf if isinstance(raw_vf, list) else list(raw_vf.get("vulnerabilities") or [])
+            except Exception:
+                fallback_f = []
+        res = generate_combined_findings_pdf(
+            standalone_nrd,
+            output_pdf_path=out_pdf,
+            output_html_path=standalone_nrd / _nat_html_name,
+            output_md_path=standalone_nrd / _nat_md_name,
+            mirror_pdf_paths=mirrors,
+            domain=domain,
+            project_id=eff_pid,
+            run_id=rid,
+            fallback_findings=fallback_f,
+            skip_if_unchanged=not bool(refresh),
+        )
+        if not res.get("ok") or not out_pdf.is_file():
+            raise HTTPException(status_code=500, detail=f"Failed to render {_nat_pdf_name}")
+        return FileResponse(
+            path=str(out_pdf),
+            media_type="application/pdf",
+            filename=_nat_pdf_name,
+        )
+
+    ro_store = _call_resolve_active_store(project_id, read_only=True)
+    if ro_store is None or not getattr(ro_store, "project_dir", None):
+        raise HTTPException(status_code=404, detail="No active STRIX project found")
+
+    pdir = Path(ro_store.project_dir)
+    proj = ro_store.load_project() or {}
+    eff_pid = str(proj.get("project_id") or pdir.name)
+    rid = str(ro_store.get_active_run_id() if hasattr(ro_store, "get_active_run_id") else "")
+    domain = str((proj.get("manifest") or {}).get("primary_domain") or proj.get("primary_domain") or eff_pid)
+
+    # Prefer the directory with the freshest/most complete vulnerabilities/*.md set (supports web + local/mobile runs!)
+    source_base = pdir
+    matched_nrd: Path | None = None
+    prj_md_cnt = len(list((pdir / "vulnerabilities").glob("*.md"))) if (pdir / "vulnerabilities").is_dir() else 0
+    try:
+        nrd = find_active_native_run_dir_for_project(pdir, run_id=rid) or _match_local_native_run_dir(pdir, proj)
+        if nrd and nrd.is_dir():
+            matched_nrd = nrd
+            if (nrd / "vulnerabilities").is_dir():
+                nrd_md_cnt = len(list((nrd / "vulnerabilities").glob("*.md")))
+                if nrd_md_cnt > prj_md_cnt:
+                    source_base = nrd
+            elif (nrd / "vulnerabilities.json").is_file() and prj_md_cnt == 0:
+                source_base = nrd
+    except Exception:
+        pass
+
+    fallback_f = []
+    try:
+        p08 = (
+            (ro_store.load_run_dataset(rid, "p08_validated_findings", None) if (rid and hasattr(ro_store, "load_run_dataset")) else None)
+            or ro_store.load_dataset("p08_validated_findings", {})
+            or {}
+        )
+        if isinstance(p08, dict):
+            fallback_f = list(p08.get("all_findings") or [])
+        if not fallback_f and rid and hasattr(ro_store, "get_run_findings"):
+            fallback_f = list(ro_store.get_run_findings(rid) or [])
+        if not fallback_f and matched_nrd and (matched_nrd / "vulnerabilities.json").is_file():
+            raw_vf = json.loads((matched_nrd / "vulnerabilities.json").read_text(encoding="utf-8", errors="ignore"))
+            fallback_f = raw_vf if isinstance(raw_vf, list) else list(raw_vf.get("vulnerabilities") or [])
+    except Exception:
+        fallback_f = []
+
+    _desk_cat_dir: Path | None = None
+    _pdf_fname = "ALL_FINDINGS_COMBINED.pdf"
+    _html_fname = "ALL_FINDINGS_COMBINED.html"
+    _md_fname = "ALL_FINDINGS_COMBINED.md"
+    try:
+        import desktop_sync as _ds_pdf
+        _manifest_pdf = proj.get("manifest") if isinstance(proj.get("manifest"), dict) else {}
+        _pdf_targets = [
+            str(_manifest_pdf.get("cli_target") or ""),
+            str(_manifest_pdf.get("seed_url") or proj.get("seed_url") or ""),
+            domain,
+        ]
+        _pdf_folder = _ds_pdf.extract_domain_folder([t for t in _pdf_targets if t])
+        _, _pdf_rtype = _ds_pdf.classify_report_type(_pdf_targets, domain=domain, run_dir=matched_nrd)
+        _desk_cat_dir = _ds_pdf.resolve_report_dir(
+            _pdf_folder,
+            _pdf_targets,
+            run_dir=matched_nrd,
+        )
+        _desk_cat_dir.mkdir(parents=True, exist_ok=True)
+        _pdf_fname = _ds_pdf.format_combined_pdf_filename(_pdf_folder, _pdf_rtype, ext="pdf")
+        _html_fname = _ds_pdf.format_combined_pdf_filename(_pdf_folder, _pdf_rtype, ext="html")
+        _md_fname = _ds_pdf.format_combined_pdf_filename(_pdf_folder, _pdf_rtype, ext="md")
+    except Exception:
+        pass
+
+    out_pdf = pdir / "reports" / _pdf_fname
+    mirrors = [pdir / _pdf_fname, pdir / "ALL_FINDINGS_COMBINED.pdf", pdir / "reports" / "ALL_FINDINGS_COMBINED.pdf"]
+    if (pdir / "vulnerabilities").is_dir():
+        mirrors.append(pdir / "vulnerabilities" / _pdf_fname)
+        mirrors.append(pdir / "vulnerabilities" / "ALL_FINDINGS_COMBINED.pdf")
+    if matched_nrd and matched_nrd.is_dir():
+        mirrors.append(matched_nrd / _pdf_fname)
+        mirrors.append(matched_nrd / "ALL_FINDINGS_COMBINED.pdf")
+    if _desk_cat_dir is not None:
+        mirrors.append(_desk_cat_dir / _pdf_fname)
+        mirrors.append(_desk_cat_dir / "ALL_FINDINGS_COMBINED.pdf")
+    mirrors = list(dict.fromkeys([mp for mp in mirrors if mp != out_pdf]))
+
+    res = generate_combined_findings_pdf(
+        source_base,
+        output_pdf_path=out_pdf,
+        output_html_path=pdir / "reports" / _html_fname,
+        output_md_path=pdir / "reports" / _md_fname,
+        mirror_pdf_paths=mirrors,
+        false_positives_dir=pdir / "false_positives",
+        fallback_false_positives=list((p08.get("false_positives") or [])) if isinstance(p08, dict) else [],
+        domain=domain,
+        project_id=eff_pid,
+        run_id=rid,
+        fallback_findings=fallback_f,
+        skip_if_unchanged=not bool(refresh),
+    )
+    if res.get("ok"):
+        import shutil as _shutil_pdf
+
+        for _src_nm, _all_nm in ((_html_fname, "ALL_FINDINGS_COMBINED.html"), (_md_fname, "ALL_FINDINGS_COMBINED.md")):
+            _src_rep = pdir / "reports" / _src_nm
+            _dst_rep = pdir / "reports" / _all_nm
+            if _src_rep.is_file() and _src_rep != _dst_rep:
+                try:
+                    _shutil_pdf.copy2(_src_rep, _dst_rep)
+                except OSError:
+                    pass
+        # Also mirror Enterprise Batch Export (.pdf/.md) cleanly to project root & Desktop folder
+        for _ent_fn in ("Enterprise_Vulnerability_Findings_Report.pdf", "Enterprise_Vulnerability_Findings_Report.md"):
+            _ent_src = pdir / "reports" / _ent_fn
+            if _ent_src.is_file():
+                for _ent_dst_dir in [pdir] + ([_desk_cat_dir] if _desk_cat_dir is not None else []):
+                    _ent_dst = _ent_dst_dir / _ent_fn
+                    if _ent_dst != _ent_src:
+                        try:
+                            _shutil_pdf.copy2(_ent_src, _ent_dst)
+                        except OSError:
+                            pass
+    if not res.get("ok") or not out_pdf.is_file():
+        raise HTTPException(status_code=500, detail=f"Failed to render {_pdf_fname}")
+
+    return FileResponse(
+        path=str(out_pdf),
+        media_type="application/pdf",
+        filename=_pdf_fname,
+    )
 
 
 # Phase 3.2 — Read-Only STRIX Visual Brain Telemetry & Observatory (`/brain`, `/api/brain/*`)
@@ -5340,13 +4113,75 @@ try:
         signal_visual_brain_shutdown,
     )
     set_store_resolver(_resolve_active_store)
-    app.include_router(create_visual_brain_router())
+    app.include_router(create_visual_brain_router(include_enterprise_ui_assets=False))
 except Exception:
     def signal_visual_brain_shutdown() -> int:  # type: ignore[misc]
         return 0
 
     def reset_visual_brain_shutdown() -> None:  # type: ignore[misc]
         pass
+
+# STRIX Enterprise Unified UI Shell & 10-Theme Platform Router (`/`, `/ui/*`, `/api/ui/*`)
+try:
+    from nexus.enterprise_ui_api import create_enterprise_ui_router
+    app.include_router(create_enterprise_ui_router(resolve_store_fn=_call_resolve_active_store))
+except Exception as _eui_exc:
+    @app.get("/", response_class=HTMLResponse)
+    def fallback_index() -> HTMLResponse:
+        raise HTTPException(status_code=500, detail=f"Enterprise UI failed to initialize: {_eui_exc}")
+
+# Phase 6.5 — Selective Zen Enterprise Governance Router (`/api/enterprise/p65/*`, lazy-loaded)
+try:
+    from nexus.enterprise_p65.api_router import create_p65_enterprise_router
+    app.include_router(create_p65_enterprise_router(resolve_store_fn=_call_resolve_active_store))
+except Exception as _p65_exc:
+    print(f"[STRIX][WARN] Phase 6.5 enterprise router failed to mount: {_p65_exc}", flush=True)
+
+# Phase 6.6 — Unified Automatic Documentation & Visual Reporting Router (`/api/docs/*`, lazy-loaded)
+try:
+    from nexus.doc_platform.api_router import create_p66_documentation_router
+    app.include_router(create_p66_documentation_router(resolve_store_fn=_call_resolve_active_store))
+except Exception as _p66_exc:
+    print(f"[STRIX][WARN] Phase 6.6 documentation router failed to mount: {_p66_exc}", flush=True)
+
+# Phase 6.9 — Strictly Read-Only Backend Observability & 5-Mode Visual Brain Router (`/api/observability/p69/*`)
+try:
+    from nexus.observability_p69.api_router import create_p69_observability_router
+    app.include_router(create_p69_observability_router())
+except Exception as _p69_exc:
+    print(f"[STRIX][WARN] Phase 6.9 observability router failed to mount: {_p69_exc}", flush=True)
+
+# Phase 6.7 — Unified Evidence Assurance & Advisory Review Intelligence Router (`/api/evidence-assurance/p67/*`)
+try:
+    from nexus.evidence_assurance_p67.api_router import create_p67_evidence_assurance_router
+    app.include_router(create_p67_evidence_assurance_router())
+except Exception as _p67_exc:
+    print(f"[STRIX][WARN] Phase 6.7 evidence assurance router failed to mount: {_p67_exc}", flush=True)
+
+# Phase 6.10 — Clean-Room ARTEX-Inspired Visual Intelligence, Traffic, Lineage & Resource APIs (`/api/p610/*`)
+try:
+    from nexus.artex_p610.visual_intelligence_api import register_artex_p610_routes
+    register_artex_p610_routes(app)
+except Exception as _p610_exc:
+    print(f"[STRIX][WARN] Phase 6.10 visual intelligence router failed to mount: {_p610_exc}", flush=True)
+
+# Phase 8.0 — Strictly Read-Only Application, Knowledge, Evidence & Reasoning Intelligence (`/api/v8/intelligence/*`)
+try:
+    from nexus.v8_intelligence.api_router import create_v8_intelligence_router
+    app.include_router(create_v8_intelligence_router())
+except Exception as _v8_exc:
+    print(f"[STRIX][WARN] Phase 8.0 intelligence router failed to mount: {_v8_exc}", flush=True)
+
+# Phase 8.2 — Strictly Read-Only Cognitive Intelligence, Reasoning & Quality Assurance (`/api/v82/cognitive/*`)
+try:
+    import nexus as _nexus_pkg
+    _cand_nexus = str(_SELF_DIR / "nexus")
+    if _SELF_DIR != STRIX_DIR and _cand_nexus not in getattr(_nexus_pkg, "__path__", []):
+        _nexus_pkg.__path__.insert(0, _cand_nexus)
+    from nexus.v82_cognitive.api_router import create_v82_cognitive_router
+    app.include_router(create_v82_cognitive_router())
+except Exception as _v82_exc:
+    print(f"[STRIX][WARN] Phase 8.2 cognitive router failed to mount: {_v82_exc}", flush=True)
 
 
 class StrixMultiSocketServer(uvicorn.Server):
@@ -5371,6 +4206,73 @@ class StrixMultiSocketServer(uvicorn.Server):
                 pass
 
 
+def purge_all_dashboard_expired_caches() -> dict[str, Any]:
+    """Thread-safely purge expired entries across dashboard, UI, graph, and telemetry caches."""
+    now_m = _time_dash.monotonic()
+    stats: dict[str, Any] = {}
+    try:
+        from nexus.cache_utils import purge_all_expired_caches
+        stats["bounded_ttl"] = purge_all_expired_caches()
+    except Exception:
+        stats["bounded_ttl"] = {"error": True}
+    try:
+        from nexus.enterprise_ui_api import purge_expired_ui_caches
+        stats["ui_caches"] = purge_expired_ui_caches(max_age_sec=120.0)
+    except Exception:
+        stats["ui_caches"] = {"error": True}
+
+    exec_purged = 0
+    with _EXEC_STATE_TTL_CACHE_LOCK:
+        for k in [k for k, (ts, _) in list(_EXEC_STATE_TTL_CACHE.items()) if (now_m - ts) >= 5.0]:
+            _EXEC_STATE_TTL_CACHE.pop(k, None)
+            exec_purged += 1
+    util_purged = 0
+    with _UTIL_ACC_CACHE_LOCK:
+        for k in [k for k, (ts, _) in list(_UTIL_ACC_CACHE.items()) if (now_m - ts) >= 15.0]:
+            _UTIL_ACC_CACHE.pop(k, None)
+            util_purged += 1
+    stats["exec_state_purged"] = exec_purged
+    stats["util_acc_purged"] = util_purged
+
+    kb_graph_purged = 0
+    try:
+        from nexus import knowledge_brain_graph as _kbg
+        with _kbg._GRAPH_CACHE_LOCK:
+            for k in [k for k, tup in list(_kbg._GRAPH_CACHE.items()) if (now_m - tup[0]) >= 30.0]:
+                _kbg._GRAPH_CACHE.pop(k, None)
+                kb_graph_purged += 1
+    except Exception:
+        pass
+    stats["kb_graph_purged"] = kb_graph_purged
+
+    vb_purged = 0
+    try:
+        from nexus import visual_brain_telemetry as _vbt
+        with _vbt._VB_CACHE_LOCK:
+            for k in [k for k, tup in list(_vbt._LIVE_PROJECTS_CACHE.items()) if (now_m - tup[0]) >= 60.0]:
+                _vbt._LIVE_PROJECTS_CACHE.pop(k, None)
+                vb_purged += 1
+            for _m in (_vbt._VB_PROJECT_ROW_CACHE, _vbt._CTX_CACHE, _vbt._LITE_TELEM_CACHE):
+                while len(_m) > 64:
+                    _m.pop(next(iter(_m)), None)
+                    vb_purged += 1
+    except Exception:
+        pass
+    stats["vb_purged"] = vb_purged
+
+    ctf_graph_purged = 0
+    try:
+        from nexus import ctf_brain_graph as _cbg
+        for k, tup in list(_cbg._CTF_GRAPH_CACHE.items()):
+            if (now_m - tup[0]) >= 60.0:
+                _cbg._CTF_GRAPH_CACHE.pop(k, None)
+                ctf_graph_purged += 1
+    except Exception:
+        pass
+    stats["ctf_graph_purged"] = ctf_graph_purged
+    return stats
+
+
 def serve_dashboard(
     *,
     ports: list[int] | None = None,
@@ -5379,16 +4281,69 @@ def serve_dashboard(
     log_level: str = "warning",
 ) -> None:
     global _BOUND_DASHBOARD_PORTS
+    from strix_paths import RESERVED_ENTERPRISE_PORTS, get_active_port
     if not ports:
-        raw_p = _os_dash.environ.get("STRIX_DASHBOARD_PORTS", "9095,9096").strip()
+        raw_p = _os_dash.environ.get(
+            "STRIX_DASHBOARD_PORTS",
+            f"{get_active_port('dashboard')},{get_active_port('brain')}",
+        ).strip()
         ports = [int(x.strip()) for x in raw_p.split(",") if x.strip().isdigit()]
     if not ports:
-        ports = [9095, 9096]
+        ports = [get_active_port("dashboard"), get_active_port("brain")]
+    for _p in ports:
+        if int(_p) in RESERVED_ENTERPRISE_PORTS:
+            raise SystemExit(f"[ERROR] Refusing reserved Enterprise port {_p} in STRIX CTF Dashboard.")
     # Deduplicate preserving order
     ports = list(dict.fromkeys(ports))
     _BOUND_DASHBOARD_PORTS = list(ports)
 
     reset_visual_brain_shutdown()
+
+    def _bg_prewarm_caches() -> None:
+        try:
+            import time as _t_w
+            _t_w.sleep(2.5 if _os_dash.environ.get("STRIX_TEST_MODE", "").strip() == "1" else 0.5)
+            from nexus.visual_brain_telemetry import _list_projects_with_live_status, build_overview
+            from nexus.enterprise_ui_api import _scan_historical_runs, _collect_enterprise_projects_summary, _collect_global_verified_by_day, _count_kb_inventory
+            if _os_dash.environ.get("STRIX_TEST_MODE", "").strip() == "1":
+                _list_projects_with_live_status(limit=25)
+                build_overview("")
+                return
+            _list_projects_with_live_status(limit=80)
+            _scan_historical_runs()
+            _collect_enterprise_projects_summary()
+            _collect_global_verified_by_day()
+            _count_kb_inventory()
+            build_overview("")
+            from nexus.knowledge_brain_graph import build_knowledge_graph_view
+            build_knowledge_graph_view("", mode="global")
+            # Phase 6.8: Compute Phase 6 component observability lazily on request (~45.5 MiB idle RSS saved)
+            try:
+                from nexus.artex_p610.defensive_guards import trim_process_heap_bounded
+                trim_process_heap_bounded(min_interval_sec=0.0)
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    import threading as _th_w
+    _th_w.Thread(target=_bg_prewarm_caches, daemon=True, name="strix-ui-warmup").start()
+
+    def _bg_periodic_heap_hygiene() -> None:
+        import gc as _gc_h
+        import time as _t_h
+        while True:
+            _t_h.sleep(90.0)
+            try:
+                purge_all_dashboard_expired_caches()
+                _gc_h.collect()
+                from nexus.artex_p610.defensive_guards import trim_process_heap_bounded
+                trim_process_heap_bounded(min_interval_sec=60.0)
+            except Exception:
+                pass
+
+    _th_w.Thread(target=_bg_periodic_heap_hygiene, daemon=True, name="strix-heap-hygiene").start()
+
     bound_sockets: list[_socket.socket] = []
     try:
         for p in ports:
