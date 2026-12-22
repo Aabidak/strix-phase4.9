@@ -77,10 +77,29 @@ echo "=================================================================="
 
 echo "[1/9] Checking OS prerequisites..."
 if [[ "${NO_SUDO}" -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
-  sudo apt-get update -qq || true
-  sudo apt-get install -y -qq python3 python3-venv python3-pip git curl jq zstd sqlite3 rsync tmux \
-    libpango-1.0-0 libharfbuzz0b libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 || true
-  sudo apt-get install -y -qq file binutils openssl exiftool binwalk tshark gdb radare2 || true
+  need_apt=0
+  for cmd_req in python3 git curl jq zstd sqlite3 rsync tmux; do
+    if ! command -v "${cmd_req}" >/dev/null 2>&1; then
+      need_apt=1
+      break
+    fi
+  done
+  if ! python3 -m venv --help >/dev/null 2>&1 || ! python3 -m pip --version >/dev/null 2>&1; then
+    need_apt=1
+  fi
+  if command -v dpkg >/dev/null 2>&1; then
+    if ! dpkg -s libpango-1.0-0 libcairo2 >/dev/null 2>&1; then
+      need_apt=1
+    fi
+  fi
+  if [[ "${need_apt}" -eq 1 ]]; then
+    sudo apt-get update -qq || true
+    sudo apt-get install -y -qq python3 python3-venv python3-pip git curl jq zstd sqlite3 rsync tmux \
+      libpango-1.0-0 libharfbuzz0b libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 || true
+    sudo apt-get install -y -qq file binutils openssl exiftool binwalk tshark gdb radare2 || true
+  else
+    echo "  -> All required OS packages & WeasyPrint libraries already present."
+  fi
 fi
 
 if ! command -v python3 >/dev/null 2>&1; then
@@ -297,17 +316,27 @@ fi
 echo "[7/9] Ensuring Docker sandbox image (optional for isolated CLI scans)..."
 if [[ "${SKIP_DOCKER}" -eq 0 ]]; then
   if command -v docker >/dev/null 2>&1; then
-    docker pull ghcr.io/usestrix/strix-sandbox:1.4.2 || echo "  -> Note: could not pull strix-sandbox:1.4.2 now (pull later with: docker pull ghcr.io/usestrix/strix-sandbox:1.4.2)"
+    if docker image inspect ghcr.io/usestrix/strix-sandbox:1.4.2 >/dev/null 2>&1; then
+      echo "  -> Docker sandbox image ghcr.io/usestrix/strix-sandbox:1.4.2 already present."
+    else
+      docker pull ghcr.io/usestrix/strix-sandbox:1.4.2 || echo "  -> Note: could not pull strix-sandbox:1.4.2 now (pull later with: docker pull ghcr.io/usestrix/strix-sandbox:1.4.2)"
+    fi
   else
     echo "  -> Docker not installed yet (Dashboard, Visual Brain, KB & Python CTF tools still work without Docker)."
   fi
 fi
 
 echo "[8/9] Configuring isolated background services (strix-ctf-*)..."
+cat > "${STRIX_DIR}/logs/active_ports.env" <<EOF
+STRIX_CTF_ROUTER_PORT=${ROUTER_PORT}
+STRIX_CTF_DASHBOARD_PORT=${DASH_PORT}
+STRIX_CTF_BRAIN_PORT=${BRAIN_PORT}
+STRIX_ROUTER_PORT=${ROUTER_PORT}
+STRIX_DASHBOARD_PORT=${DASH_PORT}
+STRIX_BRAIN_PORT=${BRAIN_PORT}
+EOF
 if [[ "${SKIP_SYSTEMD}" -eq 0 ]]; then
   mkdir -p "${SYSTEMD_USER_DIR}"
-  ENV_LINE=""
-  [[ -f "${STRIX_DIR}/router_keys.env" ]] && ENV_LINE="EnvironmentFile=${STRIX_DIR}/router_keys.env"
 
   cat > "${SYSTEMD_USER_DIR}/strix-ctf-router.service" <<EOF
 [Unit]
@@ -321,7 +350,7 @@ Environment=STRIX_CTF_HOME=${STRIX_DIR}
 Environment=STRIX_HOME=${STRIX_DIR}
 Environment=STRIX_CTF_ROUTER_PORT=${ROUTER_PORT}
 Environment=STRIX_ROUTER_PORT=${ROUTER_PORT}
-${ENV_LINE}
+EnvironmentFile=-${STRIX_DIR}/router_keys.env
 ExecStart=${CORE_PY} ${STRIX_DIR}/strix_router.py ${ROUTER_PORT}
 Restart=always
 RestartSec=3
@@ -347,6 +376,7 @@ Environment=STRIX_CTF_ROUTER_PORT=${ROUTER_PORT}
 Environment=STRIX_CTF_DASHBOARD_PORT=${DASH_PORT}
 Environment=STRIX_CTF_BRAIN_PORT=${BRAIN_PORT}
 Environment=STRIX_DASHBOARD_PORTS=${DASH_PORT},${BRAIN_PORT}
+EnvironmentFile=-${STRIX_DIR}/router_keys.env
 ExecStart=${CORE_PY} ${STRIX_DIR}/skill_dashboard.py --host 127.0.0.1 --ports ${DASH_PORT},${BRAIN_PORT} --timeout-graceful-shutdown 2
 Restart=always
 RestartSec=3

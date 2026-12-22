@@ -123,14 +123,17 @@ PY
 UNIT_FILE="${HOME}/.config/systemd/user/strix-ctf-router.service"
 ROUTER_ENV="${STRIX_DIR}/router_keys.env"
 restarted_systemd=0
-if [[ -f "${UNIT_FILE}" ]] && ! grep -q "EnvironmentFile=" "${UNIT_FILE}"; then
-  sed -i "/^\[Service\]/a EnvironmentFile=${ROUTER_ENV}" "${UNIT_FILE}"
+if [[ -f "${UNIT_FILE}" ]] && ! grep -qE "^EnvironmentFile=" "${UNIT_FILE}"; then
+  sed -i "/^\[Service\]/a EnvironmentFile=-${ROUTER_ENV}" "${UNIT_FILE}"
 fi
 
 if [[ "${STRIX_SKIP_SYSTEMD:-0}" -eq 0 ]] && [[ -f "${UNIT_FILE}" ]] && command -v systemctl >/dev/null 2>&1; then
   if systemctl --user is-active --quiet strix-ctf-router.service 2>/dev/null; then
     systemctl --user daemon-reload || true
     systemctl --user restart strix-ctf-router.service || true
+    if systemctl --user is-active --quiet strix-ctf-dashboard.service 2>/dev/null; then
+      systemctl --user restart strix-ctf-dashboard.service || true
+    fi
     restarted_systemd=1
   fi
 fi
