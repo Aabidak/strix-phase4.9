@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # STRIX Hybrid CTF V1 (V1.0.0) [Strix_Hybrid-CTF_V1] — Native Universal Launcher (Isolated from Enterprise ~/.strix)
+_CALLER_PWD="$PWD"
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _DEFAULT_CTF_HOME="$(cd "${_SCRIPT_DIR}/.." && pwd)"
 _REQ_HOME="${STRIX_CTF_HOME:-${STRIX_HOME:-$_DEFAULT_CTF_HOME}}"
@@ -40,6 +41,9 @@ for _cp in "$STRIX_CTF_ROUTER_PORT" "$STRIX_CTF_DASHBOARD_PORT" "$STRIX_CTF_BRAI
         exit 2
     fi
 done
+if [[ -z "${STRIX_ROUTER_URL:-}" || "${STRIX_ROUTER_URL}" == *":9092"* || "${STRIX_ROUTER_URL}" == *":9095"* || "${STRIX_ROUTER_URL}" == *":9096"* ]]; then
+    export STRIX_ROUTER_URL="http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}"
+fi
 
 # Optional operator-defined CTF session flag (`--session <NAME>`) without any mandatory wizard
 _CTF_PASSTHROUGH_ARGS=()
@@ -828,9 +832,95 @@ if [[ -f "$RESUME_PICKER" ]]; then
     fi
 fi
 
+# Align $PWD and RUNS_DIR so compiled bin/strix.real (which writes <cwd>/strix_runs) matches HUD & Session Bridge
+if [[ "${STRIX_DRY_RUN:-0}" != "1" && "${STRIX_PRESERVE_HOME_CWD:-0}" != "1" ]] && [[ "$_CALLER_PWD" == "$HOME" || "$_CALLER_PWD" == "/" ]]; then
+    _CTF_WS_DIR="${STRIX_HOME}/ctf_workspace"
+    mkdir -p "$_CTF_WS_DIR" "${STRIX_HOME}/strix_runs"
+    ln -sfn "${STRIX_HOME}/strix_runs" "${_CTF_WS_DIR}/strix_runs"
+    # Rewrite relative existing local paths in args against $_CALLER_PWD before chdir (NUL-safe)
+    if (( ${#args[@]} > 0 )); then
+        _rewritten_args=()
+        while IFS= read -r -d '' _ra; do
+            _rewritten_args+=("$_ra")
+        done < <("$STRIX_PYTHON" - "$_CALLER_PWD" "${args[@]}" <<'PYREL'
+import os, sys
+base = sys.argv[1]
+argv = sys.argv[2:]
+path_flags = {"-t", "--target", "--target-list", "--instruction-file", "--skills-dir", "--config", "--mcp-config"}
+def fix_val(flag, val):
+    if flag == "--workspace-file" and ":" in val:
+        src, dest = val.split(":", 1)
+        if src and not os.path.isabs(src) and os.path.exists(os.path.join(base, src)):
+            return os.path.abspath(os.path.join(base, src)) + ":" + dest
+        return val
+    if val and not os.path.isabs(val) and "://" not in val and os.path.exists(os.path.join(base, val)):
+        return os.path.abspath(os.path.join(base, val))
+    return val
+out = []
+i = 0
+while i < len(argv):
+    a = argv[i]
+    if a in path_flags or a == "--workspace-file":
+        out.append(a)
+        if i + 1 < len(argv):
+            out.append(fix_val(a, argv[i + 1]))
+            i += 2
+            continue
+    elif "=" in a:
+        k, v = a.split("=", 1)
+        if k in path_flags or k == "--workspace-file":
+            out.append(f"{k}={fix_val(k, v)}")
+            i += 1
+            continue
+    out.append(a)
+    i += 1
+sys.stdout.buffer.write(b"".join(x.encode("utf-8") + b"\x00" for x in out))
+PYREL
+)
+        if (( ${#_rewritten_args[@]} == ${#args[@]} )); then
+            args=("${_rewritten_args[@]}")
+        fi
+    fi
+    if [[ -n "$primary_target" && "$primary_target" != /* && "$primary_target" != *"://"* && -e "${_CALLER_PWD}/${primary_target}" ]]; then
+        primary_target="$("$STRIX_PYTHON" -c 'import os,sys; print(os.path.abspath(os.path.join(sys.argv[1], sys.argv[2])))' "$_CALLER_PWD" "$primary_target")"
+    fi
+    if (( ${#sync_target_args[@]} > 0 )); then
+        _rewritten_st=()
+        _sti=0
+        while (( _sti < ${#sync_target_args[@]} )); do
+            _sk="${sync_target_args[$_sti]}"
+            _rewritten_st+=("$_sk")
+            if [[ "$_sk" == "--target" ]] && (( _sti + 1 < ${#sync_target_args[@]} )); then
+                _sv="${sync_target_args[$((_sti + 1))]}"
+                if [[ -n "$_sv" && "$_sv" != /* && "$_sv" != *"://"* && -e "${_CALLER_PWD}/${_sv}" ]]; then
+                    _sv="$("$STRIX_PYTHON" -c 'import os,sys; print(os.path.abspath(os.path.join(sys.argv[1], sys.argv[2])))' "$_CALLER_PWD" "$_sv")"
+                fi
+                _rewritten_st+=("$_sv")
+                _sti=$(( _sti + 2 ))
+                continue
+            fi
+            _sti=$(( _sti + 1 ))
+        done
+        sync_target_args=("${_rewritten_st[@]}")
+    fi
+    if [[ -n "${user_instr_file_path:-}" && "$user_instr_file_path" != /* && -e "${_CALLER_PWD}/${user_instr_file_path}" ]]; then
+        user_instr_file_path="$("$STRIX_PYTHON" -c 'import os,sys; print(os.path.abspath(os.path.join(sys.argv[1], sys.argv[2])))' "$_CALLER_PWD" "$user_instr_file_path")"
+    fi
+    if [[ -n "${auth_profile_path:-}" && "$auth_profile_path" != /* && -e "${_CALLER_PWD}/${auth_profile_path}" ]]; then
+        auth_profile_path="$("$STRIX_PYTHON" -c 'import os,sys; print(os.path.abspath(os.path.join(sys.argv[1], sys.argv[2])))' "$_CALLER_PWD" "$auth_profile_path")"
+    fi
+    cd "$_CTF_WS_DIR" || true
+fi
+
 # Initialize per-domain Desktop archive folder (~/Desktop/Strix-Reports/<domain>/) for every scan!
 DESKTOP_SYNC="${STRIX_HOME}/desktop_sync.py"
-RUNS_DIR="${STRIX_CTF_RUNS_DIR:-${STRIX_HOME}/strix_runs}"
+if [[ -n "${STRIX_CTF_RUNS_DIR:-}" ]]; then
+    RUNS_DIR="$STRIX_CTF_RUNS_DIR"
+elif [[ "$PWD" != "$STRIX_HOME" && "$PWD" != "${STRIX_HOME}/ctf_workspace" && "$PWD" != "$HOME" && "$PWD" != "/" && "$PWD" != *"/.strix"* && "$PWD" != *"strix-portable"* ]]; then
+    RUNS_DIR="$PWD/strix_runs"
+else
+    RUNS_DIR="${STRIX_HOME}/strix_runs"
+fi
 desktop_domain=""
 desktop_dir=""
 desktop_baseline="[]"
@@ -1986,7 +2076,7 @@ PYRUNPRE
     rm -f "$pause_file" "$meta_file"
 
     # Build exact per-scan HUD arguments so token counts match THIS scan's run.json 1:1
-    local hud_cmd="env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy LC_ALL=C.UTF-8 LANG=C.UTF-8 \"$STRIX_PYTHON\" '$HUD_BAR' --pause-file $(printf '%q' "$pause_file")"
+    local hud_cmd="env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy STRIX_ROUTER_URL=$(printf '%q' "$STRIX_ROUTER_URL") STRIX_CTF_ROUTER_PORT=$(printf '%q' "$STRIX_CTF_ROUTER_PORT") LC_ALL=C.UTF-8 LANG=C.UTF-8 \"$STRIX_PYTHON\" '$HUD_BAR' --pause-file $(printf '%q' "$pause_file")"
     if [[ -n "${RUNS_DIR:-}" ]]; then
         hud_cmd+=" --runs-dir $(printf '%q' "$RUNS_DIR")"
     fi
@@ -2068,6 +2158,8 @@ PYRUNPRE
         echo 'export LC_ALL="C.UTF-8"'
         echo 'export LITELLM_LOCAL_MODEL_COST_MAP="True"'
         echo 'export STRIX_NO_UPDATE_CHECK="1"'
+        printf 'export STRIX_ROUTER_URL=%q\n' "$STRIX_ROUTER_URL"
+        printf 'export STRIX_CTF_ROUTER_PORT=%q\n' "$STRIX_CTF_ROUTER_PORT"
         if [[ -n "${INTERACTIVE_SESSION_FILE:-}" ]]; then
             printf 'export STRIX_INTERACTIVE_SESSION_FILE=%q\n' "$INTERACTIVE_SESSION_FILE"
         fi

@@ -59,8 +59,8 @@ echo "================================================================"
 check "1. Python & virtualenv runtime packages" \
   "$VENV_PY" -c "import fastapi, uvicorn, pydantic, PIL, yaml, markdown, openpyxl"
 
-check "2. V1 identity, CLI launchers (sctf / bin/strix) & bin/strix.real SHA-256" \
-  "$VENV_PY" -c "import hashlib, subprocess, sys
+check "2. V1 identity, CLI launchers, HUD meter URL & bin/strix.real SHA-256" \
+  "$VENV_PY" -c "import hashlib, json, os, subprocess, sys, tempfile
 from pathlib import Path
 home = Path('$STRIX_CTF_HOME')
 sys.path.insert(0, str(home))
@@ -71,6 +71,21 @@ assert strix_paths.APP_VERSION == 'V1.0.0', strix_paths.APP_VERSION
 assert strix_paths.DEFAULT_ROUTER_PORT == 9192
 assert strix_paths.DEFAULT_DASHBOARD_PORT == 9195
 assert strix_paths.DEFAULT_BRAIN_PORT == 9196
+os.environ.pop('STRIX_ROUTER_URL', None)
+import importlib, strix_hud_bar, token_monitor
+importlib.reload(strix_hud_bar)
+importlib.reload(token_monitor)
+hud_u = strix_hud_bar.resolve_router_tokens_url()
+tok_u = token_monitor.DEFAULT_URL
+assert ':$ROUTER_PORT/tokens' in hud_u and ':9092' not in hud_u, hud_u
+assert ':$ROUTER_PORT' in tok_u and ':9092' not in tok_u, tok_u
+with tempfile.TemporaryDirectory() as td:
+    rj = Path(td) / 'synth_run' / 'run.json'
+    rj.parent.mkdir(parents=True)
+    rj.write_text(json.dumps({'run_name': 'synth_run', 'llm_usage': {'input_tokens': 12000, 'output_tokens': 345, 'total_tokens': 12345, 'requests': 2}}), encoding='utf-8')
+    ru = strix_hud_bar.read_run_usage(str(rj))
+    rendered = '\n'.join(strix_hud_bar.render_hud({'ready_models': 10, 'total_models': 10, 'session': {}, 'live': {'in_flight': []}, 'recent': []}, ru, 120))
+    assert 'STRIX AI METER' in rendered and 'EXACT' in rendered and '12.3K' in rendered, rendered
 out_sctf = subprocess.check_output(['bash', str(home / 'bin' / 'sctf'), '--help'], text=True)
 assert 'STRIX Hybrid CTF V1' in out_sctf and 'sctf practice' in out_sctf
 out_strix = subprocess.check_output(['bash', str(home / 'bin' / 'strix'), '--help'], text=True)

@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-Strix Live Token Usage Monitor (~/.strix/token_monitor.py)
+Strix Live Token Usage Monitor ($STRIX_CTF_HOME/token_monitor.py)
 
 Real-time terminal dashboard for live LLM token consumption across all Strix
-agents, providers, and models routed through strix-router (127.0.0.1:9092).
+agents, providers, and models routed through the isolated CTF router (default 127.0.0.1:9192).
 
 Usage:
-  strix tokens                  # Live interactive real-time token monitor
-  strix tokens --once           # Print a single formatted snapshot
-  strix tokens --json           # Print raw JSON metrics
-  strix tokens --reset          # Reset session token counters
-  strix tokens --save <dir>     # Save TOKEN_USAGE.json & TOKEN_USAGE.md
+  sctf tokens                  # Live interactive real-time token monitor
+  sctf tokens --once           # Print a single formatted snapshot
+  sctf tokens --json           # Print raw JSON metrics
+  sctf tokens --reset          # Reset session token counters
+  sctf tokens --save <dir>     # Save TOKEN_USAGE.json & TOKEN_USAGE.md
 """
 
 from __future__ import annotations
@@ -26,10 +26,47 @@ import termios
 import time
 import tty
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
-DEFAULT_URL = os.environ.get("STRIX_ROUTER_URL", "http://127.0.0.1:9092").rstrip("/")
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+try:
+    from strix_paths import (
+        RESERVED_ENTERPRISE_PORTS as _RESERVED_ENT_PORTS,
+        get_router_url as _get_ctf_router_url,
+    )
+except Exception:  # pragma: no cover
+    _RESERVED_ENT_PORTS = frozenset({9092, 9095, 9096})
+    _get_ctf_router_url = None
+
+
+def _resolve_default_router_url() -> str:
+    """Resolve the isolated STRIX CTF router base URL dynamically (never Enterprise :9092)."""
+    raw = os.environ.get("STRIX_ROUTER_URL", "").strip()
+    if raw:
+        try:
+            parsed = urllib.parse.urlparse(raw)
+            if parsed.port not in _RESERVED_ENT_PORTS:
+                return raw.rstrip("/")
+        except Exception:
+            if not any(f":{p}" in raw for p in _RESERVED_ENT_PORTS):
+                return raw.rstrip("/")
+    if _get_ctf_router_url is not None:
+        try:
+            return _get_ctf_router_url().rstrip("/")
+        except Exception:
+            pass
+    for env_k in ("STRIX_CTF_ROUTER_PORT", "STRIX_ROUTER_PORT"):
+        v = os.environ.get(env_k, "").strip()
+        if v.isdigit() and int(v) not in _RESERVED_ENT_PORTS:
+            return f"http://127.0.0.1:{int(v)}"
+    return "http://127.0.0.1:9192"
+
+
+DEFAULT_URL = _resolve_default_router_url()
 
 # ANSI palette
 RESET = "\x1b[0m"
@@ -451,7 +488,7 @@ def run_live(url: str, interval: float) -> int:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Strix Live Token Usage Monitor")
-    ap.add_argument("--url", default=DEFAULT_URL, help="Strix router base URL (default: http://127.0.0.1:9092)")
+    ap.add_argument("--url", default=DEFAULT_URL, help=f"Strix CTF router base URL (default: {DEFAULT_URL})")
     ap.add_argument("--interval", type=float, default=0.5, help="Refresh interval in seconds (default: 0.5)")
     ap.add_argument("--once", action="store_true", help="Print one snapshot and exit")
     ap.add_argument("--json", action="store_true", help="Print raw JSON metrics and exit")

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Strix Embedded Live AI Telemetry Meter (~/.strix/strix_hud_bar.py)
+Strix Embedded Live AI Telemetry Meter ($STRIX_CTF_HOME/strix_hud_bar.py)
 100% exact per-scan & live router telemetry docked inside the Strix terminal:
 - Exact per-scan Tokens IN / OUT / TOTAL, Cache %, and REQ directly from THIS scan's run.json
   (matches Strix's own sidebar counter identically across resumes & concurrent scans!)
-- Exact live active model + parallel streaming count from 127.0.0.1:9092/tokens
+- Exact live active model + parallel streaming count from the isolated CTF Router (:9192/tokens)
 - Exact output speed (tok/s) & latency from exact provider-reported recent turns
 - Unambiguous Pool Used % bar (USED [███░░░░░░░] 27% · 83/113 UP)
 """
@@ -20,6 +20,7 @@ import shutil
 import signal
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -33,8 +34,48 @@ from nexus.session_timer import (
     format_elapsed,
     is_interactive_tty,
 )
+try:
+    from strix_paths import (
+        RESERVED_ENTERPRISE_PORTS as _RESERVED_ENT_PORTS,
+        get_router_url as _get_ctf_router_url,
+        get_strix_home as _get_ctf_home,
+        get_strix_runs_dir as _get_ctf_runs_dir,
+    )
+except Exception:  # pragma: no cover
+    _RESERVED_ENT_PORTS = frozenset({9092, 9095, 9096})
+    _get_ctf_router_url = None
+    _get_ctf_home = None
+    _get_ctf_runs_dir = None
 
-URL = os.environ.get("STRIX_ROUTER_URL", "http://127.0.0.1:9092").rstrip("/") + "/tokens"
+
+def resolve_router_base_url() -> str:
+    """Resolve the isolated STRIX CTF router base URL dynamically (never Enterprise :9092/:9095/:9096)."""
+    raw = os.environ.get("STRIX_ROUTER_URL", "").strip()
+    if raw:
+        try:
+            parsed = urllib.parse.urlparse(raw)
+            if parsed.port not in _RESERVED_ENT_PORTS:
+                return raw.rstrip("/")
+        except Exception:
+            if not any(f":{p}" in raw for p in _RESERVED_ENT_PORTS):
+                return raw.rstrip("/")
+    if _get_ctf_router_url is not None:
+        try:
+            return _get_ctf_router_url().rstrip("/")
+        except Exception:
+            pass
+    for env_k in ("STRIX_CTF_ROUTER_PORT", "STRIX_ROUTER_PORT"):
+        v = os.environ.get(env_k, "").strip()
+        if v.isdigit() and int(v) not in _RESERVED_ENT_PORTS:
+            return f"http://127.0.0.1:{int(v)}"
+    return "http://127.0.0.1:9192"
+
+
+def resolve_router_tokens_url() -> str:
+    return resolve_router_base_url() + "/tokens"
+
+
+URL = resolve_router_tokens_url()
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 RESET = "\x1b[0m"
@@ -136,37 +177,81 @@ def fit_row(content: str, inner_w: int) -> str:
 _DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+def _candidate_runs_dirs(primary_runs_dir: str) -> list[str]:
+    """Return deduplicated candidate strix_runs dirs (skipping /.strix & strix-portable)."""
+    cands: list[str] = []
+    raw_list: list[str] = []
+    if primary_runs_dir:
+        raw_list.append(primary_runs_dir)
+    if _get_ctf_runs_dir is not None:
+        try:
+            raw_list.append(str(_get_ctf_runs_dir()))
+        except Exception:
+            pass
+    else:
+        raw_list.append(os.path.join(_THIS_DIR, "strix_runs"))
+    raw_list.append(os.path.join(os.getcwd(), "strix_runs"))
+    seen: set[str] = set()
+    for d in raw_list:
+        norm = str(d or "").replace("\\", "/")
+        if not norm or "/.strix" in norm or norm.endswith(".strix") or "strix-portable" in norm:
+            continue
+        try:
+            rp = os.path.realpath(d)
+        except OSError:
+            rp = os.path.abspath(d)
+        if rp not in seen:
+            seen.add(rp)
+            cands.append(rp)
+    return cands
+
+
 def fetch_router() -> dict | None:
     try:
-        req = urllib.request.Request(URL, headers={"User-Agent": "strix-hud/2.0"})
+        req = urllib.request.Request(resolve_router_tokens_url(), headers={"User-Agent": "strix-hud/2.0"})
         with _DIRECT_OPENER.open(req, timeout=1.2) as r:
             return json.loads(r.read().decode("utf-8"))
     except Exception:
         return None
 
 
-def find_run_json(runs_dir: str, resume_run: str, domain_hint: str, started_after: float) -> str | None:
-    if not runs_dir or not os.path.isdir(runs_dir):
-        return None
+def find_run_json(
+    runs_dir: str,
+    resume_run: str,
+    domain_hint: str,
+    started_after: float,
+    *,
+    live_started_after: float | None = None,
+) -> str | None:
+    cands = _candidate_runs_dirs(runs_dir)
     if resume_run:
-        cand = os.path.join(runs_dir, resume_run, "run.json")
-        if os.path.isfile(cand):
-            return cand
-    pattern = os.path.join(runs_dir, "*", "run.json")
+        for d in cands:
+            cand = os.path.join(d, resume_run, "run.json")
+            if os.path.isfile(cand):
+                return cand
+    home_runs_rp = os.path.realpath(str(Path.home() / "strix_runs"))
+    home_cutoff = live_started_after if live_started_after is not None else started_after
     candidates = []
     slug_hint = re.sub(r"[^a-z0-9]+", "-", (domain_hint or "").lower()).strip("-")
-    for p in glob.glob(pattern):
-        try:
-            mt = os.path.getmtime(p)
-        except OSError:
+    for d in cands:
+        if not os.path.isdir(d):
             continue
-        run_name = os.path.basename(os.path.dirname(p)).lower()
-        # Prefer runs updated since HUD started (or matching domain_hint)
-        if slug_hint and slug_hint in run_name:
-            if mt >= started_after - 30 or not resume_run:
-                candidates.append((2, mt, p))
-        elif mt >= started_after - 5:
-            candidates.append((1, mt, p))
+        is_home_runs = os.path.realpath(d) == home_runs_rp
+        for p in glob.glob(os.path.join(d, "*", "run.json")):
+            try:
+                mt = os.path.getmtime(p)
+            except OSError:
+                continue
+            # Never pick stale historical Enterprise runs from ~/strix_runs unless started live after HUD launch
+            if is_home_runs and mt < home_cutoff - 5:
+                continue
+            run_name = os.path.basename(os.path.dirname(p)).lower()
+            # Prefer runs updated since HUD started (or matching domain_hint)
+            if slug_hint and slug_hint in run_name:
+                if mt >= started_after - 30 or not resume_run:
+                    candidates.append((2, mt, p))
+            elif mt >= started_after - 5:
+                candidates.append((1, mt, p))
     if not candidates:
         return None
     candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
@@ -179,19 +264,41 @@ def read_run_usage(run_json_path: str | None) -> dict | None:
     try:
         with open(run_json_path, "r", encoding="utf-8") as f:
             d = json.load(f)
-        u = d.get("llm_usage") or {}
-        inp = int(u.get("input_tokens") or 0)
-        out = int(u.get("output_tokens") or 0)
-        tot = int(u.get("total_tokens") or (inp + out))
-        reqs = int(u.get("requests") or 0)
+        u = d.get("llm_usage")
+        inp = 0
+        out = 0
+        tot = 0
+        reqs = 0
         cached = 0
-        det = u.get("input_tokens_details")
-        if isinstance(det, list):
-            for item in det:
-                if isinstance(item, dict):
-                    cached += int(item.get("cached_tokens") or 0)
-        elif isinstance(det, dict):
-            cached = int(det.get("cached_tokens") or 0)
+        if isinstance(u, dict):
+            inp = int(u.get("input_tokens") or 0)
+            out = int(u.get("output_tokens") or 0)
+            tot = int(u.get("total_tokens") or (inp + out))
+            reqs = int(u.get("requests") or 0)
+            det = u.get("input_tokens_details")
+            if isinstance(det, list):
+                for item in det:
+                    if isinstance(item, dict):
+                        cached += int(item.get("cached_tokens") or 0)
+            elif isinstance(det, dict):
+                cached = int(det.get("cached_tokens") or 0)
+        elif isinstance(u, list):
+            for entry in u:
+                if not isinstance(entry, dict):
+                    continue
+                inp += int(entry.get("input_tokens") or 0)
+                out += int(entry.get("output_tokens") or 0)
+                tot += int(entry.get("total_tokens") or 0)
+                reqs += int(entry.get("requests") or 0)
+                det = entry.get("input_tokens_details")
+                if isinstance(det, list):
+                    for item in det:
+                        if isinstance(item, dict):
+                            cached += int(item.get("cached_tokens") or 0)
+                elif isinstance(det, dict):
+                    cached += int(det.get("cached_tokens") or 0)
+            if tot == 0:
+                tot = inp + out
         return {
             "input": inp,
             "output": out,
@@ -355,7 +462,7 @@ def maybe_sync_live_telemetry(project_dir: str, run_json_path: str | None) -> No
                 newest_mt = max(newest_mt, cand.stat().st_mtime)
         if newest_mt <= live_mt and live_mt > 0.0:
             return
-        strix_home = __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix")
+        strix_home = str(_get_ctf_home()) if _get_ctf_home is not None else _THIS_DIR
         if strix_home not in sys.path:
             sys.path.insert(0, strix_home)
         from enterprise.state import AssessmentStateStore
@@ -382,7 +489,7 @@ def maybe_sync_live_telemetry(project_dir: str, run_json_path: str | None) -> No
                     _sp.Popen(
                         [
                             sys.executable,
-                            __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "nexus/universal_hook.py"),
+                            os.path.join(strix_home, "nexus/universal_hook.py"),
                             "post",
                             "--project-id", pid_name,
                             "--run-id", active_rid,
@@ -430,8 +537,9 @@ def render_hud(
             top_inner = fit_row(top_inner, max_top)
         rem = max(0, inner_w - vis_len(top_inner) - vis_len(hint_off))
         row0 = f"{bcol}╭{top_inner}{bcol}{'─' * rem}{RESET}{hint_off}{bcol}╮{RESET}"
-        row1 = f"{bcol}│{RESET}" + fit_row(f" {RED}Waiting for strix-router on 127.0.0.1:9092 ...{RESET}", inner_w) + f"{bcol}│{RESET}"
-        row2 = f"{bcol}│{RESET}" + fit_row(f" {GRAY}Check: systemctl --user status strix-router.service  ·  Press F2 or click SETTINGS{RESET}", inner_w) + f"{bcol}│{RESET}"
+        router_disp = resolve_router_base_url().replace("http://", "").replace("https://", "")
+        row1 = f"{bcol}│{RESET}" + fit_row(f" {RED}Waiting for strix-ctf router on {router_disp} ...{RESET}", inner_w) + f"{bcol}│{RESET}"
+        row2 = f"{bcol}│{RESET}" + fit_row(f" {GRAY}Check: sctf ui  (or ./start_strix_ctf.sh)  ·  Press F2 or click SETTINGS{RESET}", inner_w) + f"{bcol}│{RESET}"
         row3 = timer.format_hud_footer_row(inner_w, bcol, final=final)
         return [row0, row1, row2, row3]
 
@@ -470,8 +578,13 @@ def render_hud(
 
     cache_pct = (100.0 * tok_cached / tok_in) if tok_in > 0 else 0.0
 
-    # Exact output tok/s & latency computed strictly from completed provider-reported turns
+    # Exact output tok/s & latency computed strictly from completed provider-reported turns,
+    # falling back to live 10s streaming output throughput during long initial streams
     out_tps, last_ms, _ = compute_exact_speed(recent)
+    if out_tps == 0.0:
+        live_out_tps = float(live.get("out_tok_per_sec_10s") or 0.0)
+        if live_out_tps > 0.0:
+            out_tps = live_out_tps
     rpm = int(live.get("req_per_min") or 0)
 
     ready_m = int(data.get("ready_models") or 0)
@@ -618,14 +731,14 @@ def main() -> None:
 
     started_at = time.time()
     runs_dir = args.runs_dir or os.path.join(os.getcwd(), "strix_runs")
-    if not os.path.isdir(runs_dir):
-        home_runs = str(__import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent))) / "strix_runs")
-        if os.path.isdir(home_runs):
-            runs_dir = home_runs
 
     if args.once:
         eff_pdir, eff_dom, eff_nrd = _resolve_live_session()
-        rp = os.path.join(eff_nrd, "run.json") if (eff_nrd and os.path.isfile(os.path.join(eff_nrd, "run.json"))) else find_run_json(runs_dir, args.resume_run, eff_dom, started_at - 86400)
+        rp = (
+            os.path.join(eff_nrd, "run.json")
+            if (eff_nrd and os.path.isfile(os.path.join(eff_nrd, "run.json")))
+            else find_run_json(runs_dir, args.resume_run, eff_dom, started_at - 86400, live_started_after=started_at)
+        )
         maybe_sync_live_telemetry(eff_pdir, rp)
         mi = read_methodology_live(eff_pdir)
         paused_now = is_scan_paused(args.pause_file, run_json_path=rp, meth_info=mi)

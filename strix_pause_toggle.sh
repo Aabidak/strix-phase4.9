@@ -8,7 +8,8 @@
 
 set -euo pipefail
 
-DEFAULT_RUN_DIR="${HOME}/.strix/run"
+_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DEFAULT_RUN_DIR="${STRIX_RUN_DIR:-${STRIX_CTF_HOME:-$_SELF_DIR}/run}"
 mkdir -p -m 0700 "$DEFAULT_RUN_DIR"
 chmod 0700 "$DEFAULT_RUN_DIR" 2>/dev/null || true
 
