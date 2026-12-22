@@ -1,145 +1,155 @@
-# STRIX Hybrid CTF V1 (`V1.0.0`) — Complete Commands & API Reference (A to Z)
+# 📖 STRIX Hybrid CTF V1 (`V1.0.0`) — Complete Commands & Flags Reference (A to Z)
 
-**Technical ID:** `Strix_Hybrid-CTF_V1` · **Release:** `V1.0.0` · **Authorized Use:** [AUTHORIZED_USE.md](AUTHORIZED_USE.md)
+This guide lists every command, flag, keyboard shortcut, helper script, dashboard URL, HTTP endpoint, and environment variable available once `./install.sh` is complete.
 
 ---
 
-## 1. Daily Global Commands (`sctf`)
+## 1. First-Time Launch Sequence (Right After `./install.sh`)
 
-After running `./setup.sh` once, `sctf` works from any folder (installed in `~/.local/bin/sctf`):
+```bash
+# 1. Load your API key(s) (optional; offline mode works with 0 keys)
+cp api_keys.env.example api_keys.env
+nano api_keys.env              # Replace YOUR_*_HERE for at least 1 provider
+./setup_keys.sh                # Writes chmod 600 & reloads AI Router (:9192)
 
-| Command | Action |
-|---|---|
-| `sctf` | Auto-starts services if needed, prompts for an operator-defined session name, and launches the native interactive TUI |
-| `sctf --session <NAME>` | Starts or resumes a named session directly (`~/Desktop/Strix_Hybrid-CTF_V1/<NAME>/`) |
-| `sctf -t <URL>` | Analyzes an authorized CTF lab URL |
-| `sctf --workspace-file <FILE>` | Copies a local challenge artifact safely into `/workspace` (original stays untouched) |
-| `sctf keys` | Interactive 14-provider API key menu (hidden input, atomic `chmod 600` save, auto-reloads Router) |
+# 2. Reload shell PATH so `strix` & `sctf` work from any folder
+source ~/.bashrc               # or: source ~/.zshrc
+
+# 3. Start background services
+#    On standard Linux (systemd):
+systemctl --user start strix-ctf-router strix-ctf-dashboard strix-ctf-visual-brain
+#    On WSL2 / non-systemd Linux:
+~/strix-ctf/start_strix.sh
+
+# 4. Run the 16-check health doctor (all should show [PASS])
+~/strix-ctf/verify_install.sh
+
+# 5. Confirm CLI version
+strix --version
+sctf --help
+```
+
+### Live Browser Dashboards (`127.0.0.1` Only)
+
+| UI | URL | Purpose |
+| :--- | :--- | :--- |
+| **CTF Control Center** | `http://127.0.0.1:9195/` | Sessions, Findings, Evidence Assurance, v8 Intelligence, Architecture Explorer, `11` themes |
+| **Report Designer Studio** | `http://127.0.0.1:9195/` → **Report Designer** tab | `10` customizable PDF/DOCX/MD templates + recorded PoCs |
+| **Visual Brain Studio** | `http://127.0.0.1:9196/brain` | `18` real-time `60 FPS` visual layouts, agents, MCP tools & evidence graph |
+| **AI Router Health** | `http://127.0.0.1:9192/health` | Provider status, latency, fallback chain (`GET /status` for full pool JSON) |
+| **Live Token Dashboard** | `http://127.0.0.1:9192/tokens/ui` | Real-time token burn, tok/s, cache hit % & provider quotas |
+
+*(Default ports `9192 / 9195 / 9196` are strictly isolated; Enterprise ports `9092 / 9095 / 9096` are explicitly refused.)*
+
+---
+
+## 2. All `strix` & `sctf` Subcommands (A–Z)
+
+| Command | What It Does |
+| :--- | :--- |
+| `sctf` | Auto-starts services, prompts for an operator-defined session name, and launches the native TUI |
+| `sctf keys` | Interactive 14-provider API key menu (hidden input, `chmod 600`, auto-reloads Router) |
 | `sctf keys status` | Shows configured vs unset providers (never prints raw API keys) |
-| `sctf keys set <provider> <val>` | One-line key setter (e.g., `sctf keys set gemini <KEY>`, `sctf keys set ollama on`) |
+| `sctf keys set <provider> <val>` | One-line setter (e.g., `sctf keys set gemini <KEY>`, `sctf keys set ollama on`) |
 | `sctf keys clear <provider>` | Resets a provider entry back to its `YOUR_*_HERE` placeholder |
-| `sctf ui` / `sctf status` | Ensures services are up and displays live HTTP status & URLs (`:9195`, `:9196/brain`, `:9192/status`, `:9192/tokens/ui`) |
-| `sctf practice [--dir <DIR>]` | Generates & runs the built-in 6-challenge offline CTF practice pack (`6/6 VERIFIED`, zero API keys required) |
+| `sctf practice [--dir <DIR>]` | Runs the built-in 6-challenge offline practice pack (`6/6 VERIFIED`, zero API keys needed) |
+| `sctf ui` / `sctf status` | Ensures services are up and prints live HTTP codes & URLs (`:9195`, `:9196/brain`, `:9192`) |
 | `sctf doctor` / `sctf verify` | Runs the 16-check installation health doctor (`verify_install.sh`) |
-| `sctf start` / `sctf stop` / `sctf restart` | Starts, safely stops (PID-scoped), or restarts local services (`:9192`, `:9195`, `:9196`) |
-| `sctf --help` | Prints the beginner `sctf` cheat sheet |
-| `sctf --full-help` | Prints the complete native `bin/strix --help` CLI reference |
+| `sctf start` / `stop` / `restart` | Starts, safely stops, or restarts isolated STRIX Hybrid CTF V1 services |
+| `strix auth ...` | Manage model-subscription sign-in |
+| `strix completions {bash,zsh,fish}` | Generate shell tab-completion script |
+| `strix pause` | Pause a running session in-place from another terminal (`0` tokens burned) |
+| `strix resume [RUN_NAME \| --latest]` | Resume a paused session in-place, or reopen a saved run with HUD & Desktop Sync |
+| `strix scan <target>` | Start an authorized CTF/lab assessment directly against an explicit target |
+| `strix scope-update <project_id> --reason "..."` | Authenticated mid-run scope update |
+| `strix settings` (or `strix --settings`) | Open the Interactive Settings & Assessment Control Center |
+| `strix tokens [--once \| --json \| --reset]` (or `-T`) | Live CLI token usage monitor on `:9192`, snapshot, or counter reset |
+| `strix view [RUN]` | View a completed or running session |
+| `strix -v` / `strix --version` | Print native STRIX binary version |
+| `strix -h` / `strix --help` | Show complete native + STRIX Hybrid CTF V1 CLI flags (`sctf --full-help`) |
 
 ---
 
-## 2. Native `bin/strix` Flags, Subcommands & TUI Shortcuts
+## 3. Complete `strix` Flags Reference (A–Z by Category)
 
-All flags below work directly with `sctf` (or `~/strix-ctf/bin/strix`):
+### A. Session, Target, Instructions & Workspace Input
 
-### Common Flags
+| Flag | Description |
+| :--- | :--- |
+| `--session <NAME>` | Operator-defined session name independent of target URL; saves to `~/Desktop/Strix_Hybrid-CTF_V1/<NAME>/` |
+| `--desktop-dir <DIR>` | Override the default OS Desktop root for session writeups |
+| `-t, --target <TARGET>` | Authorized target: URL, localhost lab, domain, IP, local directory, GitHub repo, or OpenAPI/Postman spec (repeatable) |
+| `--target-list <PATH>` | Text file with one authorized target per line (ignores blank lines & `#` comments) |
+| `--ctf-category <cat>` | Hint CTF domain: `web`, `crypto`, `forensics`, `rev`, `pwn`, `misc`, `network`, `osint` |
+| `--instruction "<TEXT>"` | Inline custom instructions or learning goal |
+| `--instruction-file <PATH>` | Load detailed instructions from a text/Markdown file |
+| `--skills <CSV>` | Comma-separated skills to preload (overrides automatic `skill_selector.py` selection) |
+| `--skills-dir <PATH>` | Extra custom skill directory (`<category>/<name>.md`); repeatable |
+| `--workspace-file <SRC[:DEST]>` | Copy local challenge artifact(s) safely into sandbox `/workspace` (original stays unchanged) |
 
-| Flag | Purpose |
-|---|---|
-| `--session <NAME>` | Operator-defined session name independent of any target URL |
-| `-t, --target <TARGET>` | Authorized URL, localhost lab, repo, directory, domain, or IP (repeatable) |
-| `--target-list <PATH>` | Text file with one authorized target per line |
-| `--ctf-category <cat>` | Hint category: `web`, `crypto`, `forensics`, `rev`, `pwn`, `misc`, `network`, `osint` |
-| `--workspace-file <PATH[:DEST]>` | Copy a local artifact safely into `/workspace` |
-| `--instruction "<text>"` | Inline plain-English challenge instructions or study goal |
-| `--instruction-file <PATH>` | Load detailed instructions from a file |
-| `--skills <names>` / `--skills-dir <PATH>` | Override auto-skill selection or attach extra custom skills directories |
-| `--desktop-dir <DIR>` | Override OS Desktop root for session writeups |
-| `--auth-mode {operator,strict,lab}` | Authorization boundary (`lab` restricts to loopback/RFC1918; `--strict-auth` / `--lab-mode` shorthands) |
-| `--passive-only` | Read-only analysis, offline KB lookup & reporting only (no active probing) |
-| `--fresh` / `--rerun <ids>` | Start a fresh run ID or rerun specific methodology IDs |
-| `-n, --non-interactive` | Run headless without TUI and exit on completion |
+### B. Authorization, Scope & Safety Gates
+
+| Flag | Description |
+| :--- | :--- |
+| `--auth-mode {operator,strict,lab}` | Authorization boundary: `operator` (default), `strict`, or `lab` (loopback/RFC1918 targets only) |
+| `--operator-mode` / `--strict-auth` / `--lab-mode` | Shorthands for `--auth-mode` (conflicting flags fail closed) |
+| `--passive-only` | Read-only analysis, offline KB lookup & reporting only — zero active probing |
+| `--auth-profile <FILE>` | `chmod 600` JSON of synthetic test accounts (kept in memory only) |
+
+### C. Operating Mode, Depth, Headless CI & Budget
+
+| Flag | Description |
+| :--- | :--- |
+| `-m, --scan-mode {quick,standard,deep}` | Depth mode (`quick`, `standard`, or `deep`) |
+| `--ctf` / `--ctf-mode` | Keep isolated CTF Intelligence MCP servers mounted (`strix-ctf-intelligence-node`, `strix-ctf-top100`) |
+| `--scope-mode {auto,diff,full}` | Code-audit scope mode for repo/directory targets |
+| `-n, --non-interactive` | Headless mode (no TUI; exits automatically on completion) |
+| `--fail-on {critical,high,medium,low,info}` | Headless exit gate |
 | `--max-budget <USD>` / `--max-turns <N>` | Hard spending or turn caps |
-| `-r [RUN_NAME]` | Resume a prior named run |
-| `--ctf, --ctf-mode` | Ensure isolated CTF Intelligence MCP servers stay mounted |
-| `--live-tokens` | Launch a companion live token monitor alongside the run |
-| `--report` | Rebuild session Markdown, HTML, PDF & Evidence Manifests |
 
-### Subcommands
+### D. Resume, Rerun, Reports & Telemetry
 
-```bash
-sctf tokens [--once|--json|--reset]   # Inspect live AI token usage & throughput
-sctf pause                            # Pause an active run from another terminal
-sctf resume [RUN_NAME]                # Resume a paused or prior run
-sctf settings                         # Open interactive Settings & Control Center
-sctf view [RUN_NAME]                  # Inspect a completed or active session
-sctf completions <bash|zsh|fish>      # Generate shell tab completion
-```
+| Flag | Description |
+| :--- | :--- |
+| `-r, --resume [RUN_NAME]` | Open grouped Resume Browser or resume a named prior run |
+| `--fresh` | Force a brand-new `run_id` without reusing prior phase state |
+| `--rerun <IDS>` | Selectively rerun comma-separated methodology IDs |
+| `--report` | Rebuild Markdown, HTML, PDF & Evidence Manifests without re-scanning |
+| `--live-tokens` / `--token-monitor` | Open a companion live token monitor pane alongside your run |
 
-### Interactive TUI Shortcuts
+### E. MCP Servers & Config Overrides
 
-| Shortcut | Action |
-|---|---|
-| `F2` | Open live floating **Settings** panel |
-| `F9` | **Pause / Resume** active run in-place (`0` tokens consumed while paused) |
-| `Ctrl+C` | Exit the terminal UI cleanly |
-
-### Quick Usage Examples
-
-```bash
-# Authorized localhost web lab
-sctf --session Web_Practice_01 -t http://127.0.0.1:8080/labs/LAB-001 --ctf-category web --auth-mode lab
-
-# Offline artifact analysis (crypto / forensics / stego / RE / pwn / PCAP)
-sctf --session Crypto_Practice --ctf-category crypto --workspace-file ./cipher.txt \
-  --instruction "Explain every decoding step clearly and verify any candidate flag"
-
-# Passive knowledge-base study mode
-sctf --session Study_Notes --passive-only --instruction "Explain JWT alg confusion defenses using the offline KB"
-```
+| Flag | Description |
+| :--- | :--- |
+| `--config <PATH>` | Alternate STRIX config JSON file |
+| `--mcp-config <PATH>` | Override MCP servers JSON file |
+| `--mcp-server <NAME>` / `--mcp-exclude <NAME>` | Explicitly enable or exclude a specific MCP server |
 
 ---
 
-## 3. Localhost HTTP Endpoints (`127.0.0.1` Only)
+## 4. Live In-Scan Keyboard Shortcuts (Inside the STRIX HUD)
 
-Default ports are strictly isolated from Enterprise ports (`9092`, `9095`, `9096` are explicitly refused).
-
-| Service | Endpoint | Purpose |
-|---|---|---|
-| **AI Router (`:9192`)** | `GET http://127.0.0.1:9192/health` | Liveness health check (`HTTP 200`) |
-| **AI Router (`:9192`)** | `GET http://127.0.0.1:9192/status` | 14-provider router pool, readiness & model status |
-| **AI Router (`:9192`)** | `GET http://127.0.0.1:9192/tokens/ui` | Live browser token usage & latency monitor |
-| **AI Router (`:9192`)** | `GET http://127.0.0.1:9192/v1/models` | OpenAI-compatible active model catalogue |
-| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/` | Unified STRIX Hybrid CTF Dashboard (`11` themes, `6` Architecture Explorer modes) |
-| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/health` | Dashboard health check (`HTTP 200`) |
-| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/api/observability/health` | Observability & subsystem health snapshot |
-| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/api/ctf/overview` | V1.0.0 product metadata, session counts & verification totals |
-| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/api/docs/library` | Documentation Studio archive & report library (`GET /api/docs/templates` for templates) |
-| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/api/admin/ctf/private-evidence?reveal=1` | **Fail-closed** admin evidence endpoint (`HTTP 401` by default) |
-| **Visual Brain (`:9196`)** | `GET http://127.0.0.1:9196/brain` | Live 60 FPS Visual Brain UI (`18` layouts) |
-| **Visual Brain (`:9196`)** | `GET http://127.0.0.1:9196/health` | Visual Brain health check (`HTTP 200`) |
-| **Visual Brain (`:9196`)** | `GET http://127.0.0.1:9196/api/brain/ctf` | Read-only live CTF Brain summary (masked flags, active session) |
-| **Visual Brain (`:9196`)** | `GET http://127.0.0.1:9196/api/brain/graph?mode=ctf` | Full CTF Graph JSON (nodes, edges, specialists, MCP tools, evidence) |
-
-*(Override defaults with `STRIX_CTF_ROUTER_PORT`, `STRIX_CTF_DASHBOARD_PORT`, `STRIX_CTF_BRAIN_PORT`, or start with `STRIX_AUTO_PORT=1 ./start_strix_ctf.sh`.)*
+| Key | Action |
+| :--- | :--- |
+| **`F2`** *(or click **SETTINGS** on HUD bar)* | Open floating **Settings & Assessment Control Center** mid-run |
+| **`F9`** *(or **`Esc`**)* | Instant in-place **PAUSE / RESUME** (HUD turns amber `PAUSED`, burns `0` tokens) |
+| **`Ctrl+C`** | Exit the terminal UI cleanly |
 
 ---
 
-## 4. Desktop Session Output & 7 Verification States
+## 5. Helper Scripts, API Endpoints & Service Management
 
-Session writeups save automatically with `0700` directory / `0600` file permissions:
+| Script / Command | Purpose & Flags |
+| :--- | :--- |
+| `./install.sh` | 9-step one-command installer (`--no-sudo`, `--skip-venvs`, `--skip-core-venv`, `--skip-docker`, `--skip-systemd`, `--skip-shell-rc`) |
+| `./setup_keys.sh [path/to/api_keys.env]` | Installs keys atomically (`chmod 600`) to `config/api_keys.env` & `router_keys.env` and reloads `:9192` |
+| `~/strix-ctf/verify_install.sh` | 16-check health doctor (`sctf doctor`): binary, Dual KB, HUD meter URL, Router, Dashboard, Report Designer, v8 Intel, `401` fail-closed gate & Visual Brain |
+| `~/strix-ctf/start_strix.sh` | Manual starter (`STRIX_AUTO_PORT=1` or custom `STRIX_CTF_*_PORT`) |
+| `~/strix-ctf/stop_strix.sh` | Safe stopper for isolated `strix-ctf-*` systemd units & PID-scoped manual processes |
+| `.venv/bin/python -m pytest -q` | Run full automated regression suite (`205` tests) |
 
-```text
-~/Desktop/Strix_Hybrid-CTF_V1/
-└── <SESSION_NAME>/
-    ├── Challenge1_<ActualAgentName>.md
-    ├── Session_Summary.md
-    ├── Session_Report.html
-    ├── Session_Report.pdf
-    ├── Evidence_Manifest.json
-    └── evidence/
-        └── verification_ledger.jsonl
-```
+### Key Verified HTTP Endpoints (`127.0.0.1` Only)
 
-**Verification states (`proposer != verifier`):** `SOLVED_VERIFIED` · `CANDIDATE` · `INCONCLUSIVE` · `PARTIAL` · `INVALID` · `BLOCKED` · `INTERRUPTED`.
-
----
-
-## 5. Lifecycle, Setup & Test Scripts
-
-```bash
-./setup.sh                            # One-time permanent setup (.venv, strix.real SHA-256, 0600 configs, sctf link, services)
-./start_strix_ctf.sh                  # Start Router (:9192), Dashboard (:9195), Visual Brain (:9196/brain)
-./stop_strix_ctf.sh                   # PID-scoped safe service stopper (never touches Enterprise or foreign PIDs)
-./verify_install.sh                   # 16-check health doctor (same as: sctf doctor)
-.venv/bin/python -m pytest -q         # Run full automated regression suite (205 tests)
-```
+- **Router (`:9192`):** `GET /health` · `GET /status` · `GET /tokens` · `GET /tokens/ui` · `GET /v1/models`
+- **Dashboard (`:9195`):** `GET /` · `GET /health` · `GET /api/observability/health` · `GET /api/ctf/overview` · `GET /api/docs/library` · `GET /api/docs/templates` · `GET /api/docs/designer/templates?thumbnails=false` · `GET /api/v8/intelligence/overview` · `GET /api/admin/ctf/private-evidence?reveal=1` (**`HTTP 401` fail-closed**)
+- **Visual Brain (`:9196`):** `GET /brain` · `GET /health` · `GET /visual-brain/brain.js` · `GET /api/brain/ctf` · `GET /api/brain/graph?mode=ctf`

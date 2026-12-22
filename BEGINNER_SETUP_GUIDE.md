@@ -1,115 +1,281 @@
-# Beginner Setup Guide — STRIX Hybrid CTF V1 (`V1.0.0`)
+# 🎓 STRIX Hybrid CTF V1 (`V1.0.0`) — Complete Beginner Setup Guide
 
-**Technical ID:** `Strix_Hybrid-CTF_V1` · **Release:** `V1.0.0` · **Authorized Use:** [AUTHORIZED_USE.md](AUTHORIZED_USE.md)
-
-Get **STRIX Hybrid CTF V1** permanently installed on **Kali Linux**, **Ubuntu / Debian**, or **Windows WSL2** with **3 simple commands** — works **100% offline** with zero paid API keys, or with optional free-tier LLMs.
+This guide assumes you are installing **STRIX Hybrid CTF V1** (`Strix_Hybrid-CTF_V1`) on a brand-new Linux computer (or Windows **WSL2**) for the very first time. Follow each step in order — copy and paste the commands exactly as shown.
 
 ---
 
-## Step 1: One-Time Permanent Setup (`./setup.sh`)
+## Table of Contents
 
-Run this once in your terminal:
+1. [Before You Begin (Checklist)](#1-before-you-begin-checklist)
+2. [Step 1 — Download STRIX from GitHub](#step-1--download-strix-from-github)
+3. [Step 2 — Run the Automated Installer](#step-2--run-the-automated-installer)
+4. [Step 3 — Get a Free (or Paid) AI API Key](#step-3--get-a-free-or-paid-ai-api-key)
+5. [Step 4 — Connect Your API Key to STRIX](#step-4--connect-your-api-key-to-strix)
+6. [Step 5 — Verify Everything Is Green](#step-5--verify-everything-is-green)
+7. [Step 6 — Open the Web Dashboards](#step-6--open-the-web-dashboards)
+8. [Step 7 — Run Your First Authorized CTF Session](#step-7--run-your-first-authorized-ctf-session)
+9. [Optional: Install Docker for Isolated Sandbox Scans](#optional-install-docker-for-isolated-sandbox-scans)
+10. [Troubleshooting (Common Beginner Questions)](#troubleshooting-common-beginner-questions)
+11. [How to Completely Uninstall STRIX Hybrid CTF V1](#how-to-completely-uninstall-strix-hybrid-ctf-v1)
 
+---
+
+## 1. Before You Begin (Checklist)
+
+Open a terminal and check that you have:
+- **64-bit Linux (`x86_64`)**: Kali Linux, Ubuntu, Debian, or Windows 11/10 with **WSL2 (Ubuntu/Kali)**.
+- **Python 3.10 or newer**: run `python3 --version` to verify.
+- **Git & curl**: run `git --version && curl --version`.
+- **At least 1 GB free disk space** (allow 5+ GB if you also pull the optional Docker scan sandbox).
+
+If `git`, `curl`, or `python3` is missing on Ubuntu/Debian/Kali:
 ```bash
-git clone https://github.com/Aabidak/Strix-CTF-V1.git ~/strix-ctf
-cd ~/strix-ctf
-./setup.sh
+sudo apt update && sudo apt install -y git curl python3 python3-venv python3-pip tmux
 ```
 
-What `./setup.sh` sets up automatically (safe and idempotent — re-running never deletes your keys):
-1. Checks and installs missing base OS tools (`git`, `python3`, `python3-venv`, `python3-pip`, `curl`, `tmux`).
-2. Creates an isolated `.venv/` (`--system-site-packages`) and installs `requirements.txt`.
-3. Downloads the native runtime binary **`bin/strix.real`** from [GitHub Release `v1.0.0`](https://github.com/Aabidak/Strix-CTF-V1/releases/tag/v1.0.0) and verifies its exact SHA-256 (`4d1c8f24e191098c3c575fea34cea663cae3b6c557823927161e89cd0ef483e8`).
-4. Creates runtime directories (`run/`, `logs/`, `strix_runs/`, `sessions/`, `ctf_projects/`) and `chmod 600` private config files from placeholder templates (never overwrites existing keys).
-5. Installs the permanent global command **`sctf`** into `~/.local/bin/sctf` (and adds `~/.local/bin` to `~/.bashrc` / `~/.zshrc` without touching any separate `~/.strix` Enterprise installation).
-6. Starts local background services on `127.0.0.1` (`:9192` Router, `:9195` Dashboard, `:9196` Visual Brain).
+---
 
-*(If `sctf` says "command not found" in your current terminal tab, run `source ~/.bashrc` once or open a new tab.)*
+## Step 1 — Download STRIX from GitHub
 
-*(Optional CLI helpers — pure-Python solvers still work without them)*:
+Clone the public repository directly:
+
 ```bash
-sudo apt install -y file binutils jq sqlite3 openssl exiftool binwalk tshark gdb
+git clone https://github.com/Aabidak/Strix-CTF-V1.git
+cd Strix-CTF-V1
 ```
 
 ---
 
-## Step 2 (Optional): Configure API Keys (`sctf keys`)
+## Step 2 — Run the Automated Installer
 
-STRIX Hybrid CTF V1 works **offline** for deterministic solving, Knowledge Base search, Dashboard, Visual Brain, and writeups. To unlock AI-assisted explanations and reasoning with free-tier keys (**Google Gemini**, **Groq**, **NVIDIA NIM**) or local **Ollama**:
-
-```bash
-sctf keys                  # Interactive numbered menu (1-14); pasted keys are hidden
-sctf keys status           # Check configured vs unset providers (never prints raw keys)
-sctf keys set gemini <KEY> # One-line shortcut (or: sctf keys set ollama on)
-sctf keys clear gemini     # Reset a provider back to its placeholder
-```
-
-Keys are saved atomically to gitignored `config/api_keys.env` (`chmod 600`), and the AI Router (`:9192`) reloads automatically.
-
----
-
-## Step 3: Run STRIX Hybrid CTF V1 From Any Folder
+Make the helper scripts executable and run the installer:
 
 ```bash
-# Launch interactively (auto-starts services & asks for your session name)
-sctf
-
-# Or jump directly into a named session
-sctf --session College_CTF_2026
-
-# Run the built-in 6-challenge offline practice pack (zero API keys required!)
-sctf practice
-
-# Check live Dashboard, Visual Brain & AI Router URLs
-sctf ui
-
-# Run the 16-check health doctor
-sctf doctor
+chmod +x install.sh setup_keys.sh start_strix.sh stop_strix.sh verify_install.sh
+./install.sh
 ```
 
-> **Tip — `Mount working directory?` prompt:**  
-> If you launched `sctf` from your home directory (`~`), choose **`Skip`** so your full home folder is not mounted writable in the sandbox. If working with local challenge files, `cd` into a small dedicated folder first (or pass `--workspace-file ./artifact`).
+### Which installer flags should I use?
+
+| Your Situation | Exact Command to Run |
+| :--- | :--- |
+| **Standard Kali / Ubuntu desktop** (recommended) | `./install.sh` |
+| **Quick install without Docker or optional extra Python libraries** | `./install.sh --skip-docker --skip-venvs` |
+| **No `sudo` password / restricted machine** | `./install.sh --no-sudo --skip-docker --skip-venvs` |
+| **Windows WSL2 without `systemd`** | `./install.sh --skip-systemd --skip-docker --skip-venvs` |
+
+**How long does it take?**
+- Usually **1–3 minutes** (downloading the verified `111 MB` native runtime `bin/strix.real` from [GitHub Release `v1.0.0`](https://github.com/Aabidak/Strix-CTF-V1/releases/tag/v1.0.0) and setting up `~/strix-ctf/.venv`).
+- Do **not** close the terminal until you see `STRIX Hybrid CTF V1 (V1.0.0) installation complete!`.
+
+**If you used `--skip-systemd` (or are on WSL2 without systemd)**, start STRIX manually now:
+```bash
+~/strix-ctf/start_strix.sh
+```
+
+*(Note: STRIX Hybrid CTF V1 installs into `~/strix-ctf/` on isolated ports `9192 / 9195 / 9196` and uses isolated `strix-ctf-*` systemd user units so it never collides with any separate Enterprise `~/.strix` installation.)*
 
 ---
 
-## What You Get Out of the Box (Verified V1.0.0 Inventory)
+## Step 3 — Get a Free (or Paid) AI API Key
 
-- **324 specialist agent profiles** across **13 divisions** (`41` independent verifiers, `32` dedicated verification division)
-- **108 verification strategies** enforcing anti-self-approval (`proposer != verifier`)
-- **33,755 offline curated knowledge documents** (`9,425` core + `24,330` CTF docs, read-only SQLite FTS5)
-- **2,040 CTF agentic skills** · **1,020 analysis methodologies** · **60 educational playbooks** · **120 classification patterns**
-- **315 tool intelligence records** across `5` packs (`core`, `crypto-math`, `re-pwn`, `forensics-stego`, `network-web`)
-- **5 mounted CTF MCP servers** (`82` total MCP tools; `46` permitted under the interactive safety allowlist)
-- **14 LLM provider adapters** with automatic failover, cooldowns, token accounting, and offline fallback
-- **Web Dashboard** (`127.0.0.1:9195`, `11` themes, `6` Architecture Explorer modes, `10` report templates)
-- **60 FPS Visual Brain** (`127.0.0.1:9196/brain`, `18` visualization layouts)
-- **205 / 205 passing automated regression tests**
+STRIX works **100% offline** with zero keys for deterministic solving, Knowledge Base search (`33,755` docs), Dashboard, Visual Brain, and the `6`-challenge Practice Pack. Adding **even ONE API key** unlocks live AI reasoning, and adding 2–3 keys enables automatic failover if one provider hits a rate limit!
+
+### Easy Free-Tier Providers (No Credit Card Required to Start)
+1. **Groq (Very Fast):** Visit `https://console.groq.com/keys` → Sign in → Create API Key → starts with `gsk_...`
+2. **Google Gemini:** Visit `https://aistudio.google.com/apikey` → Create API Key → starts with `AIza...`
+3. **OpenRouter (Many Free Models):** Visit `https://openrouter.ai/keys` → Create Key → starts with `sk-or-v1-...`
+4. **NVIDIA NIM:** Visit `https://build.nvidia.com/` → Get API Key → starts with `nvapi-...`
+
+### Optional Paid / Local Providers
+- **OpenAI:** `https://platform.openai.com/api-keys` → put this in **`OPENAI_DIRECT_API_KEY=`** (or `OPENAI_API_KEY=`; `./setup_keys.sh` maps both cleanly).
+- **Anthropic Claude:** `https://console.anthropic.com/` → put this in `ANTHROPIC_API_KEY=`.
+- **100% Local Ollama:** Set `OLLAMA_ENABLED=1` (`http://127.0.0.1:11434/v1`).
 
 ---
 
-## Live Browser URLs & Session Writeups
+## Step 4 — Connect Your API Key to STRIX
 
-Run `sctf ui` anytime to verify HTTP `200` and display URLs (localhost `127.0.0.1` only):
-- **Web Dashboard:** `http://127.0.0.1:9195`
-- **Visual Brain:** `http://127.0.0.1:9196/brain`
-- **AI Router Status:** `http://127.0.0.1:9192/status`
-- **Live Token Monitor:** `http://127.0.0.1:9192/tokens/ui`
+Inside your cloned `Strix-CTF-V1` folder (or `~/strix-ctf/`):
 
-Every session automatically writes clean, masked, reproducible study notes to your Desktop:
+```bash
+# 1. Copy the template file
+cp api_keys.env.example api_keys.env
 
+# 2. Open it in nano (easy terminal editor)
+nano api_keys.env
+```
+
+Paste your key right after the `=` sign (leave untouched `YOUR_*_HERE` lines alone — STRIX skips them automatically):
+
+```env
+GROQ_API_KEY=gsk_paste_your_key_here
+GEMINI_API_KEY=AIza_paste_your_key_here
+OPENROUTER_API_KEY=YOUR_OPENROUTER_API_KEY_HERE
+NVIDIA_API_KEY=YOUR_NVIDIA_API_KEY_HERE
+OPENAI_DIRECT_API_KEY=YOUR_OPENAI_API_KEY_HERE
+```
+
+Save and close `nano`:
+- Press **`Ctrl + O`**, then **`Enter`** to save.
+- Press **`Ctrl + X`** to exit.
+
+Now apply your keys securely and reload the AI Router (`:9192`):
+
+```bash
+./setup_keys.sh
+```
+
+> **Security Note:** `setup_keys.sh` writes your keys atomically with strict `chmod 600` (owner-only read/write) to `~/strix-ctf/config/api_keys.env` and `~/strix-ctf/router_keys.env` and reloads the AI Router automatically. `api_keys.env` and `router_keys.env` are both in `.gitignore` so they are never committed to Git.
+
+*(Prefer an interactive hidden-input menu from any folder? Run `sctf keys` anytime!)*
+
+---
+
+## Step 5 — Verify Everything Is Green
+
+Run the built-in 16-check health checker:
+
+```bash
+~/strix-ctf/verify_install.sh
+```
+
+Expected output (`16 passed, 0 failed`):
 ```text
-~/Desktop/Strix_Hybrid-CTF_V1/<SESSION_NAME>/
-├── Challenge1_<ActualAgentName>.md
-├── Session_Summary.md
-├── Session_Report.html
-├── Session_Report.pdf
-├── Evidence_Manifest.json
-└── evidence/
+================================================================
+  STRIX Hybrid CTF V1 (V1.0.0) [Strix_Hybrid-CTF_V1] — 16-Check Health Doctor
+  STRIX_CTF_HOME: /home/<you>/strix-ctf
+  Target Ports:   Router :9192 | Dashboard :9195 | Brain :9196
+================================================================
+  [PASS] API key file configured (...)
+  [PASS] 1. Python & virtualenv runtime packages
+  [PASS] 2. V1 identity, CLI launchers, HUD meter URL & bin/strix.real SHA-256
+  [PASS] 3. Knowledge Base SQLite read-only (strix_kb.db >= 5,000 docs, mode=ro)
+  ...
+  [PASS] 15. Live HTTP services (:9192, :9195, :9196, UI/Designer/v8 & 401 fail-closed)
+  [PASS] 16. Expanded Intelligence (TTPs/Techniques, Repos, Dual-DB KB, Graph, Reasoner, Evaluator)
+================================================================
+  RESULT: 16 passed, 0 failed
+================================================================
 ```
 
-Stop background services cleanly anytime:
+---
+
+## Step 6 — Open the Web Dashboards
+
+Open your web browser (Chrome, Firefox, or Brave) and visit (`127.0.0.1` localhost only):
+
+1. **CTF Control Center:** `http://127.0.0.1:9195/`
+   - Switch between **11 themes** (10 dark themes + Daylight Clarity) from the theme menu.
+   - Explore **Overview**, **Findings**, **Evidence Assurance**, **v8 Intelligence**, **Architecture Explorer**, and **Report Designer** (10 customizable PDF/DOCX/MD templates with recorded PoC evidence).
+2. **Visual Brain Studio:** `http://127.0.0.1:9196/brain`
+   - Switch between **18 interactive graph layouts** to watch live agents, MCP tools, and verification checks in real time.
+3. **AI Router Health & Live Token Monitor:** `http://127.0.0.1:9192/health` · `http://127.0.0.1:9192/tokens/ui`
+
+---
+
+## Step 7 — Run Your First Authorized CTF Session
+
+Open a **new terminal** (or reload your shell with `source ~/.bashrc` / `source ~/.zshrc`):
+
 ```bash
-sctf stop
+# Confirm the CLI commands are ready
+strix --version
+sctf --help
 ```
 
-For the full flag, CLI, and HTTP API reference, see [CTF_COMMANDS_A_TO_Z.md](CTF_COMMANDS_A_TO_Z.md) and [README.md](README.md).
+Try the built-in 6-challenge offline practice pack first (zero API keys required — finishes `6/6 VERIFIED`):
+
+```bash
+sctf practice
+```
+
+Then run your first authorized local practice lab session (for example, `http://127.0.0.1:8080`):
+
+```bash
+strix --session College_CTF_2026 --target http://127.0.0.1:8080 --auth-mode lab
+# Or launch the interactive TUI with session prompt from any folder:
+sctf
+```
+
+While running:
+- The embedded **STRIX AI METER** at the top of your terminal shows **exact** live tokens, speed (`tok/s`), cache %, requests, and active model from `:9192`.
+- Press **`F2`** to open floating **Settings** or **`F9`** to **Pause / Resume** (`0` tokens burned while paused).
+- When finished, check your organized Markdown, HTML, PDF reports & SHA-256 evidence manifests in **`~/Desktop/Strix_Hybrid-CTF_V1/<SESSION_NAME>/`**!
+
+---
+
+## Optional: Install Docker for Isolated Sandbox Scans
+
+The Dashboard, Visual Brain, Report Designer, Knowledge Base, AI Router, and Python CTF solvers all work **without Docker**. If you also want isolated container tool sandboxing:
+
+```bash
+sudo apt update && sudo apt install -y docker.io
+sudo systemctl enable --now docker
+sudo usermod -aG docker "$USER"
+# Log out and log back in (or run: newgrp docker)
+docker pull ghcr.io/usestrix/strix-sandbox:1.4.2
+```
+
+---
+
+## Troubleshooting (Common Beginner Questions)
+
+### 1. `strix: command not found` or `sctf: command not found`
+Reload your shell config or call STRIX with its full path:
+```bash
+export PATH="$HOME/strix-ctf/bin:$HOME/.local/bin:$PATH"
+strix --version
+```
+
+### 2. Dashboard (`:9195`) or Router (`:9192`) shows `HTTP 000`
+Check if services are running:
+```bash
+# On standard Linux (systemd):
+systemctl --user status strix-ctf-router strix-ctf-dashboard
+systemctl --user restart strix-ctf-router strix-ctf-dashboard
+
+# On WSL2 / non-systemd Linux:
+~/strix-ctf/stop_strix.sh && ~/strix-ctf/start_strix.sh
+```
+Inspect logs to see the exact error:
+```bash
+tail -n 40 ~/strix-ctf/logs/*.log 2>/dev/null || journalctl --user -u strix-ctf-dashboard -n 40
+```
+
+### 3. PDF Export shows a WeasyPrint system-library warning
+Install the Pango/Cairo system libraries once:
+```bash
+sudo apt install -y libpango-1.0-0 libharfbuzz0b libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0
+```
+
+### 4. Port `9192`, `9195`, or `9196` is already in use
+Run STRIX Hybrid CTF V1 on custom ports (or auto-select free ports):
+```bash
+STRIX_AUTO_PORT=1 ~/strix-ctf/start_strix.sh
+# Or specify explicit custom ports:
+STRIX_CTF_ROUTER_PORT=19192 STRIX_CTF_DASHBOARD_PORT=19195 STRIX_CTF_BRAIN_PORT=19196 ~/strix-ctf/start_strix.sh
+```
+
+### 5. Router says "No upstream providers configured"
+Add at least one key to `api_keys.env` (see [Step 4](#step-4--connect-your-api-key-to-strix)) and run `./setup_keys.sh` (or `sctf keys`).
+
+### 6. Optional Deep Analytical Libraries (DuckDB / Tree-Sitter / Z3)
+```bash
+~/strix-ctf/.venv/bin/pip install -r ~/strix-ctf/requirements-v82-core.txt
+```
+
+---
+
+## How to Completely Uninstall STRIX Hybrid CTF V1
+
+*(Leaves any separate `~/.strix` Enterprise installation and Desktop writeups completely untouched.)*
+
+```bash
+systemctl --user disable --now strix-ctf-router strix-ctf-dashboard strix-ctf-visual-brain 2>/dev/null || true
+~/strix-ctf/stop_strix.sh 2>/dev/null || true
+rm -f ~/.config/systemd/user/strix-ctf-*.service
+systemctl --user daemon-reload 2>/dev/null || true
+rm -f ~/.local/bin/sctf
+rm -rf ~/strix-ctf
+```

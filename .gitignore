@@ -10,6 +10,8 @@ __pycache__/
 .env
 .env.*
 !.env.example
+api_keys.env
+router_keys.env
 config/api_keys.env
 config/*.local*
 config/providers.local.json
@@ -17,6 +19,7 @@ config/providers.json
 config/cli-config.json
 config/mcp-config.json
 config/settings.json
+ctf_workspace/
 *.pem
 *.key
 *.secret

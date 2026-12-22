@@ -37,8 +37,8 @@ for p in "$ROUTER_PORT" "$DASH_PORT" "$BRAIN_PORT"; do
   fi
 done
 
-# Load optional .env and config/api_keys.env (untouched YOUR_*_HERE values are auto-skipped)
-for env_file in "$STRIX_CTF_HOME/.env" "$STRIX_CTF_HOME/config/api_keys.env"; do
+# Load optional .env, router_keys.env, and config/api_keys.env (untouched YOUR_*_HERE values are auto-skipped)
+for env_file in "$STRIX_CTF_HOME/.env" "$STRIX_CTF_HOME/router_keys.env" "$STRIX_CTF_HOME/config/api_keys.env"; do
   if [[ -f "$env_file" ]]; then
     set -a
     # shellcheck disable=SC1090

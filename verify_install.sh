@@ -56,6 +56,20 @@ echo "  STRIX_CTF_HOME: $STRIX_CTF_HOME"
 echo "  Target Ports:   Router :$ROUTER_PORT | Dashboard :$DASH_PORT | Brain :$BRAIN_PORT"
 echo "================================================================"
 
+# Non-failing API key status check (ignores untouched YOUR_*_HERE placeholders; never prints raw keys)
+_KEY_CONFIGURED=""
+for _kf in "$STRIX_CTF_HOME/router_keys.env" "$STRIX_CTF_HOME/config/api_keys.env"; do
+  if [[ -f "$_kf" ]] && grep -E "^[A-Z0-9_]+=.+" "$_kf" | grep -vE "^(OLLAMA_BASE_URL|G4F_API_BASE)=" | grep -vqE "=(YOUR_|.*_HERE$|PLACEHOLDER$|CHANGEME$|0$)"; then
+    _KEY_CONFIGURED="$_kf"
+    break
+  fi
+done
+if [[ -n "$_KEY_CONFIGURED" ]]; then
+  echo "  [PASS] API key file configured ($_KEY_CONFIGURED)"
+else
+  echo "  [WARN] No real API keys configured yet -> copy api_keys.env.example to api_keys.env, add 1+ key, and run ./setup_keys.sh (offline mode still works)"
+fi
+
 check "1. Python & virtualenv runtime packages" \
   "$VENV_PY" -c "import fastapi, uvicorn, pydantic, PIL, yaml, markdown, openpyxl"
 
@@ -274,16 +288,20 @@ assert len(getattr(mcp_ctf_server, 'TOOLS', ())) >= 50"
 
 # 15. Optional live HTTP checks on :$ROUTER_PORT / :$DASH_PORT / :$BRAIN_PORT when services are running
 if [[ "${VERIFY_LIVE_SERVICES:-0}" == "1" ]] || [[ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$DASH_PORT/health" 2>/dev/null || echo 000)" == "200" ]]; then
-  check "15. Live HTTP services (:$ROUTER_PORT, :$DASH_PORT, :$BRAIN_PORT & 401 fail-closed)" \
+  check "15. Live HTTP services (:$ROUTER_PORT, :$DASH_PORT, :$BRAIN_PORT, UI/Designer/v8 & 401 fail-closed)" \
     bash -c '[[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:'"$ROUTER_PORT"'/health")" == "200" ]] \
+      && [[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:'"$DASH_PORT"'/")" == "200" ]] \
       && [[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:'"$DASH_PORT"'/health")" == "200" ]] \
       && [[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:'"$DASH_PORT"'/api/observability/health")" == "200" ]] \
+      && [[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:'"$DASH_PORT"'/api/docs/designer/templates?thumbnails=false")" == "200" ]] \
+      && [[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:'"$DASH_PORT"'/api/v8/intelligence/overview")" == "200" ]] \
       && curl -fsS --max-time 4 "http://127.0.0.1:'"$DASH_PORT"'/api/ctf/overview" | "$1" -c "import json, sys; d=json.load(sys.stdin); assert d.get(\"version\")==\"V1.0.0\" and d.get(\"technical_id\")==\"Strix_Hybrid-CTF_V1\", d" \
       && [[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:'"$DASH_PORT"'/api/admin/ctf/private-evidence?reveal=1")" == "401" ]] \
       && [[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:'"$BRAIN_PORT"'/brain")" == "200" ]] \
+      && [[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:'"$BRAIN_PORT"'/visual-brain/brain.js")" == "200" ]] \
       && [[ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 4 "http://127.0.0.1:'"$BRAIN_PORT"'/api/brain/ctf")" == "200" ]]' _ "$VENV_PY"
 else
-  echo "  [INFO] 15. Live web services not started yet (optional). Start anytime with: sctf ui (or ./start_strix_ctf.sh)"
+  echo "  [INFO] 15. Live web services not started yet (optional). Start anytime with: ~/strix-ctf/start_strix.sh"
 fi
 
 check "16. Expanded Intelligence (TTPs/Techniques, Repos, Dual-DB KB, Graph, Reasoner, Evaluator)" \
