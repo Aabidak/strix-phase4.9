@@ -3,7 +3,7 @@
 # STRIX Hybrid CTF V1 (V1.0.0) [Strix_Hybrid-CTF_V1] — Simple Global Launcher
 # ==============================================================================
 # Works from any folder after running ./setup.sh once!
-# Commands: sctf | sctf keys | sctf ui | sctf stop | sctf doctor | sctf --help
+# Commands: sctf | sctf keys | sctf ui | sctf practice | sctf doctor | sctf stop
 # ==============================================================================
 set -euo pipefail
 
@@ -16,14 +16,45 @@ export STRIX_CTF_MODE="1"
 
 VENV_PY="$STRIX_CTF_HOME/.venv/bin/python"
 [[ -x "$VENV_PY" ]] || VENV_PY="$(command -v python3)"
-ROUTER_PORT="${STRIX_CTF_ROUTER_PORT:-9192}"
-DASH_PORT="${STRIX_CTF_DASHBOARD_PORT:-9195}"
-BRAIN_PORT="${STRIX_CTF_BRAIN_PORT:-9196}"
+
+# Port resolution: explicit env override -> logs/active_ports.env -> V1 defaults
+_EXPLICIT_ROUTER_PORT="${STRIX_CTF_ROUTER_PORT:-${STRIX_ROUTER_PORT:-}}"
+_EXPLICIT_DASH_PORT="${STRIX_CTF_DASHBOARD_PORT:-${STRIX_DASHBOARD_PORT:-}}"
+_EXPLICIT_BRAIN_PORT="${STRIX_CTF_BRAIN_PORT:-${STRIX_BRAIN_PORT:-}}"
+ROUTER_PORT=""
+DASH_PORT=""
+BRAIN_PORT=""
+if [[ -f "$STRIX_CTF_HOME/logs/active_ports.env" ]]; then
+  while IFS='=' read -r _ak _av; do
+    [[ -z "$_ak" || "$_ak" == \#* ]] && continue
+    _av="${_av%\"}"
+    _av="${_av#\"}"
+    case "$_ak" in
+      STRIX_CTF_ROUTER_PORT) ROUTER_PORT="$_av" ;;
+      STRIX_CTF_DASHBOARD_PORT) DASH_PORT="$_av" ;;
+      STRIX_CTF_BRAIN_PORT) BRAIN_PORT="$_av" ;;
+    esac
+  done < "$STRIX_CTF_HOME/logs/active_ports.env"
+fi
+ROUTER_PORT="${_EXPLICIT_ROUTER_PORT:-${ROUTER_PORT:-9192}}"
+DASH_PORT="${_EXPLICIT_DASH_PORT:-${DASH_PORT:-9195}}"
+BRAIN_PORT="${_EXPLICIT_BRAIN_PORT:-${BRAIN_PORT:-9196}}"
 
 ensure_services() {
   if ! curl -sf --max-time 1 "http://127.0.0.1:${ROUTER_PORT}/health" >/dev/null 2>&1; then
     echo "[INFO] Starting STRIX Hybrid CTF services..."
     bash "$STRIX_CTF_HOME/start_strix_ctf.sh" >/dev/null
+    # Refresh active ports in case STRIX_AUTO_PORT=1 selected alternate ports
+    if [[ -f "$STRIX_CTF_HOME/logs/active_ports.env" ]]; then
+      while IFS='=' read -r _ak _av; do
+        [[ -z "$_ak" || "$_ak" == \#* ]] && continue
+        case "$_ak" in
+          STRIX_CTF_ROUTER_PORT) ROUTER_PORT="${_EXPLICIT_ROUTER_PORT:-$_av}" ;;
+          STRIX_CTF_DASHBOARD_PORT) DASH_PORT="${_EXPLICIT_DASH_PORT:-$_av}" ;;
+          STRIX_CTF_BRAIN_PORT) BRAIN_PORT="${_EXPLICIT_BRAIN_PORT:-$_av}" ;;
+        esac
+      done < "$STRIX_CTF_HOME/logs/active_ports.env"
+    fi
   fi
 }
 
@@ -39,7 +70,8 @@ STRIX Hybrid CTF V1 (V1.0.0) — Beginner Cheat Sheet
   sctf keys status            Show which providers are configured (never prints raw keys)
   sctf ui                     Show live Dashboard, Visual Brain & Token Monitor URLs
   sctf status                 Same as 'sctf ui' (with live health check)
-  sctf start | stop | restart Control background services (:9192 / :9195 / :9196)
+  sctf practice [--dir <D>]   Run the 6-challenge offline practice pack (zero API keys needed)
+  sctf start | stop | restart Control background services (:${ROUTER_PORT} / :${DASH_PORT} / :${BRAIN_PORT})
   sctf doctor                 Run the 16-check installation health verification
   sctf --full-help            View complete native STRIX CLI flags & options
 
@@ -52,6 +84,57 @@ case "$cmd" in
   keys)
     shift
     exec "$VENV_PY" "$STRIX_CTF_HOME/scripts/manage_keys.py" "$@"
+    ;;
+  practice)
+    shift
+    _prac_dir="$STRIX_CTF_HOME/ctf_projects/_practice_pack"
+    if [[ "${1:-}" == "--dir" && -n "${2:-}" ]]; then
+      _prac_dir="$2"
+      shift 2
+    elif [[ "${1:-}" == --dir=* ]]; then
+      _prac_dir="${1#--dir=}"
+      shift
+    fi
+    exec "$VENV_PY" -c '
+import hashlib, sys
+from pathlib import Path
+
+home = Path(sys.argv[1])
+out_dir = Path(sys.argv[2]).expanduser().resolve()
+sys.path.insert(0, str(home))
+from ctf import CTFWorkspaceEngine, generate_practice_pack
+
+pack = generate_practice_pack(out_dir / "challenges")
+eng = CTFWorkspaceEngine(base_root=out_dir / "workspaces")
+verified = 0
+total = len(pack["challenges"])
+print(f"STRIX Hybrid CTF V1 — Offline 6-Challenge Practice Pack ({out_dir})")
+print("-" * 74)
+for ch in pack["challenges"]:
+    ws = eng.start_workspace(
+        title=ch["title"],
+        category_hint=ch["category"],
+        artifact_paths=[ch["artifact"]],
+        expected_flag_sha256=ch["expected_flag_sha256"],
+        operating_profile="FAST",
+        ai_assist=False,
+    )
+    exp = ch["expected_flag_sha256"]
+    conf = ws.get("confirmed_flags") or []
+    matched = any(
+        hashlib.sha256(str(f.get("value", "")).encode("utf-8")).hexdigest() == exp
+        for f in conf
+    )
+    ok = (ws.get("flag_status") == "VERIFIED") and matched
+    if ok:
+        verified += 1
+    tag = "VERIFIED" if ok else str(ws.get("flag_status") or "UNVERIFIED")
+    cid, ctitle, ccat = ch["id"], ch["title"], ch["category"]
+    print(f"  [{tag:<8}] {cid}  {ctitle:<28} ({ccat})")
+print("-" * 74)
+print(f"RESULT: {verified}/{total} VERIFIED (blind SHA-256 check, zero API keys used)")
+sys.exit(0 if verified == total and total == 6 else 1)
+' "$STRIX_CTF_HOME" "$_prac_dir"
     ;;
   start)
     exec bash "$STRIX_CTF_HOME/start_strix_ctf.sh"

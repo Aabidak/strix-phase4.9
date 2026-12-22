@@ -196,7 +196,7 @@ cp config/providers.example.json config/providers.json
 chmod 600 config/providers.json
 
 mkdir -p run logs strix_runs sessions ctf_projects
-chmod +x bin/strix bin/strix-ctf start_strix_ctf.sh stop_strix_ctf.sh verify_install.sh
+chmod +x setup.sh bin/sctf bin/strix bin/strix-ctf scripts/manage_keys.py start_strix_ctf.sh stop_strix_ctf.sh verify_install.sh
 ```
 
 > **Note about `bin/strix.real` (Handled Automatically by `./setup.sh`):**  
@@ -216,14 +216,15 @@ source ~/.bashrc
 
 ## 5. Verify Your Installation (16-Check Health Doctor)
 
-Run the built-in health check script inside `~/strix-ctf`:
+Run the built-in health check from any folder (or `./verify_install.sh` inside `~/strix-ctf`):
 
 ```bash
-cd ~/strix-ctf
-./verify_install.sh
+sctf doctor
+# Equivalent inside the repo:
+cd ~/strix-ctf && ./verify_install.sh
 ```
 
-It checks Python packages, CLI version, read-only SQLite Knowledge Base (`strix_kb.db`), placeholder secret skipping, all `324` specialists / `13` divisions / `41` verifiers, `2,040` skills, `1,020` methodologies, `60` playbooks, `120` patterns, `315` tools, `14` LLM provider adapters, `108` verification strategies, anti-self-approval, SQLite WAL memory, and MCP definitions.
+It checks Python packages, V1 identity & CLI launchers (`sctf` / `bin/strix` / `bin/strix.real` SHA-256), read-only SQLite Knowledge Base (`strix_kb.db`), isolated placeholder secret skipping, all `324` specialists / `13` divisions / `41` verifiers, `2,040` skills, `1,020` methodologies, `60` playbooks, `120` patterns, `315` tools, `14` LLM provider adapters, `108` verification strategies, anti-self-approval, SQLite WAL memory, inline workspace & Desktop docs, `6/6` offline practice pack, Visual Brain graph builder, MCP definitions, live `:9192/:9195/:9196` endpoints (including HTTP `401` fail-closed check), and expanded intelligence records.
 
 ---
 
@@ -286,11 +287,12 @@ chmod 600 ~/strix-ctf/config/api_keys.env
 
 ## 7. Starting, Opening & Stopping Services
 
-### Start Background Services (Router + Dashboard + Visual Brain)
+### Check Live URLs (Auto-Starts Router + Dashboard + Visual Brain)
 
 ```bash
-cd ~/strix-ctf
-bash ./start_strix_ctf.sh
+sctf ui
+# Equivalent inside the repo:
+cd ~/strix-ctf && bash ./start_strix_ctf.sh
 ```
 
 You should see HTTP `200` health checks for all three localhost services:
@@ -304,7 +306,8 @@ You should see HTTP `200` health checks for all three localhost services:
 ### Stop Background Services Cleanly
 
 ```bash
-bash ~/strix-ctf/stop_strix_ctf.sh
+sctf stop
+# Equivalent: bash ~/strix-ctf/stop_strix_ctf.sh
 ```
 
 ### If Ports Are Busy
@@ -322,8 +325,8 @@ STRIX_AUTO_PORT=1 bash ~/strix-ctf/start_strix_ctf.sh
 ### Scenario A: Start Your First Named CTF Session (Interactive TUI)
 
 ```bash
-cd ~/strix-ctf
-./bin/strix --session College_CTF_2026
+sctf --session College_CTF_2026
+# Or simply run `sctf` and type your session name when prompted!
 ```
 
 - Creates `~/Desktop/Strix_Hybrid-CTF_V1/College_CTF_2026/` automatically.
@@ -331,13 +334,13 @@ cd ~/strix-ctf
 - Ask questions in plain English inside the terminal (for example: *"Explain how to check a JWT token for weak algorithms"* or *"Analyze this authorized lab step by step"*).
 
 > **Tip — What to pick when asked `Mount working directory?`:**  
-> - If you ran `./bin/strix` from your home folder (`~` / `/home/youruser`), select **`Skip`** so your entire home directory is **not** mounted writable inside the sandbox.  
+> - If you ran `sctf` from your home folder (`~` / `/home/youruser`), select **`Skip`** so your entire home directory is **not** mounted writable inside the sandbox.  
 > - If you want the agent to edit challenge files directly, `cd` into a small dedicated folder (like `~/ctf_work/day1/`) first, then choose **`Mount`**.
 
 ### Scenario B: Authorized Web CTF Lab Challenge
 
 ```bash
-./bin/strix --session Web_Practice_01 \
+sctf --session Web_Practice_01 \
   -t http://127.0.0.1:8080/labs/LAB-001 \
   --ctf-category web \
   --auth-mode lab
@@ -346,7 +349,7 @@ cd ~/strix-ctf
 ### Scenario C: Offline File Challenge (Crypto / Forensics / Stego / RE / Pwn / PCAP)
 
 ```bash
-./bin/strix --session Crypto_Practice \
+sctf --session Crypto_Practice \
   --ctf-category crypto \
   --workspace-file ./cipher.txt \
   --instruction "Inspect this ciphertext, explain every decoding step for a beginner, and verify any candidate flag"
@@ -355,28 +358,38 @@ cd ~/strix-ctf
 ### Scenario D: Passive Study & Knowledge-Base Mode (Zero Active Probing)
 
 ```bash
-./bin/strix --session Study_Notes \
+sctf --session Study_Notes \
   --passive-only \
   --instruction "Explain SQL injection prevention and blind detection patterns using the offline KB"
 ```
 
-### Scenario E: Keyboard Shortcuts & Session Controls
+### Scenario E: Built-In 6-Challenge Offline Practice Pack (Zero API Keys)
+
+```bash
+sctf practice
+```
+
+Runs 6 self-contained beginner challenges (layered crypto, repeating XOR, weak RSA, zero-width stego, PCAP HTTP, obfuscated JS RE) through `CTFWorkspaceEngine` and checks blind SHA-256 verification.
+
+### Scenario F: Keyboard Shortcuts & Session Controls
 
 | Shortcut / Command | What It Does |
 |---|---|
 | `F2` *(inside TUI)* | Open live floating **Settings** panel |
 | `F9` *(inside TUI)* | **Pause / Resume** active run in-place (`0` tokens used while paused!) |
 | `Ctrl+C` *(inside TUI)* | Cleanly quit the terminal UI |
-| `./bin/strix pause` | Pause an active session from a second terminal |
-| `./bin/strix resume [run]` | Resume a paused session or pick a previous run |
-| `./bin/strix settings` | Open interactive Settings & Control Center |
-| `./bin/strix tokens` | View live token usage & speeds (`--once`, `--json`, `--reset`) |
-| `./bin/strix --live-tokens ...` | Launch a companion live token monitor alongside your run |
-| `./bin/strix --report` | Rebuild session Markdown, HTML, PDF & Evidence Manifests |
+| `sctf pause` | Pause an active session from a second terminal |
+| `sctf resume [run]` | Resume a paused session or pick a previous run |
+| `sctf settings` | Open interactive Settings & Control Center |
+| `sctf tokens` | View live token usage & speeds (`--once`, `--json`, `--reset`) |
+| `sctf --live-tokens ...` | Launch a companion live token monitor alongside your run |
+| `sctf --report` | Rebuild session Markdown, HTML, PDF & Evidence Manifests |
 
 ---
 
 ## 9. Complete CLI Commands & Flags Reference
+
+All flags below work with `sctf` (or `~/strix-ctf/bin/strix`):
 
 | Flag / Subcommand | Purpose |
 |---|---|
@@ -398,17 +411,17 @@ cd ~/strix-ctf
 | `--max-budget <USD>` / `--max-turns <N>` | Hard spending or turn caps. |
 | `-r [RUN_NAME]` | Resume a named prior run. |
 | `--ctf, --ctf-mode` | Ensure isolated CTF Intelligence MCP servers stay mounted. |
-| `strix tokens [--once\|--json\|--reset]` | Check live AI token counters and speed. |
-| `strix settings` | Configure preferred model, theme, and profiles. |
-| `strix view [RUN]` | Inspect a completed or running session. |
-| `strix completions <bash\|zsh\|fish>` | Generate shell tab completion. |
-| `strix --help` | Print full help menu. |
+| `sctf tokens [--once\|--json\|--reset]` | Check live AI token counters and speed. |
+| `sctf settings` | Configure preferred model, theme, and profiles. |
+| `sctf view [RUN]` | Inspect a completed or running session. |
+| `sctf completions <bash\|zsh\|fish>` | Generate shell tab completion. |
+| `sctf --help` / `sctf --full-help` | Print beginner cheat sheet or full native CLI help menu. |
 
 ---
 
 ## 10. Dashboard, Visual Brain & Report Designer Tour
 
-Open these URLs after running `bash ~/strix-ctf/start_strix_ctf.sh`:
+Open these URLs after running `sctf ui` (or `bash ~/strix-ctf/start_strix_ctf.sh`):
 
 ### Dashboard (`http://127.0.0.1:9195`)
 - **System Overview:** Live service health (`36/38` components), router status, curated KB count (`33,755` docs + any learned lessons in your local `_shared_ctf_knowledge.db`), RAM/CPU/disk headroom.
@@ -427,7 +440,7 @@ Open these URLs after running `bash ~/strix-ctf/start_strix_ctf.sh`:
 
 ## 11. Where Your Session Writeups & Evidence Are Saved
 
-Every time you run `./bin/strix --session <SESSION_NAME>`, STRIX automatically creates a private (`0700` folder, `0600` files) study folder on your Desktop:
+Every time you run `sctf --session <SESSION_NAME>`, STRIX automatically creates a private (`0700` folder, `0600` files) study folder on your Desktop:
 
 ```text
 ~/Desktop/Strix_Hybrid-CTF_V1/
@@ -469,8 +482,11 @@ AI models sometimes guess plausible-looking flags. STRIX prevents false confiden
 ```text
 Strix-CTF-V1/
 ├── bin/
-│   ├── strix                      # Main native hybrid launcher (place bin/strix.real here)
+│   ├── sctf                       # Simple global CLI launcher (linked to ~/.local/bin/sctf)
+│   ├── strix                      # Main native hybrid launcher (bin/strix.real downloaded by ./setup.sh)
 │   └── strix-ctf                  # Companion CTF helper launcher
+├── scripts/
+│   └── manage_keys.py             # Interactive 14-provider API key manager (chmod 600, atomic write)
 ├── config/
 │   ├── api_keys.env.example       # 14-provider placeholder template (copy -> api_keys.env)
 │   ├── cli-config.example.json    # CLI router config template (copy -> cli-config.json)
@@ -494,9 +510,10 @@ Strix-CTF-V1/
 ├── skill_dashboard.py             # Unified Dashboard & Visual Brain backend (:9195 / :9196)
 ├── skill_selector.py              # Automatic skill & specialist selection engine
 ├── desktop_sync.py                # Desktop session documentation sync watcher
+├── setup.sh                       # One-time permanent setup (.venv, strix.real SHA-256, 0600 configs, sctf link)
 ├── start_strix_ctf.sh             # Start :9192 / :9195 / :9196 safely
 ├── stop_strix_ctf.sh              # PID-scoped safe service stopper
-├── verify_install.sh              # 16-check installation health doctor
+├── verify_install.sh              # 16-check installation health doctor (sctf doctor)
 ├── tests/                         # 205 automated regression tests
 ├── AUTHORIZED_USE.md              # Rules of engagement & educational use policy
 ├── BEGINNER_SETUP_GUIDE.md        # Quick-start reference
@@ -508,11 +525,11 @@ Strix-CTF-V1/
 ## 14. Troubleshooting FAQ (Common Beginner Issues)
 
 <details>
-<summary><b>1. <code>Model connection failed</code> when I launch <code>./bin/strix</code></b></summary>
+<summary><b>1. <code>Model connection failed</code> when I launch <code>sctf</code></b></summary>
 
-1. Make sure background services are running: `bash ~/strix-ctf/start_strix_ctf.sh`.
+1. Make sure background services are running: `sctf ui` (or `bash ~/strix-ctf/start_strix_ctf.sh`).
 2. Check router health: `curl http://127.0.0.1:9192/health` (should return HTTP `200`).
-3. Verify at least one key in `config/api_keys.env` has replaced its `YOUR_*_HERE` placeholder (or set `OLLAMA_ENABLED=1` for local Ollama).
+3. Verify at least one key is configured with `sctf keys status` (or run `sctf keys` to add Gemini, Groq, NVIDIA NIM, or enable local Ollama).
 4. If a provider returns HTTP `402` (quota exhausted) or `429` (rate limited) or `503` (temporary outage), switch to another free-tier provider such as Gemini, Groq, or NVIDIA NIM.
 </details>
 
@@ -525,7 +542,7 @@ Simply re-run `./setup.sh` with internet access — it automatically downloads t
 <details>
 <summary><b>3. Port <code>9192</code>, <code>9195</code>, or <code>9196</code> is already in use</b></summary>
 
-Run `bash ~/strix-ctf/stop_strix_ctf.sh` first, or start automatically on free ports with:
+Run `sctf stop` first, or start automatically on free ports with:
 ```bash
 STRIX_AUTO_PORT=1 bash ~/strix-ctf/start_strix_ctf.sh
 ```
@@ -534,7 +551,7 @@ STRIX_AUTO_PORT=1 bash ~/strix-ctf/start_strix_ctf.sh
 <details>
 <summary><b>4. Dashboard shows <code>Standby</code> and <code>0</code> findings</b></summary>
 
-That is normal before you start a challenge! Launch `./bin/strix --session My_First_CTF` to begin tracking a live session.
+That is normal before you start a challenge! Launch `sctf --session My_First_CTF` to begin tracking a live session.
 </details>
 
 <details>
@@ -566,4 +583,4 @@ Read [AUTHORIZED_USE.md](AUTHORIZED_USE.md) before running any challenge.
 
 ---
 
-**Happy Learning & Happy Flag Hunting!** If you run into a setup issue, check `./verify_install.sh` and `http://127.0.0.1:9192/status` first.
+**Happy Learning & Happy Flag Hunting!** If you run into a setup issue, check `sctf doctor` and `http://127.0.0.1:9192/status` first.

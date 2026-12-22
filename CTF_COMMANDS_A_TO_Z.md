@@ -1,101 +1,145 @@
-# STRIX Phase 4.9.2 — Complete Commands & API Reference (A to Z)
+# STRIX Hybrid CTF V1 (`V1.0.0`) — Complete Commands & API Reference (A to Z)
+
+**Technical ID:** `Strix_Hybrid-CTF_V1` · **Release:** `V1.0.0` · **Authorized Use:** [AUTHORIZED_USE.md](AUTHORIZED_USE.md)
 
 ---
 
-## 1. Main Unified `strix` Application (Interactive Terminal)
+## 1. Daily Global Commands (`sctf`)
 
-Launch the full STRIX Phase 4.9.2 interactive workspace:
-
-```bash
-strix
-# Or launch straight into the guided CTF Workspace:
-strix --ctf
-```
-
-### Commands Inside `strix>`
+After running `./setup.sh` once, `sctf` works from any folder (installed in `~/.local/bin/sctf`):
 
 | Command | Action |
 |---|---|
-| `Start CTF challenge` | Enters the guided 10-step CTF Workspace (files, pasted data, source, PCAP, or optional authorized lab URL — offline challenges require no URL) |
-| `todo` / `tasks` | Displays current workspace TODO DAG with states (`PENDING`, `RUNNING`, `COMPLETED`, `BLOCKED`, `FAILED`, `VERIFIED`) and dependencies |
-| `evidence` | Lists SHA-256 sealed evidence items collected during analysis |
-| `flags` | Shows **Confirmed (`VERIFIED`)** vs **Unverified (`CANDIDATE`)** vs **Rejected (`INVALID`)** flags |
-| `explain` / `hint` | Shows progressive hints, KB links, AI explanation (if active), or clear reasons why a challenge is incomplete |
-| `ask <question>` | Interactive Q&A about the active challenge (AI-assisted via `:9092`, with graceful Offline fallback) |
-| `report` | Displays aligned Markdown, HTML & JSON writeup paths and preview |
-| `sessions` | Lists all persisted CTF workspace checkpoints |
-| `resume <workspace_id>` | Resumes any saved CTF workspace |
-| `practice` | Runs the built-in 6-challenge offline training pack inside full CTF Workspaces |
-| `kb <query>` | Searches the 9,425-document offline Security Knowledge Base (`strix_kb.db`) |
-| `tools` | Shows installed vs missing host tools plus built-in pure-Python analyzers |
-| `mcp` | Shows Phase 4.9 MCP server interfaces (`strix-ctf`, `strix-kb`, `strix-tool-intel`, `strix-live-intel`) |
-| `mode [auto\|offline\|ai]` | Displays or switches Operating Profile (`OFFLINE MODE` vs `AI-ASSISTED MODE`) |
-| `models [select <name>]` | Inspects AI Router (`:9092`) ready models or sets preferred model |
-| `settings [set <k> <v>]` | Views or persists settings in `config/settings.json` |
-| `resources` / `health` / `status` | Live CPU, RAM, disk, service health, KB & mode telemetry |
-| `start` / `stop` | Starts or stops local STRIX services (`:9092`, `:9095`, `:9096/brain`) |
-| `dashboard` / `brain` | Prints exact localhost URLs for Dashboard and Visual Brain |
-| `help` / `exit` | Shows help or exits STRIX cleanly |
+| `sctf` | Auto-starts services if needed, prompts for an operator-defined session name, and launches the native interactive TUI |
+| `sctf --session <NAME>` | Starts or resumes a named session directly (`~/Desktop/Strix_Hybrid-CTF_V1/<NAME>/`) |
+| `sctf -t <URL>` | Analyzes an authorized CTF lab URL |
+| `sctf --workspace-file <FILE>` | Copies a local challenge artifact safely into `/workspace` (original stays untouched) |
+| `sctf keys` | Interactive 14-provider API key menu (hidden input, atomic `chmod 600` save, auto-reloads Router) |
+| `sctf keys status` | Shows configured vs unset providers (never prints raw API keys) |
+| `sctf keys set <provider> <val>` | One-line key setter (e.g., `sctf keys set gemini <KEY>`, `sctf keys set ollama on`) |
+| `sctf keys clear <provider>` | Resets a provider entry back to its `YOUR_*_HERE` placeholder |
+| `sctf ui` / `sctf status` | Ensures services are up and displays live HTTP status & URLs (`:9195`, `:9196/brain`, `:9192/status`, `:9192/tokens/ui`) |
+| `sctf practice [--dir <DIR>]` | Generates & runs the built-in 6-challenge offline CTF practice pack (`6/6 VERIFIED`, zero API keys required) |
+| `sctf doctor` / `sctf verify` | Runs the 16-check installation health doctor (`verify_install.sh`) |
+| `sctf start` / `sctf stop` / `sctf restart` | Starts, safely stops (PID-scoped), or restarts local services (`:9192`, `:9195`, `:9196`) |
+| `sctf --help` | Prints the beginner `sctf` cheat sheet |
+| `sctf --full-help` | Prints the complete native `bin/strix --help` CLI reference |
 
 ---
 
-## 2. Direct Non-Interactive `strix` CLI Commands
+## 2. Native `bin/strix` Flags, Subcommands & TUI Shortcuts
 
-```bash
-strix --version
-strix status [--json]
-strix ctf --title "Layered Cipher" --artifact cipher.txt [--flag-prefix picoCTF] [--expected-sha256 <hex>] [--json]
-strix ctf --title "Inline Decode" --inline "Q1RGe2V4YW1wbGV9"
-strix ctf --title "Authorized Lab" --url http://127.0.0.1:8080/ --category web_exploitation
-strix sessions [--json]
-strix kb "JWT signature verification"
-strix models [--select <model_id>]
-strix settings [--mode offline|ai|auto] [--flag-prefix CTF]
-strix practice [--dir ./strix_ctf_practice] [--json]
-strix tools | mcp | resources | start | stop
-```
+All flags below work directly with `sctf` (or `~/strix-ctf/bin/strix`):
 
----
+### Common Flags
 
-## 3. Web Dashboard & Visual Brain Endpoints (`127.0.0.1`)
-
-| Endpoint | Purpose |
+| Flag | Purpose |
 |---|---|
-| `GET http://127.0.0.1:9095/` | Unified STRIX Dashboard (Skills, KB, Tool Intelligence, Settings & integrated `"Start CTF Challenge"` Workspace) |
-| `GET http://127.0.0.1:9095/api/strix/system-status` | Live Operating Mode, Router/Dashboard/Brain health, KB docs, MCPs, CPU/RAM/disk, active workspace |
-| `GET http://127.0.0.1:9095/api/ctf/workspaces` | List persisted CTF workspaces & progress |
-| `POST http://127.0.0.1:9095/api/ctf/workspaces/start` | Launch a full 10-step CTF Workspace from HTTP/Browser |
-| `GET http://127.0.0.1:9095/api/ctf/workspaces/{id}` | Detailed workspace state (TODO DAG, specialists, KB, evidence, flags) |
-| `GET http://127.0.0.1:9095/api/ctf/workspaces/{id}/writeup` | Render generated HTML CTF writeup |
-| `POST http://127.0.0.1:9095/api/ctf/workspaces/{id}/ask` | AI-assisted or offline structured Q&A |
-| `GET http://127.0.0.1:9096/brain` | Functional Visual Brain UI (opens in live CTF mode) |
-| `GET http://127.0.0.1:9096/api/brain/ctf` | Read-only live CTF Brain summary (masked flags, active workspace, specialists, tools) |
-| `GET http://127.0.0.1:9096/api/brain/graph?mode=ctf` | Full CTF Graph JSON (workspace, category, specialists, TODO tasks + `depends_on`, KB, tools, evidence, flags) |
-| `GET http://127.0.0.1:9092/status` | AI Router pool & model status |
+| `--session <NAME>` | Operator-defined session name independent of any target URL |
+| `-t, --target <TARGET>` | Authorized URL, localhost lab, repo, directory, domain, or IP (repeatable) |
+| `--target-list <PATH>` | Text file with one authorized target per line |
+| `--ctf-category <cat>` | Hint category: `web`, `crypto`, `forensics`, `rev`, `pwn`, `misc`, `network`, `osint` |
+| `--workspace-file <PATH[:DEST]>` | Copy a local artifact safely into `/workspace` |
+| `--instruction "<text>"` | Inline plain-English challenge instructions or study goal |
+| `--instruction-file <PATH>` | Load detailed instructions from a file |
+| `--skills <names>` / `--skills-dir <PATH>` | Override auto-skill selection or attach extra custom skills directories |
+| `--desktop-dir <DIR>` | Override OS Desktop root for session writeups |
+| `--auth-mode {operator,strict,lab}` | Authorization boundary (`lab` restricts to loopback/RFC1918; `--strict-auth` / `--lab-mode` shorthands) |
+| `--passive-only` | Read-only analysis, offline KB lookup & reporting only (no active probing) |
+| `--fresh` / `--rerun <ids>` | Start a fresh run ID or rerun specific methodology IDs |
+| `-n, --non-interactive` | Run headless without TUI and exit on completion |
+| `--max-budget <USD>` / `--max-turns <N>` | Hard spending or turn caps |
+| `-r [RUN_NAME]` | Resume a prior named run |
+| `--ctf, --ctf-mode` | Ensure isolated CTF Intelligence MCP servers stay mounted |
+| `--live-tokens` | Launch a companion live token monitor alongside the run |
+| `--report` | Rebuild session Markdown, HTML, PDF & Evidence Manifests |
 
----
-
-## 4. Companion Direct Utility CLI (`strix-ctf`)
-
-For quick one-line utilities outside the workspace, `strix-ctf` remains installed alongside `strix`:
+### Subcommands
 
 ```bash
-strix-ctf decode <text-or-file>
-strix-ctf inspect <file>
-strix-ctf rsa --file rsa_params.txt
-strix-ctf cyclic create 200
-strix-ctf cyclic find 0x6161616b
-strix-ctf playbook [web|crypto|forensics|stego|re|pwn|network|osint]
+sctf tokens [--once|--json|--reset]   # Inspect live AI token usage & throughput
+sctf pause                            # Pause an active run from another terminal
+sctf resume [RUN_NAME]                # Resume a paused or prior run
+sctf settings                         # Open interactive Settings & Control Center
+sctf view [RUN_NAME]                  # Inspect a completed or active session
+sctf completions <bash|zsh|fish>      # Generate shell tab completion
+```
+
+### Interactive TUI Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `F2` | Open live floating **Settings** panel |
+| `F9` | **Pause / Resume** active run in-place (`0` tokens consumed while paused) |
+| `Ctrl+C` | Exit the terminal UI cleanly |
+
+### Quick Usage Examples
+
+```bash
+# Authorized localhost web lab
+sctf --session Web_Practice_01 -t http://127.0.0.1:8080/labs/LAB-001 --ctf-category web --auth-mode lab
+
+# Offline artifact analysis (crypto / forensics / stego / RE / pwn / PCAP)
+sctf --session Crypto_Practice --ctf-category crypto --workspace-file ./cipher.txt \
+  --instruction "Explain every decoding step clearly and verify any candidate flag"
+
+# Passive knowledge-base study mode
+sctf --session Study_Notes --passive-only --instruction "Explain JWT alg confusion defenses using the offline KB"
 ```
 
 ---
 
-## 5. Lifecycle & Verification Scripts
+## 3. Localhost HTTP Endpoints (`127.0.0.1` Only)
+
+Default ports are strictly isolated from Enterprise ports (`9092`, `9095`, `9096` are explicitly refused).
+
+| Service | Endpoint | Purpose |
+|---|---|---|
+| **AI Router (`:9192`)** | `GET http://127.0.0.1:9192/health` | Liveness health check (`HTTP 200`) |
+| **AI Router (`:9192`)** | `GET http://127.0.0.1:9192/status` | 14-provider router pool, readiness & model status |
+| **AI Router (`:9192`)** | `GET http://127.0.0.1:9192/tokens/ui` | Live browser token usage & latency monitor |
+| **AI Router (`:9192`)** | `GET http://127.0.0.1:9192/v1/models` | OpenAI-compatible active model catalogue |
+| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/` | Unified STRIX Hybrid CTF Dashboard (`11` themes, `6` Architecture Explorer modes) |
+| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/health` | Dashboard health check (`HTTP 200`) |
+| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/api/observability/health` | Observability & subsystem health snapshot |
+| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/api/ctf/overview` | V1.0.0 product metadata, session counts & verification totals |
+| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/api/docs/library` | Documentation Studio archive & report library (`GET /api/docs/templates` for templates) |
+| **Dashboard (`:9195`)** | `GET http://127.0.0.1:9195/api/admin/ctf/private-evidence?reveal=1` | **Fail-closed** admin evidence endpoint (`HTTP 401` by default) |
+| **Visual Brain (`:9196`)** | `GET http://127.0.0.1:9196/brain` | Live 60 FPS Visual Brain UI (`18` layouts) |
+| **Visual Brain (`:9196`)** | `GET http://127.0.0.1:9196/health` | Visual Brain health check (`HTTP 200`) |
+| **Visual Brain (`:9196`)** | `GET http://127.0.0.1:9196/api/brain/ctf` | Read-only live CTF Brain summary (masked flags, active session) |
+| **Visual Brain (`:9196`)** | `GET http://127.0.0.1:9196/api/brain/graph?mode=ctf` | Full CTF Graph JSON (nodes, edges, specialists, MCP tools, evidence) |
+
+*(Override defaults with `STRIX_CTF_ROUTER_PORT`, `STRIX_CTF_DASHBOARD_PORT`, `STRIX_CTF_BRAIN_PORT`, or start with `STRIX_AUTO_PORT=1 ./start_strix_ctf.sh`.)*
+
+---
+
+## 4. Desktop Session Output & 7 Verification States
+
+Session writeups save automatically with `0700` directory / `0600` file permissions:
+
+```text
+~/Desktop/Strix_Hybrid-CTF_V1/
+└── <SESSION_NAME>/
+    ├── Challenge1_<ActualAgentName>.md
+    ├── Session_Summary.md
+    ├── Session_Report.html
+    ├── Session_Report.pdf
+    ├── Evidence_Manifest.json
+    └── evidence/
+        └── verification_ledger.jsonl
+```
+
+**Verification states (`proposer != verifier`):** `SOLVED_VERIFIED` · `CANDIDATE` · `INCONCLUSIVE` · `PARTIAL` · `INVALID` · `BLOCKED` · `INTERRUPTED`.
+
+---
+
+## 5. Lifecycle, Setup & Test Scripts
 
 ```bash
-./install.sh                                      # Portable isolated install
-./start_strix.sh                                  # Start Router (:9092), Dashboard (:9095), Visual Brain (:9096/brain)
-./verify_install.sh                               # 11-check integrated health doctor
-./stop_strix.sh                                   # Cleanly stop this installation's services
-./.venv/bin/pytest -v tests/                      # Run all 18 regression + integrated workspace tests
+./setup.sh                            # One-time permanent setup (.venv, strix.real SHA-256, 0600 configs, sctf link, services)
+./start_strix_ctf.sh                  # Start Router (:9192), Dashboard (:9195), Visual Brain (:9196/brain)
+./stop_strix_ctf.sh                   # PID-scoped safe service stopper (never touches Enterprise or foreign PIDs)
+./verify_install.sh                   # 16-check health doctor (same as: sctf doctor)
+.venv/bin/python -m pytest -q         # Run full automated regression suite (205 tests)
 ```
