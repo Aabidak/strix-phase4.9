@@ -1542,7 +1542,7 @@ _run_strix_with_hud() {
     local _auth_cli_target="${primary_target:-${uh_cli_target:-}}"
     if [[ -n "$_auth_cli_target" && -n "$_scope_manifest_file" && -f "$_scope_manifest_file" ]]; then
         if ! "$STRIX_PYTHON" - "$_auth_cli_target" "${uh_run_target:-}" "$_scope_manifest_file" "${universal_project_dir:-}" "${universal_run_id:-}" <<'PYCONS'
-import json, sys
+import json, os, sys
 from pathlib import Path
 sys.path.insert(0, os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME")))
 from enterprise.safety import ScopeManifest, verify_target_consistency
@@ -1572,7 +1572,7 @@ PYCONS
     # Safe verification mode (STRIX_DRY_RUN=1): print exact resolved argv & native artifacts without spawning strix.real
     if [[ "${STRIX_DRY_RUN:-0}" == "1" ]]; then
         "$STRIX_PYTHON" - "${universal_project_id:-}" "${universal_project_dir:-}" "${universal_run_id:-}" "${uh_brief:-}" "${uh_meth_plan:-}" "$_egress_guard_enabled" "$_egress_guard_script" "$_scope_manifest_file" "$_docker_guard_enabled" "$_docker_ctrl_script" "$_netns_available" "$_auth_cli_target" "${uh_run_target:-}" "${uh_saved_project_target:-}" "$@" <<'PYDRY'
-import json, sys
+import json, os, sys
 print(json.dumps({
     "dry_run": True,
     "binary": os.path.join(os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME")), "bin", "strix.real"),
