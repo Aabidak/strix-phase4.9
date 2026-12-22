@@ -122,7 +122,7 @@ run_d = runs_dir / "rc3-targeted-run-001"
     )
     assert proc.returncode == 0, f"stderr={proc.stderr}\nstdout={proc.stdout}"
     assert not (desk / "Strix-Reports").exists(), "Legacy Strix-Reports directory must never be created in CTF session mode"
-    sess_dir = desk / "Strix_ctf-8.2.2-hybrid-ctf" / "Targeted_Sync_RC3"
+    sess_dir = desk / "Strix_Hybrid-CTF_V1" / "Targeted_Sync_RC3"
     assert sess_dir.is_dir(), f"Missing session dir {sess_dir}; desk contents={list(desk.rglob('*'))}"
     md_files = sorted(sess_dir.glob("Challenge1_*.md"))
     assert md_files, f"Expected Challenge1_<Agent>.md in {sess_dir}, found {list(sess_dir.iterdir())}"
@@ -169,7 +169,7 @@ def test_rc3_zero_bare_python3_and_clean_ctf_help_in_launcher() -> None:
     out = hp.stdout + hp.stderr
     assert "--session <NAME>" in out
     assert "--ctf-category <cat>" in out
-    assert "Strix_ctf-8.2.2-hybrid-ctf" in out
+    assert "Strix_Hybrid-CTF_V1" in out
     assert "skill_selector.py" in out
     for forbidden in ("strix bounty", "enterprise-vapt,bug-bounty", "Strix-Reports"):
         assert forbidden not in out, f"Legacy enterprise copy still in --help: {forbidden}"

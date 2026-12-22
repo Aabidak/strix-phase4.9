@@ -464,7 +464,7 @@ class TestHybridIntegrationAndMCP:
             timeout=60,
         )
         assert proc.returncode == 0, proc.stderr
-        sess_dir = desktop_dir / f"Strix_ctf-{APP_PHASE}" / "E2E_Sync_Session_2026"
+        sess_dir = desktop_dir / __import__("strix_paths").DEFAULT_DESKTOP_ROOT_NAME / "E2E_Sync_Session_2026"
         assert sess_dir.is_dir()
         md_file = sess_dir / "Challenge1_CryptoSpecialist.md"
         assert md_file.is_file()
@@ -486,7 +486,7 @@ class TestHybridIntegrationAndMCP:
         assert "Synthetic RSA Small Exponent Challenge" in extracted
         assert "SOLVED_VERIFIED" in extracted
         assert flag_val not in extracted
-        assert (sess_dir / "Evidence" / "verification_ledger.jsonl").is_file()
+        assert (sess_dir / "evidence" / "verification_ledger.jsonl").is_file()
 
 
 # ==============================================================================

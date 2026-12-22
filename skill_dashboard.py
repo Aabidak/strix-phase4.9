@@ -264,7 +264,7 @@ def api_fast_health() -> dict[str, Any]:
         "ok": True,
         "status": "healthy",
         "service": "strix-ctf-dashboard-and-brain",
-        "edition": f"{APP_NAME} v{APP_VERSION}",
+        "edition": f"{APP_NAME} ({APP_VERSION})",
         "phase": APP_PHASE,
         "ports": {
             "router": get_active_port("router"),
@@ -282,7 +282,10 @@ def api_ctf_overview() -> dict[str, Any]:
     import urllib.request
     from ctf.session_documentation import CTFSessionDocumentationManager
     from ctf.verification_7state import VERIFICATION_STATES_7
-    from strix_paths import APP_NAME, APP_PHASE, APP_VERSION, get_active_port, get_strix_home
+    from strix_paths import (
+        APP_NAME, APP_PHASE, APP_VERSION, DASHBOARD_NAME, DEFAULT_DESKTOP_ROOT_NAME,
+        TECHNICAL_ID, VISUAL_BRAIN_NAME, get_active_port, get_strix_home,
+    )
 
     mgr = CTFSessionDocumentationManager()
     sessions = mgr.list_sessions()
@@ -332,7 +335,13 @@ def api_ctf_overview() -> dict[str, Any]:
 
     return {
         "ok": True,
-        "edition": f"{APP_NAME} v{APP_VERSION}",
+        "product_name": APP_NAME,
+        "technical_id": TECHNICAL_ID,
+        "version": APP_VERSION,
+        "desktop_root_name": DEFAULT_DESKTOP_ROOT_NAME,
+        "dashboard_name": DASHBOARD_NAME,
+        "visual_brain_name": VISUAL_BRAIN_NAME,
+        "edition": f"{APP_NAME} ({APP_VERSION})",
         "phase": APP_PHASE,
         "sessions_count": len(sessions),
         "total_challenges": total_challenges,
@@ -355,7 +364,7 @@ def api_ctf_overview() -> dict[str, Any]:
 
 @app.get("/api/ctf/sessions")
 def api_ctf_sessions() -> dict[str, Any]:
-    """List recorded operator CTF sessions under Desktop/Strix_ctf-<PHASENUM>/."""
+    """List recorded operator CTF sessions under Desktop/Strix_Hybrid-CTF_V1/."""
     from ctf.session_documentation import CTFSessionDocumentationManager
 
     mgr = CTFSessionDocumentationManager()
@@ -371,7 +380,7 @@ def api_ctf_sessions() -> dict[str, Any]:
 @app.get("/api/ctf/sessions/{session_name}")
 def api_ctf_session_detail(session_name: str) -> dict[str, Any]:
     """Inspect one recorded CTF session with masked flags and hash-chain ledger check."""
-    from ctf.session_documentation import CTFSessionDocumentationManager
+    from ctf.session_documentation import CTFSessionDocumentationManager, resolve_evidence_dir
     from ctf.verification_7state import AppendOnlyVerificationLedger
 
     mgr = CTFSessionDocumentationManager()
@@ -381,7 +390,7 @@ def api_ctf_session_detail(session_name: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc))
 
     sdir = mgr.phase_root / str(manifest.get("session_name") or session_name)
-    ledger_p = sdir / "Evidence" / "verification_ledger.jsonl"
+    ledger_p = resolve_evidence_dir(sdir) / "verification_ledger.jsonl"
     ledger_status = (
         AppendOnlyVerificationLedger(ledger_p).verify_chain()
         if ledger_p.is_file()
@@ -455,7 +464,7 @@ def api_ctf_inventory_reconciliation() -> dict[str, Any]:
 @app.get("/api/ctf/verification-ledger")
 def api_ctf_verification_ledger() -> dict[str, Any]:
     """Verify hash-chained append-only verification ledgers across all recorded CTF sessions."""
-    from ctf.session_documentation import CTFSessionDocumentationManager
+    from ctf.session_documentation import CTFSessionDocumentationManager, resolve_evidence_dir
     from ctf.verification_7state import AppendOnlyVerificationLedger
 
     mgr = CTFSessionDocumentationManager()
@@ -463,7 +472,7 @@ def api_ctf_verification_ledger() -> dict[str, Any]:
     all_valid = True
     for s in mgr.list_sessions():
         sname = str(s.get("session_name") or "")
-        lp = mgr.phase_root / sname / "Evidence" / "verification_ledger.jsonl"
+        lp = resolve_evidence_dir(mgr.phase_root / sname) / "verification_ledger.jsonl"
         chk = (
             AppendOnlyVerificationLedger(lp).verify_chain()
             if lp.is_file()

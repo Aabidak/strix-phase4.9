@@ -19,9 +19,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
-APP_NAME = "STRIX CTF"
-APP_VERSION = "8.2.2-ctf"
-APP_PHASE = "8.2.2-hybrid-ctf"
+APP_NAME = "STRIX Hybrid CTF V1"
+TECHNICAL_ID = "Strix_Hybrid-CTF_V1"
+APP_VERSION = "V1.0.0"
+APP_PHASE = "V1.0.0"
+TERMINAL_BRANDING = "STRIX Hybrid CTF"
+DASHBOARD_NAME = "STRIX Hybrid CTF Dashboard"
+VISUAL_BRAIN_NAME = "STRIX Hybrid CTF Visual Brain"
+DEFAULT_DESKTOP_ROOT_NAME = "Strix_Hybrid-CTF_V1"
 
 # Dedicated default ports (strictly isolated from STRIX Enterprise 8.2.2 ports 9092/9095/9096)
 DEFAULT_ROUTER_PORT = 9192

@@ -119,7 +119,7 @@ def test_interactive_strix_terminal_start_ctf_challenge(tmp_path: Path):
     assert payload["ctf_mode"] == "1"
     assert payload["ctf_session"] == "Native_Parity_Test_2026"
     assert Path(payload["binary"]).name == "strix.real"
-    assert (tmp_path / "Desktop" / "Strix_ctf-8.2.2-hybrid-ctf" / "Native_Parity_Test_2026").is_dir()
+    assert (tmp_path / "Desktop" / "Strix_Hybrid-CTF_V1" / "Native_Parity_Test_2026").is_dir()
 
 def test_ai_assisted_mode_and_graceful_error_recovery(tmp_path: Path, monkeypatch):
     """Verify AI-ASSISTED mode via local mock router AND automatic fallback to OFFLINE on router failure."""

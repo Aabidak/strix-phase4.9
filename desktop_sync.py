@@ -2575,7 +2575,7 @@ def _sync_ctf_session_from_native_run(
 ) -> dict[str, Any]:
     """
     Wire native `strix_runs/` findings/flags directly into `CTFSessionDocumentationManager`
-    under `~/Desktop/Strix_ctf-<PHASENUM>/<SESSION_NAME>/ChallengeN_<AgentName>.md`.
+    under `~/Desktop/Strix_Hybrid-CTF_V1/<SESSION_NAME>/ChallengeN_<AgentName>.md`.
     Never fabricates contributor identities, commands, or flags.
     """
     from ctf.session_documentation import CTFSessionDocumentationManager

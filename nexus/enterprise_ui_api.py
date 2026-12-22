@@ -281,6 +281,7 @@ def _count_kb_inventory() -> dict[str, Any]:
         ]
         breakdown = {}
         total = 0
+        advisory_cache = 0
         present_dbs = 0
         for label, dbp, tbl in dbs:
             cnt = 0
@@ -298,9 +299,13 @@ def _count_kb_inventory() -> dict[str, Any]:
                             con.close()
                         except Exception:
                             pass
-            breakdown[label] = cnt
-            total += cnt
-        return {"total_records": total, "production_kb_records": total, "shared_ctf_records": 0, "db_count": present_dbs, "breakdown": breakdown}
+            if label == "cve_cache":
+                advisory_cache += cnt
+                breakdown[label] = 0
+            else:
+                breakdown[label] = cnt
+                total += cnt
+        return {"total_records": total, "production_kb_records": total, "shared_ctf_records": 0, "advisory_cache_records": advisory_cache, "db_count": present_dbs, "breakdown": breakdown}
 
     return _cached("kb_inventory", 120.0, _build)
 

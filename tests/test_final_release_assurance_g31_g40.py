@@ -31,7 +31,7 @@ def test_def01_cli_config_canonical_ctf_ports_and_version():
         assert fp.is_file(), f"Missing {rel}"
         raw = fp.read_text(encoding="utf-8")
         cfg = json.loads(raw)
-        assert cfg.get("version") == "8.2.2-ctf", f"{rel} version mismatch: {cfg.get('version')}"
+        assert cfg.get("version") == "V1.0.0", f"{rel} version mismatch: {cfg.get('version')}"
         assert "9192" in str(cfg.get("router_url", "")), f"{rel} router_url not on 9192: {cfg}"
         assert "9195" in str(cfg.get("dashboard_url", "")), f"{rel} dashboard_url not on 9195: {cfg}"
         assert "9196" in str(cfg.get("visual_brain_url", "")), f"{rel} visual_brain_url not on 9196: {cfg}"
@@ -85,8 +85,8 @@ def test_def02_desktop_sync_watch_routes_ctf_session_without_legacy_dir(tmp_path
         timeout=15,
     )
     assert proc.returncode == 0, f"desktop_sync watch failed: {proc.stderr}"
-    sess_matches = list(fake_desktop.glob("Strix_ctf-*/DEF02_Watch_Session/Evidence_Manifest.json"))
-    assert len(sess_matches) == 1, f"Expected Desktop/Strix_ctf-*/DEF02_Watch_Session, got {list(fake_desktop.rglob('*'))}"
+    sess_matches = list(fake_desktop.glob("Strix_Hybrid-CTF_V1/DEF02_Watch_Session/Evidence_Manifest.json"))
+    assert len(sess_matches) == 1, f"Expected Desktop/Strix_Hybrid-CTF_V1/DEF02_Watch_Session, got {list(fake_desktop.rglob('*'))}"
     assert not (fake_desktop / "Strix-Reports").exists(), "Legacy Strix-Reports must NOT be created in CTF session mode"
 
 
@@ -509,6 +509,6 @@ def test_g18_g19_all_ten_synthetic_documentation_scenarios_and_pdf_text(tmp_path
     assert (sdir / "Session_Report.html").is_file()
     assert (sdir / "Session_Report.pdf").is_file()
     assert (sdir / "Evidence_Manifest.json").is_file()
-    assert (sdir / "Evidence").is_dir()
+    assert (sdir / "evidence").is_dir()
     assert (sdir / "Logs").is_dir()
-    assert (sdir / "Evidence" / "verification_ledger.jsonl").is_file()
+    assert (sdir / "evidence" / "verification_ledger.jsonl").is_file()

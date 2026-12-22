@@ -1,5 +1,7 @@
 {
-  "version": "1.0.0",
+  "product_name": "STRIX Hybrid CTF V1",
+  "technical_id": "Strix_Hybrid-CTF_V1",
+  "version": "V1.0.0",
   "default_profile": "BALANCED",
   "ports": {
     "router": 9192,
@@ -19,7 +21,11 @@
         "meta/llama-3.3-70b-instruct"
       ],
       "context_window": 131072,
-      "rate_limits": { "rpm": 40, "tpm": 200000, "rpd": 2000 }
+      "rate_limits": {
+        "rpm": 40,
+        "tpm": 200000,
+        "rpd": 2000
+      }
     },
     "openrouter": {
       "enabled": true,
@@ -33,7 +39,11 @@
         "openai/gpt-4o-mini"
       ],
       "context_window": 128000,
-      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 2000 }
+      "rate_limits": {
+        "rpm": 60,
+        "tpm": 200000,
+        "rpd": 2000
+      }
     },
     "openai": {
       "enabled": true,
@@ -48,7 +58,11 @@
         "gpt-4o-mini"
       ],
       "context_window": 128000,
-      "rate_limits": { "rpm": 60, "tpm": 300000, "rpd": 5000 }
+      "rate_limits": {
+        "rpm": 60,
+        "tpm": 300000,
+        "rpd": 5000
+      }
     },
     "anthropic": {
       "enabled": true,
@@ -63,7 +77,11 @@
         "claude-3-5-haiku-20241022"
       ],
       "context_window": 200000,
-      "rate_limits": { "rpm": 50, "tpm": 200000, "rpd": 3000 }
+      "rate_limits": {
+        "rpm": 50,
+        "tpm": 200000,
+        "rpd": 3000
+      }
     },
     "gemini": {
       "enabled": true,
@@ -77,7 +95,11 @@
         "gemini-2.0-flash-lite"
       ],
       "context_window": 1048576,
-      "rate_limits": { "rpm": 60, "tpm": 1000000, "rpd": 1500 }
+      "rate_limits": {
+        "rpm": 60,
+        "tpm": 1000000,
+        "rpd": 1500
+      }
     },
     "deepseek": {
       "enabled": true,
@@ -90,7 +112,11 @@
         "deepseek-chat"
       ],
       "context_window": 65536,
-      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 3000 }
+      "rate_limits": {
+        "rpm": 60,
+        "tpm": 200000,
+        "rpd": 3000
+      }
     },
     "groq": {
       "enabled": true,
@@ -104,7 +130,11 @@
         "llama-3.1-8b-instant"
       ],
       "context_window": 131072,
-      "rate_limits": { "rpm": 30, "tpm": 12000, "rpd": 1000 }
+      "rate_limits": {
+        "rpm": 30,
+        "tpm": 12000,
+        "rpd": 1000
+      }
     },
     "mistral": {
       "enabled": true,
@@ -118,7 +148,11 @@
         "mistral-small-latest"
       ],
       "context_window": 128000,
-      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 3000 }
+      "rate_limits": {
+        "rpm": 60,
+        "tpm": 200000,
+        "rpd": 3000
+      }
     },
     "cerebras": {
       "enabled": true,
@@ -131,7 +165,11 @@
         "llama3.1-8b"
       ],
       "context_window": 131072,
-      "rate_limits": { "rpm": 30, "tpm": 60000, "rpd": 1000 }
+      "rate_limits": {
+        "rpm": 30,
+        "tpm": 60000,
+        "rpd": 1000
+      }
     },
     "together": {
       "enabled": true,
@@ -145,7 +183,11 @@
         "meta-llama/Llama-3.3-70B-Instruct-Turbo"
       ],
       "context_window": 131072,
-      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 3000 }
+      "rate_limits": {
+        "rpm": 60,
+        "tpm": 200000,
+        "rpd": 3000
+      }
     },
     "fireworks": {
       "enabled": true,
@@ -159,7 +201,11 @@
         "accounts/fireworks/models/llama-v3p3-70b-instruct"
       ],
       "context_window": 131072,
-      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 3000 }
+      "rate_limits": {
+        "rpm": 60,
+        "tpm": 200000,
+        "rpd": 3000
+      }
     },
     "huggingface": {
       "enabled": true,
@@ -172,7 +218,11 @@
         "meta-llama/Llama-3.3-70B-Instruct"
       ],
       "context_window": 65536,
-      "rate_limits": { "rpm": 30, "tpm": 100000, "rpd": 1000 }
+      "rate_limits": {
+        "rpm": 30,
+        "tpm": 100000,
+        "rpd": 1000
+      }
     },
     "custom_openai": {
       "enabled": false,
@@ -186,7 +236,11 @@
         "YOUR_CUSTOM_OPENAI_MODEL_HERE"
       ],
       "context_window": 65536,
-      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 5000 }
+      "rate_limits": {
+        "rpm": 60,
+        "tpm": 200000,
+        "rpd": 5000
+      }
     },
     "ollama": {
       "enabled": false,
@@ -200,7 +254,11 @@
         "llama3.1:8b"
       ],
       "context_window": 32768,
-      "rate_limits": { "rpm": 120, "tpm": 500000, "rpd": 50000 }
+      "rate_limits": {
+        "rpm": 120,
+        "tpm": 500000,
+        "rpd": 50000
+      }
     }
   }
 }

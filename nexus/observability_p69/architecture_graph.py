@@ -61,7 +61,7 @@ COMPONENT_SPECS: list[dict[str, Any]] = [
     {"id": "intel:dynamic_reasoning", "name": "Dynamic Reasoning Engine", "group": "grp:intelligence", "module": "nexus/dynamic_reasoning_engine.py", "version": "6.4.3", "purpose": "Hypothesis tracking, attack-chain correlation, and negative-knowledge feedback.", "deps": ["kb:memory_three_layer", "db:project_state"], "tested": True, "historical": True, "outcome": "Verified in isolated & historical runs", "limitations": "Private model CoT is excluded from observability outputs by privacy contract.", "docs": "nexus/dynamic_reasoning_engine.py"},
     {"id": "intel:pentagi_engine", "name": "Pentagi Selective Engine", "group": "grp:intelligence", "module": "nexus/pentagi_engine.py", "version": "6.4.3", "purpose": "AST context compaction, embedded tool-call recovery, and stuck-loop guard for the router.", "deps": ["router:proxy_service"], "tested": True, "historical": True, "outcome": "Active in strix_router.py", "limitations": "Selective non-offensive runtime utilities only.", "docs": "nexus/pentagi_engine.py"},
     {"id": "intel:mcp_core", "name": "Core MCP Servers (4 Always-On)", "group": "grp:intelligence", "module": "mcp_live_intel_server.py", "version": "6.4.3", "purpose": "Stdio JSON-RPC servers: Knowledge Base (7), Tool Intel (4), Live Intel (11), CTF Intel (4) = 26 tools.", "deps": ["kb:dual_kb", "tool:registry_adapters", "ag12:verification_guard"], "tested": True, "historical": True, "outcome": "3,078+ historical MCP calls observed", "limitations": "Invoked via stdio by native STRIX; telemetry logged to logs/mcp_telemetry.jsonl.", "docs": "mcp_kb_server.py · mcp_tool_intel_server.py · mcp_live_intel_server.py · mcp_ctf_server.py"},
-    {"id": "intel:mcp_conditional", "name": "CTF Top-100 MCP Server", "group": "grp:intelligence", "module": "mcp_ctf_top100/mcp_ctf_top100_server.py", "version": "8.2.2-ctf", "purpose": "Mounted CTF Top-100 skills, methodologies, TTPs & static RE/Pwn MCP server (Enterprise mobile/ecosystem MCP servers intentionally excluded).", "deps": ["kb:sqlite_kbs", "tool:kali_catalog"], "tested": True, "historical": False, "conditional": False, "outcome": "5/5 mounted CTF MCP JSON-RPC servers verified rc=0", "limitations": "Enterprise mcp_mobile and mcp_ecosystem intentionally excluded in CTF edition.", "docs": "mcp_ctf_top100/ · mcp_ctf_server.py"},
+    {"id": "intel:mcp_conditional", "name": "CTF Top-100 MCP Server", "group": "grp:intelligence", "module": "mcp_ctf_top100/mcp_ctf_top100_server.py", "version": "V1.0.0", "purpose": "Mounted CTF Top-100 skills, methodologies, TTPs & static RE/Pwn MCP server (Enterprise mobile/ecosystem MCP servers intentionally excluded).", "deps": ["kb:sqlite_kbs", "tool:kali_catalog"], "tested": True, "historical": False, "conditional": False, "outcome": "5/5 mounted CTF MCP JSON-RPC servers verified rc=0", "limitations": "Enterprise mcp_mobile and mcp_ecosystem intentionally excluded in CTF edition.", "docs": "mcp_ctf_top100/ · mcp_ctf_server.py"},
     {"id": "intel:specialists", "name": "Specialist & Collaboration Bus", "group": "grp:intelligence", "module": "nexus/collaboration.py", "version": "6.4.3", "purpose": "62 VAPT + 12 CTF specialist role definitions and structured inter-agent handoffs.", "deps": ["db:project_state"], "tested": True, "historical": True, "outcome": "74 roles registered and validated", "limitations": "Replaces legacy phantom collaboration_bus.py reference.", "docs": "nexus/specialist_registry.py · nexus/collaboration.py"},
 
     # 3. Model Router
@@ -186,8 +186,8 @@ LIFECYCLE_PIPELINE_EDGES: list[tuple[str, str, str]] = [
 
 # Mounted read-only SQLite Knowledge DBs in Hybrid STRIX CTF edition (33,755 docs total)
 KNOWLEDGE_DB_SPECS: list[dict[str, str]] = [
-    {"id": "strix_kb", "name": "STRIX Core Knowledge Base", "rel_path": "knowledge-base/strix_kb.db", "provenance": "Curated native + web/API security knowledge (9,425 docs, ?mode=ro)", "schema": "v8.2.2-ctf"},
-    {"id": "ctf_expanded_kb", "name": "STRIX CTF Expanded Knowledge Base", "rel_path": "knowledge-base/strix_ctf_expanded_kb.db", "provenance": "Curated multi-domain CTF educational knowledge (24,330 docs, ?mode=ro)", "schema": "v8.2.2-ctf"},
+    {"id": "strix_kb", "name": "STRIX Core Knowledge Base", "rel_path": "knowledge-base/strix_kb.db", "provenance": "Curated native + web/API security knowledge (9,425 docs, ?mode=ro)", "schema": "V1.0.0"},
+    {"id": "ctf_expanded_kb", "name": "STRIX CTF Expanded Knowledge Base", "rel_path": "knowledge-base/strix_ctf_expanded_kb.db", "provenance": "Curated multi-domain CTF educational knowledge (24,330 docs, ?mode=ro)", "schema": "V1.0.0"},
 ]
 
 from nexus.cache_utils import BoundedTTLCache
@@ -794,7 +794,7 @@ def _build_component_node(
         launcher_exec = mod_p.is_file() and os.access(mod_p, os.X_OK)
         health = "healthy" if launcher_exec else "failed"
         avail_state = "currently_available" if launcher_exec else "unavailable"
-        metrics = {"executable": launcher_exec, "edition": "8.2.2-ctf"}
+        metrics = {"executable": launcher_exec, "edition": "V1.0.0", "technical_id": "Strix_Hybrid-CTF_V1"}
     elif cid in ("router:proxy_service", "router:token_accounting"):
         if router_info["online"]:
             _q_slots = int(router_info.get("quarantined_or_error_slots") or 0)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Hybrid STRIX CTF v8.2.2-ctf — Start Local Services (Router + Dashboard + Visual Brain)
+# STRIX Hybrid CTF V1 (V1.0.0) [Strix_Hybrid-CTF_V1] — Start Local Services (Router + Dashboard + Visual Brain)
 # ==============================================================================
 # Dedicated isolated default ports:
 #   - Router:       127.0.0.1:9192  (override: STRIX_CTF_ROUTER_PORT)
@@ -108,7 +108,7 @@ _pick_free_port() {
 
 # 1. Multi-Provider AI Router (default :9192)
 if _is_running "$LOG_DIR/router.pid"; then
-  echo "[OK] STRIX CTF AI Router already running (PID $(cat "$LOG_DIR/router.pid")) on 127.0.0.1:$ROUTER_PORT"
+  echo "[OK] STRIX Hybrid CTF AI Router already running (PID $(cat "$LOG_DIR/router.pid")) on 127.0.0.1:$ROUTER_PORT"
 else
   if _port_in_use "$ROUTER_PORT"; then
     if [[ "$AUTO_PORT" == "1" ]]; then
@@ -134,12 +134,12 @@ devnull=open(os.devnull,"rb")
 p=subprocess.Popen(sys.argv[2:],stdin=devnull,stdout=log,stderr=log,close_fds=True,start_new_session=True)
 print(p.pid)' "$LOG_DIR/router_stdout.log" "$VENV_PY" "$STRIX_CTF_HOME/strix_router.py" "$ROUTER_PORT")"
   echo "$_rpid" > "$LOG_DIR/router.pid"
-  echo "[START] STRIX CTF AI Router (PID $_rpid) -> http://127.0.0.1:$ROUTER_PORT/status"
+  echo "[START] STRIX Hybrid CTF AI Router (PID $_rpid) -> http://127.0.0.1:$ROUTER_PORT/status"
 fi
 
 # 2. Unified Dashboard & Visual Brain (default :9195 & :9196)
 if _is_running "$LOG_DIR/dashboard.pid"; then
-  echo "[OK] STRIX CTF Dashboard & Visual Brain already running (PID $(cat "$LOG_DIR/dashboard.pid")) on 127.0.0.1:$DASH_PORT,$BRAIN_PORT"
+  echo "[OK] STRIX Hybrid CTF Dashboard & Visual Brain already running (PID $(cat "$LOG_DIR/dashboard.pid")) on 127.0.0.1:$DASH_PORT,$BRAIN_PORT"
 else
   if _port_in_use "$DASH_PORT" || _port_in_use "$BRAIN_PORT"; then
     if [[ "$AUTO_PORT" == "1" ]]; then
@@ -169,7 +169,7 @@ devnull=open(os.devnull,"rb")
 p=subprocess.Popen(sys.argv[2:],stdin=devnull,stdout=log,stderr=log,close_fds=True,start_new_session=True)
 print(p.pid)' "$LOG_DIR/dashboard_stdout.log" "$VENV_PY" "$STRIX_CTF_HOME/skill_dashboard.py" --host 127.0.0.1 --ports "$DASH_PORT,$BRAIN_PORT")"
   echo "$_dpid" > "$LOG_DIR/dashboard.pid"
-  echo "[START] STRIX CTF Dashboard & Visual Brain (PID $_dpid) -> http://127.0.0.1:$DASH_PORT  &  http://127.0.0.1:$BRAIN_PORT/brain"
+  echo "[START] STRIX Hybrid CTF Dashboard & Visual Brain (PID $_dpid) -> http://127.0.0.1:$DASH_PORT  &  http://127.0.0.1:$BRAIN_PORT/brain"
 fi
 
 cat > "$LOG_DIR/active_ports.env" <<EOF

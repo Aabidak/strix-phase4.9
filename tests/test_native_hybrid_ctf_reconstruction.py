@@ -64,7 +64,7 @@ def test_launcher_dry_run_binds_session_and_ctf_ports(tmp_path: Path) -> None:
     assert '"ctf_mode": "1"' in proc.stdout
     assert '"ctf_session": "UnitTest_Session"' in proc.stdout
     assert str(ROOT / "bin" / "strix.real") in proc.stdout
-    assert (tmp_path / f"Strix_ctf-{__import__('strix_paths').APP_PHASE}" / "UnitTest_Session" / "Evidence_Manifest.json").is_file()
+    assert (tmp_path / __import__("strix_paths").DEFAULT_DESKTOP_ROOT_NAME / "UnitTest_Session" / "Evidence_Manifest.json").is_file()
 
 
 def test_verification_7state_all_statuses_and_anti_self_approval() -> None:

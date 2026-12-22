@@ -3669,7 +3669,7 @@ def run_server(port: int | None = None) -> None:
     stack = _get_ctf_stack()
     ctf_cnt = len(stack["registry"].configured_providers())
     log(
-        f"Starting {APP_NAME} v{APP_VERSION} Auto-Router on 127.0.0.1:{eff_port} "
+        f"Starting {APP_NAME} ({APP_VERSION}) Auto-Router on 127.0.0.1:{eff_port} "
         f"({len(QUEUE.slots)} legacy pool slots, {ctf_cnt}/14 CTF adapters configured)"
     )
     if QUEUE.slots:

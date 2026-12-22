@@ -383,7 +383,7 @@ def create_p69_observability_router() -> APIRouter:
                 "known_limitations": [
                     "No arbitrary overall readiness percentages are synthesized; all counts reflect observed local telemetry.",
                     "Record counts in Knowledge DBs reflect catalog size, not vulnerability-detection accuracy.",
-                    "Isolated Hybrid STRIX CTF v8.2.2-ctf workspace; non-CTF Enterprise modules intentionally excluded.",
+                    "Isolated STRIX Hybrid CTF V1 (V1.0.0) [Strix_Hybrid-CTF_V1] workspace; non-CTF Enterprise modules intentionally excluded.",
                 ],
             }
 

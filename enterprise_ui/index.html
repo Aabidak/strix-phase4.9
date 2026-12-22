@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>STRIX CTF — Hybrid Security Training & Intelligence Platform</title>
+  <title>STRIX Hybrid CTF Dashboard — V1.0.0</title>
   <link rel="icon" type="image/png" href="/enterprise-ui/strix-favicon.png?v=8.2.2" />
   <!-- Zero-FOUC Theme Bootstrap (externalized for strict CSP script-src 'self') -->
   <script src="/enterprise-ui/theme-boot.js?v=8.2.2"></script>
@@ -57,9 +57,9 @@
         </div>
 
         <button type="button" id="btn-global-search" class="global-search-trigger" title="Open global search (Ctrl+K)">
-          <span style="display:inline-flex;align-items:center;gap:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            Search routes, findings, docs...
+          <span class="search-btn-inner">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="flex-shrink:0;"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <span class="search-btn-text">Search</span>
           </span>
           <span class="kbd-chip">Ctrl K</span>
         </button>
@@ -110,7 +110,7 @@
     <!-- UNIFIED LEFT SIDEBAR -->
     <aside class="shell-sidebar" aria-label="Primary Sidebar Navigation">
       <div class="sidebar-version-row">
-        <span class="version-badge"><strong>v8.2.2-ctf</strong> <span>|</span> Hybrid CTF</span>
+        <span class="version-badge" title="STRIX Hybrid CTF V1 (Strix_Hybrid-CTF_V1)"><strong>V1.0.0</strong> <span>|</span> Hybrid CTF V1</span>
         <span id="sidebar-run-pill" class="mono muted-xs">—</span>
       </div>
 
@@ -154,7 +154,7 @@
           <span class="breadcrumb-current">Overview</span>
         </div>
         <div class="breadcrumb-meta" id="breadcrumb-meta">
-          <span id="breadcrumb-phase-label">Hybrid STRIX v8.2.2</span>
+          <span id="breadcrumb-phase-label">STRIX Hybrid CTF V1.0.0</span>
           <span aria-hidden="true">·</span>
           <span class="mono" id="breadcrumb-theme-name">Obsidian Precision</span>
         </div>

@@ -185,7 +185,11 @@
     const { container, state, apiGet, apiPost, invalidateCache, esc, fmtTime, openDrawer, toast } = ctx;
     _disposeStudio();
     container.classList.remove("flush");
-    const pid = String(state.projectId || "");
+    const _cleanSessionId = (v) => {
+      const s = String(v || "").trim();
+      return (!s || s === "—" || s.toUpperCase() === "UNKNOWN" || s.toUpperCase() === "N/A") ? "" : s;
+    };
+    const pid = _cleanSessionId(state.projectId || "");
     const forceOpt = ctx._forceFresh ? { force: true } : undefined;
 
     const [libRes, availLibRes, tmplRes] = await Promise.all([
@@ -196,7 +200,7 @@
 
     const docs = libRes.documents || [];
     const availPlatformDocs = (availLibRes && availLibRes.documents) || docs.filter((d) => d && d.artifact_available === true);
-    const effPid = pid || (availPlatformDocs[0] && availPlatformDocs[0].project_id) || (docs[0] && docs[0].project_id) || "";
+    const effPid = pid || _cleanSessionId(availPlatformDocs[0] && availPlatformDocs[0].project_id) || _cleanSessionId(docs[0] && docs[0].project_id) || "";
     const encEffPid = encodeURIComponent(effPid);
     const [legacyRes, wsRes] = await Promise.all([
       apiGet(`/api/ui/reports?project_id=${encEffPid}`, forceOpt).catch(() => ({ reports: [] })),
@@ -285,7 +289,7 @@
 
       <!-- Slim Summary Strip (replaces nested KPI-inside-KPI clutter) -->
       <div class="ds-summary-strip" role="region" aria-label="Documentation summary metrics">
-        <span class="ds-summary-metric"><span>Project:</span> <strong class="mono">${esc(_redDoc(effPid || "All"))}</strong></span>
+        <span class="ds-summary-metric"><span>Session:</span> <strong class="mono">${esc(effPid ? _redDoc(effPid) : "Standby (No Session Selected)")}</strong></span>
         <span class="ds-summary-metric"><span>Canonical Findings:</span> <strong>${findings.length}</strong> <span class="u-muted">(${verDist.confirmed || 0} verified · ${verDist.unverified || 0} unv · ${verDist.inconclusive || 0} inc · ${verDist.false_positive || 0} FP · ${verDist.interrupted_review || 0} intr)</span></span>
         <span class="ds-summary-metric"><span>Project Docs:</span> <strong>${versions.length}</strong> <span class="u-muted">· Platform Library: <strong>${esc(stats.indexed_documents || 0)}</strong> (${_fmtBytes(stats.total_indexed_bytes || 0)})</span></span>
         <span class="ds-summary-metric"><span>Evidence Completeness:</span> <strong>${evStat.completeness_pct ?? 0}%</strong></span>
@@ -299,7 +303,9 @@
           <button type="button" class="btn btn-sm" data-ds-export="${esc(x.fmt)}" data-ds-ext="${esc(x.ext)}" title="Download verified ${esc(x.label)} for ${esc(primaryDocId)}">
             ${esc(x.label)}
           </button>
-        `).join("") : `<span class="u-text-sm u-muted">No published report yet for <strong class="mono">${esc(_redDoc(effPid || "this project"))}</strong> — click <strong>Generate Report</strong> above or use <strong>Report Designer</strong> for instant preview &amp; download.</span><button type="button" class="btn btn-sm btn-primary" id="btn-ds-empty-open-designer">Open Report Designer</button>`}
+        `).join("") : (effPid
+          ? `<span class="u-text-sm u-muted">No published report yet for <strong class="mono">${esc(_redDoc(effPid))}</strong> — click <strong>Generate Report</strong> above or use <strong>Report Designer</strong> for instant preview &amp; download.</span><button type="button" class="btn btn-sm btn-primary" id="btn-ds-empty-open-designer">Open Report Designer</button>`
+          : `<span class="u-text-sm u-muted">Standby — No CTF session selected. Select an active or historical session, or open <strong>Report Designer</strong> for template preview &amp; export.</span><button type="button" class="btn btn-sm btn-primary" id="btn-ds-empty-open-designer">Open Report Designer</button>`)}
         ${primaryDocId ? `<button type="button" class="btn btn-sm" id="btn-verify-primary-doc">${_icon("shield-check", 12)} <span>Verify Ed25519</span></button>` : ""}
       </div>
 
@@ -743,7 +749,7 @@
         if (!activeState.pdfDocId) {
           panel.querySelector("#pdf-canvas-wrap").innerHTML = `
             <div class="state-box">
-              <h4>No Published PDF for ${esc(_redDoc(effPid || "This Project"))} Yet</h4>
+              <h4>${effPid ? `No Published PDF for ${esc(_redDoc(effPid))} Yet` : "Standby — No Active CTF Session Selected"}</h4>
               <p>Click <strong>Generate Report</strong> above to publish an Ed25519-signed PDF, or open <strong>Report Designer</strong> for instant 10-template live preview &amp; multi-format download.</p>
               <div style="display:flex;gap:8px;justify-content:center;margin-top:10px;">
                 <button type="button" class="btn btn-sm btn-primary" id="btn-pdf-empty-gen">Generate Report Now</button>
@@ -1049,7 +1055,7 @@
                   key: "title", label: "Document",
                   render: (d) => `<div style="font-weight:600;">${esc(_redDoc(d.title))}</div><div class="mono u-text-xs u-muted">${esc(d.document_id)} · ${_fmtBytes(d.file_size)}</div>${d.snippet ? `<div class="u-text-xs u-secondary" style="margin-top:2px;">${esc(_redDoc(d.snippet))}</div>` : ""}`,
                 },
-                { key: "project_id", label: "Project", mono: true, render: (d) => esc(_redDoc(d.project_id)) },
+                { key: "project_id", label: "Session", mono: true, render: (d) => esc(_cleanSessionId(d.project_id) ? _redDoc(d.project_id) : "Standby") },
                 { key: "report_type", label: "Profile", mono: true },
                 { key: "version", label: "Ver", mono: true, render: (d) => `v${esc(d.version)}` },
                 { key: "review_summary", label: "Review Summary", render: (d) => `<span class="u-text-xs">${esc(d.review_summary)}</span>` },
@@ -1089,7 +1095,7 @@
             emptyMessage: "No documentation jobs recorded yet.",
             columns: [
               { key: "job_id", label: "Job ID", mono: true },
-              { key: "project_id", label: "Project", mono: true, render: (j) => esc(_redDoc(j.project_id)) },
+              { key: "project_id", label: "Session", mono: true, render: (j) => esc(_cleanSessionId(j.project_id) ? _redDoc(j.project_id) : "Standby") },
               { key: "report_type", label: "Profile", mono: true },
               { key: "trigger_source", label: "Trigger" },
               { key: "state", label: "State", render: (j) => `<span class="badge">${esc(j.state)}</span>` },

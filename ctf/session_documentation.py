@@ -3,16 +3,16 @@
 Operator-Defined Session Naming & Evidence-Backed Desktop Documentation (`ctf/session_documentation.py`).
 
 Implements Sections 8, 9, and 10 of the Native Hybrid STRIX CTF Architecture Reconstruction:
-  - Default storage layout:
-      ~/Desktop/Strix_ctf-<PHASENUM>/<SESSION_NAME>/
-          ├── Challenge1_<ActualAgentName>.md
-          ├── Challenge2_<ActualAgentName>.md
-          ├── Session_Summary.md
-          ├── Session_Report.html
-          ├── Session_Report.pdf
-          ├── Evidence_Manifest.json
-          ├── Evidence/
-          └── Logs/
+    - Default storage layout:
+        ~/Desktop/Strix_Hybrid-CTF_V1/<SESSION_NAME>/
+            ├── Challenge1_<ActualAgentName>.md
+            ├── Challenge2_<ActualAgentName>.md
+            ├── Session_Summary.md
+            ├── Session_Report.html
+            ├── Session_Report.pdf
+            ├── Evidence_Manifest.json
+            ├── evidence/
+            └── Logs/
   - Strict sanitization of session names and filenames (prevents traversal, symlinks, overwrites, cross-session mixing).
   - Operator-defined session name independent of any target hostname.
   - All 17 Section-9 fields on every individual Markdown flag report (zero fabricated commands/outputs/PoCs/flags).
@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from strix_paths import APP_NAME, APP_PHASE, APP_VERSION
+from strix_paths import APP_NAME, APP_PHASE, APP_VERSION, DEFAULT_DESKTOP_ROOT_NAME, TECHNICAL_ID
 from ctf.verification_7state import (
     AppendOnlyVerificationLedger,
     VERIFICATION_STATES_7,
@@ -211,6 +211,17 @@ def _render_pdf_from_html(html_text: str, pdf_path: Path, fallback_lines: list[s
     }
 
 
+def resolve_evidence_dir(session_dir: Path, *, create: bool = False) -> Path:
+    """Prefer lowercase `evidence/` (V1 standard) while falling back to legacy `Evidence/` when reading."""
+    v1_dir = session_dir / "evidence"
+    legacy_dir = session_dir / "Evidence"
+    if not create and not v1_dir.exists() and legacy_dir.is_dir() and not legacy_dir.is_symlink():
+        return legacy_dir
+    if create:
+        return _ensure_safe_subdir(session_dir, v1_dir)
+    return v1_dir
+
+
 class CTFSessionDocumentationManager:
     """Manages operator-named CTF sessions and evidence-backed documentation on Desktop."""
 
@@ -222,9 +233,11 @@ class CTFSessionDocumentationManager:
     ) -> None:
         self.desktop_dir = resolve_desktop_dir(desktop_dir)
         self.phase_num = sanitize_identifier(phase_num or APP_PHASE, kind="phase")
+        v1_tokens = {APP_PHASE, TECHNICAL_ID, DEFAULT_DESKTOP_ROOT_NAME, "V1", "V1.0.0"}
+        folder_name = DEFAULT_DESKTOP_ROOT_NAME if (phase_num is None or self.phase_num in v1_tokens) else f"Strix_ctf-{self.phase_num}"
         self.phase_root = _ensure_safe_subdir(
             self.desktop_dir,
-            self.desktop_dir / f"Strix_ctf-{self.phase_num}",
+            self.desktop_dir / folder_name,
         )
 
     def create_or_resume_session(
@@ -256,7 +269,7 @@ class CTFSessionDocumentationManager:
                 session_dir = self.phase_root / safe_name
 
         _ensure_safe_subdir(self.phase_root, session_dir)
-        _ensure_safe_subdir(session_dir, session_dir / "Evidence")
+        resolve_evidence_dir(session_dir, create=True)
         _ensure_safe_subdir(session_dir, session_dir / "Logs")
         os.chmod(session_dir, 0o700)
 
@@ -270,7 +283,10 @@ class CTFSessionDocumentationManager:
         else:
             session_id = f"SES-{_sha256_bytes(f'{safe_name}:{now}:{os.getpid()}'.encode())[:12].upper()}"
             manifest = {
-                "schema_version": "strix-ctf-session-manifest-v1",
+                "schema_version": "strix-hybrid-ctf-v1-session-manifest",
+                "product_name": APP_NAME,
+                "technical_id": TECHNICAL_ID,
+                "release_version": APP_VERSION,
                 "app_name": APP_NAME,
                 "app_version": APP_VERSION,
                 "phase_num": self.phase_num,
@@ -365,7 +381,7 @@ class CTFSessionDocumentationManager:
         src = Path(source_path).expanduser()
         if not src.is_file() or src.is_symlink():
             raise FileNotFoundError(f"Evidence source must be a regular non-symlink file: {src}")
-        ev_dir = _ensure_safe_subdir(session_dir, session_dir / "Evidence")
+        ev_dir = resolve_evidence_dir(session_dir, create=True)
         safe_fn = sanitize_identifier(label or src.name, kind="evidence")
         dst = ev_dir / safe_fn
         idx = 2
@@ -382,7 +398,7 @@ class CTFSessionDocumentationManager:
         digest = _sha256_bytes(data)
         rec = {
             "filename": dst.name,
-            "relative_path": f"Evidence/{dst.name}",
+            "relative_path": f"{ev_dir.name}/{dst.name}",
             "original_name": src.name,
             "size_bytes": len(data),
             "sha256": digest,
@@ -455,7 +471,7 @@ class CTFSessionDocumentationManager:
 
         # Independent 7-state verification (proposer != verifier!) with hash-chained ledger
         ledger = AppendOnlyVerificationLedger(
-            _ensure_safe_subdir(session_dir, session_dir / "Evidence") / "verification_ledger.jsonl"
+            resolve_evidence_dir(session_dir, create=True) / "verification_ledger.jsonl"
         )
         verification = verify_challenge_outcome(
             challenge_id=safe_chal_id,
@@ -634,10 +650,11 @@ class CTFSessionDocumentationManager:
 
         # 1. Session_Summary.md
         sum_lines = [
-            f"# {APP_NAME} Session Summary — `{safe_session}`",
+            f"# {APP_NAME} ({TECHNICAL_ID} / {APP_VERSION}) Session Summary — `{safe_session}`",
             "",
+            f"- **Product:** `{APP_NAME}` | **Technical ID:** `{TECHNICAL_ID}` | **Version:** `{APP_VERSION}`",
             f"- **Session ID:** `{manifest['session_id']}`",
-            f"- **Phase:** `{manifest['phase_num']}`",
+            f"- **Release:** `{manifest['phase_num']}`",
             f"- **Session Status:** `{manifest.get('status', 'ACTIVE')}`",
             f"- **Disclosure Mode:** `{manifest.get('disclosure_mode', 'masked')}`",
             f"- **Generated (UTC):** `{now}`",
@@ -722,6 +739,7 @@ class CTFSessionDocumentationManager:
 <body>
   <h1>{html.escape(APP_NAME)} — Session Report: {html.escape(safe_session)}</h1>
   <div class="meta">
+    Product: <code>{html.escape(TECHNICAL_ID)}</code> ({html.escape(APP_VERSION)}) |
     Session ID: <code>{html.escape(str(manifest['session_id']))}</code> |
     Phase: <code>{html.escape(str(manifest['phase_num']))}</code> |
     Status: <code>{html.escape(str(manifest.get('status', 'ACTIVE')))}</code> |
@@ -745,7 +763,7 @@ class CTFSessionDocumentationManager:
         # 3. Session_Report.pdf
         pdf_path = session_dir / "Session_Report.pdf"
         fallback_lines = [
-            f"{APP_NAME} Session Report: {safe_session}",
+            f"{APP_NAME} ({TECHNICAL_ID} {APP_VERSION}) Session Report: {safe_session}",
             f"Session ID: {manifest['session_id']} | Phase: {manifest['phase_num']} | Generated: {now}",
             f"Total Challenges: {len(chals)} | Tokens: {total_tokens}",
             *[f"Status {st}: {counts.get(st, 0)}" for st in VERIFICATION_STATES_7],

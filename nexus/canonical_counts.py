@@ -327,6 +327,7 @@ def _compute_canonical_kb_counts() -> dict[str, Any]:
     - total_non_fts_rows: all non-FTS, non-shadow SQLite rows across all 16 KB DBs (zero FTS double-counting)
     """
     curated_total = 0
+    advisory_cache_total = 0
     graph_edges = 0
     non_fts_total = 0
     present_cnt = 0
@@ -335,7 +336,7 @@ def _compute_canonical_kb_counts() -> dict[str, Any]:
 
     for db_id, _name, rel_path, primary_table in CURATED_KB_TABLE_SPECS:
         fp = STRIX_HOME / rel_path
-        info = {"curated_docs": 0, "non_fts_rows": 0, "graph_relationships": 0, "fts_virtual_tables_skipped": 0, "exists": fp.is_file()}
+        info = {"curated_docs": 0, "cache_entries": 0, "non_fts_rows": 0, "graph_relationships": 0, "fts_virtual_tables_skipped": 0, "exists": fp.is_file()}
         if fp.is_file():
             present_cnt += 1
             con: sqlite3.Connection | None = None
@@ -358,7 +359,13 @@ def _compute_canonical_kb_counts() -> dict[str, Any]:
                 # Count primary curated table (or fallback to largest non-edge content table)
                 if primary_table and primary_table in table_names:
                     c = con.execute(f'SELECT COUNT(*) FROM "{primary_table}"').fetchone()
-                    info["curated_docs"] = int(c[0] or 0) if c else 0
+                    cnt_primary = int(c[0] or 0) if c else 0
+                    if db_id == "cve_cache":
+                        # Runtime CVE advisory cache entries are tracked separately from curated KB docs.
+                        info["curated_docs"] = 0
+                        info["cache_entries"] = cnt_primary
+                    else:
+                        info["curated_docs"] = cnt_primary
                 else:
                     # Pick primary content table if present (exclude crosswalk/relationships/unresolved/audit)
                     best_c = 0
@@ -393,12 +400,14 @@ def _compute_canonical_kb_counts() -> dict[str, Any]:
                     except Exception:
                         pass
         curated_total += info["curated_docs"]
+        advisory_cache_total += info["cache_entries"]
         graph_edges += info["graph_relationships"]
         non_fts_total += info["non_fts_rows"]
         per_db[db_id] = info
 
     return {
         "curated_documents": curated_total,
+        "advisory_cache_rows": advisory_cache_total,
         "graph_relationships": graph_edges,
         "total_non_fts_rows": non_fts_total,
         "databases_count": len(CURATED_KB_TABLE_SPECS),

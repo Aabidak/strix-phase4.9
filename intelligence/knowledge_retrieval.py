@@ -419,7 +419,6 @@ class CTFKnowledgeRetriever:
             exp_cand = Path(expanded_kb_db_path)
         self.expanded_kb_db_path: Path | None = None if _is_forbidden_enterprise_path(str(exp_cand)) else exp_cand
 
-        self._tls = threading.local()
         self.index = HybridSearchIndex(max_cache_size=max_cache_size)
         self.classifier = ChallengeClassificationEngine()
         self._build_index()
@@ -526,14 +525,8 @@ class CTFKnowledgeRetriever:
         return self._open_readonly(self.expanded_kb_db_path, "expanded_conn")
 
     def close(self) -> None:
-        for slot in ("primary_conn", "expanded_conn"):
-            conn: sqlite3.Connection | None = getattr(self._tls, slot, None)
-            if conn is not None:
-                try:
-                    conn.close()
-                except sqlite3.Error:
-                    pass
-                setattr(self._tls, slot, None)
+        """No-op: read-only SQLite connections are opened per call and closed unconditionally."""
+        return None
 
     def _query_fts_db(
         self,

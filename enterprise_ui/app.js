@@ -967,9 +967,14 @@
   function populateProjectsDropdown(projects, activePid) {
     const sel = $("project-select");
     if (!Array.isArray(projects)) return;
+    const cleanId = (v) => {
+      const s = String(v || "").trim();
+      return (!s || s === "—" || s.toUpperCase() === "UNKNOWN" || s.toUpperCase() === "N/A") ? "" : s;
+    };
     state.projectsList = projects.slice(0, 500);
-    const prev = state.projectId || activePid || "";
-    if (!state.projectId && activePid) state.projectId = activePid;
+    const normActive = cleanId(activePid);
+    const prev = cleanId(state.projectId) || normActive;
+    state.projectId = cleanId(state.projectId) || normActive;
     if (sel) {
       sel.innerHTML = state.projectsList.map((p) => {
         const pid = p.project_id || p.id || "";
@@ -1086,9 +1091,10 @@
   }
 
   function selectProject(pid) {
-    if (!pid || pid === state.projectId) return;
-    state.projectId = pid;
-    state.selectedAssessmentId = pid;
+    const cleanPid = (!pid || String(pid).trim().toUpperCase() === "UNKNOWN" || String(pid).trim().toUpperCase() === "N/A") ? "" : String(pid).trim();
+    if (!cleanPid || cleanPid === state.projectId) return;
+    state.projectId = cleanPid;
+    state.selectedAssessmentId = cleanPid;
     state.overview = null;
     if ($("project-select")) $("project-select").value = pid;
     updateProjectPickerButton();
@@ -5270,7 +5276,7 @@
       <div class="page-header">
         <div>
           <h1 class="page-title">Hybrid STRIX CTF — Intelligence &amp; Session Brain</h1>
-          <p class="page-subtitle">Isolated CTF training &amp; competition intelligence workspace (${esc(ctfOv.edition || "STRIX CTF v8.2.2-ctf")}) · 0 persistent agent daemons</p>
+          <p class="page-subtitle">Isolated CTF training &amp; competition intelligence workspace (${esc(ctfOv.edition || "STRIX Hybrid CTF V1 (V1.0.0)")}) · 0 persistent agent daemons</p>
         </div>
         <div class="page-actions">
           <span class="badge ${st.ctf_mode_enabled !== false ? "st-verified" : "st-pending"}" id="ctf-mode-badge">${st.ctf_mode_enabled !== false ? "CTF MODE: ENABLED" : "CTF MODE: STANDBY"}</span>
@@ -5323,7 +5329,7 @@
                 </tbody>
               </table>
             </div>
-          ` : `<div class="state-box"><p>No operator CTF sessions recorded yet under <code>~/Desktop/Strix_ctf-${esc(ctfOv.phase || "8.2.2-hybrid-ctf")}/</code>. Start with <code>bin/strix --session My_CTF_2026</code>.</p></div>`) : ""}
+          ` : `<div class="state-box"><p>No operator CTF sessions recorded yet under <code>~/Desktop/${esc(ctfOv.desktop_root_name || "Strix_Hybrid-CTF_V1")}/</code>. Start with <code>bin/strix --session My_CTF_2026</code>.</p></div>`) : ""}
 
           ${tab === "inventory" ? `
             <div class="table-wrap" style="margin-bottom:14px;">

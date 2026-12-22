@@ -1,5 +1,7 @@
 {
-  "version": "8.2.2-ctf",
+  "product_name": "STRIX Hybrid CTF V1",
+  "technical_id": "Strix_Hybrid-CTF_V1",
+  "version": "V1.0.0",
   "router_url": "http://127.0.0.1:9192/v1",
   "dashboard_url": "http://127.0.0.1:9195",
   "visual_brain_url": "http://127.0.0.1:9196/brain",

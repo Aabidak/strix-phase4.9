@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hybrid STRIX CTF v8.2.2-ctf — Native Universal Launcher (Isolated from Enterprise ~/.strix)
+# STRIX Hybrid CTF V1 (V1.0.0) [Strix_Hybrid-CTF_V1] — Native Universal Launcher (Isolated from Enterprise ~/.strix)
 _SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _DEFAULT_CTF_HOME="$(cd "${_SCRIPT_DIR}/.." && pwd)"
 _REQ_HOME="${STRIX_CTF_HOME:-${STRIX_HOME:-$_DEFAULT_CTF_HOME}}"
@@ -310,13 +310,13 @@ if [[ "$1" == "--help" || "$1" == "-h" ]]; then
     rc=$?
 cat <<EOF
 
-STRIX CTF v8.2.2 Native Hybrid — launcher & session options:
+STRIX Hybrid CTF — STRIX Hybrid CTF V1 (V1.0.0) [Strix_Hybrid-CTF_V1]:
   strix --session <NAME> [-t <target>] [--ctf-category <cat>]
                         Start or resume an operator-named CTF session under
-                        ~/Desktop/Strix_ctf-8.2.2-hybrid-ctf/<NAME>/ (no wizard;
+                        ~/Desktop/Strix_Hybrid-CTF_V1/<NAME>/ (no wizard;
                         never creates legacy domain-report folders).
                         Verified findings export as ChallengeN_<AgentName>.md.
-  strix -t <target>     Run native Hybrid STRIX CTF against an authorized local
+  strix -t <target>     Run STRIX Hybrid CTF against an authorized local
                         or lab target with automatic CTF skill selection,
                         isolated ports (${STRIX_CTF_ROUTER_PORT}/${STRIX_CTF_DASHBOARD_PORT}/${STRIX_CTF_BRAIN_PORT}),
                         independent AG-12 verification, and Desktop sync.

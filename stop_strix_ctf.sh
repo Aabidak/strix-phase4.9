@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# STRIX CTF v1.0.0 — Safe PID-Scoped Service Stopper
+# STRIX Hybrid CTF V1 (V1.0.0) [Strix_Hybrid-CTF_V1] — Safe PID-Scoped Service Stopper
 # Only stops processes launched from THIS $STRIX_CTF_HOME (verifies /proc cmdline).
 # Never touches foreign processes or Enterprise services.
 # ==============================================================================

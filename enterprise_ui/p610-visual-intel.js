@@ -871,7 +871,7 @@
   async function renderDocsArchiveP610(container, projectId) {
     const pid = String(projectId || "").trim();
     if (!pid || pid.toUpperCase() === "UNKNOWN") {
-      container.innerHTML = `<div class="state-box"><h4>No Active CTF Session Selected</h4><p>Start or select an operator CTF session (<code>bin/strix --session My_CTF_2026</code>) to inspect archived reports and evidence attachments.</p></div>`;
+      container.innerHTML = `<div class="state-box"><h4>Standby — No Active CTF Session Selected</h4><p>Start or select an operator CTF session (<code>bin/strix --session My_CTF_2026</code>) to inspect archived reports and evidence attachments.</p></div>`;
       return;
     }
     container.innerHTML = `<div class="muted-xs">Loading Documentation Archive, Retention Policy &amp; Evidence Attachments...</div>`;
