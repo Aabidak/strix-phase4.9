@@ -111,7 +111,7 @@ sctf --help
 
 | Flag | Description |
 | :--- | :--- |
-| `-r, --resume [RUN_NAME]` | Open grouped Resume Browser or resume a named prior run |
+| `-r, --resume [RUN_NAME]` | Open grouped Resume Browser or resume a named prior run (auto-restores bound `--session` Desktop folder & all 5 CTF MCP servers) |
 | `--fresh` | Force a brand-new `run_id` without reusing prior phase state |
 | `--rerun <IDS>` | Selectively rerun comma-separated methodology IDs |
 | `--report` | Rebuild Markdown, HTML, PDF & Evidence Manifests without re-scanning |

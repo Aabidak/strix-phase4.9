@@ -199,14 +199,17 @@ strix   # (or: sctf)
 
 # Option B: Launch directly with a session name & target
 strix --session College_CTF_2026 --target http://127.0.0.1:8080 --auth-mode lab
+
+# Option C: Resume a prior scan (auto-restores bound Desktop project & all 5 CTF MCP servers)
+sctf -r <RUN_NAME>
 ```
 
-> **Tip:** Launching `strix -t <URL>` interactively without `--session` asks for your Project Name directly in the terminal before starting, so every interactive run organizes its findings cleanly inside `~/Desktop/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/`.
+> **Tip:** Launching `strix -t <URL>` interactively without `--session` asks for your Project Name directly in the terminal before starting, so every interactive run organizes its findings cleanly inside `~/Desktop/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/`. Resuming later with `sctf -r <RUN_NAME>` automatically reconnects that bound Desktop project folder and all `5` CTF MCP servers.
 
 While running:
 - The embedded **STRIX AI METER** at the top of your terminal shows **exact** live tokens, speed (`tok/s`), cache %, requests, and active model from `:9192`.
 - Press **`F2`** to open floating **Settings** or **`F9`** to **Pause / Resume** (`0` tokens burned while paused).
-- When finished, check your organized Markdown, HTML, PDF reports & SHA-256 evidence manifests in **`~/Desktop/Strix_Hybrid-CTF_V1/<SESSION_NAME>/`**!
+- When finished, check your organized reports inside **`~/Desktop/Strix_Hybrid-CTF_V1/<SESSION_NAME>/`** — grouped into `01_Summary_Reports/` (`Session_Summary.md`, `Session_Report.html`, `Session_Report.pdf`), `02_Challenge_Writeups/` (`Solved_Verified/`, `Candidate_Flags/`, `Unsolved_Or_In_Progress/`, `By_Category/`), `03_Notes_And_Raw_Findings/`, `04_Enterprise_Audit_Exports/`, `evidence/`, and `Logs/`!
 
 ---
 

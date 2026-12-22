@@ -165,24 +165,35 @@ strix --session College_CTF_2026 --target http://127.0.0.1:8080 --auth-mode lab
 
 # Option C: Try the built-in 6-challenge offline practice pack (zero API keys needed!)
 sctf practice
+
+# Option D: Resume a prior scan (auto-restores bound Desktop project & all 5 CTF MCP servers)
+sctf -r <RUN_NAME>
 ```
 
 > **Automatic Project Folder Setup:** When you run bare `strix` (or `sctf`), the native STRIX engine opens right away. As soon as you type your scan prompt and press **Enter**, STRIX pauses briefly, pops up a **`STRIX PROJECT SETUP`** prompt asking **`Enter Project Name`**, creates `~/Desktop/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/`, and resumes automatically — saving every finding, note, log, HTML/PDF report, and manifest inside that folder. Targeted interactive runs (`strix -t <url>` without `--session`) prompt for the project name in your terminal before launching.
 
 > **Tip — `Mount working directory?` prompt:** Launching from `~` automatically anchors your workspace to `~/strix-ctf/ctf_workspace/` (with `strix_runs` symlinked) so your full home folder isn't exposed. If prompted inside another directory, choose **`Skip`** unless you are inside a small dedicated challenge folder.
 
-Finished Markdown, HTML, PDF reports & SHA-256 evidence manifests are automatically organized on your Desktop:
+Finished Markdown, HTML, PDF reports & SHA-256 evidence manifests are automatically organized into clean grouped folders on your Desktop:
 
 ```text
 ~/Desktop/Strix_Hybrid-CTF_V1/
 └── <SESSION_NAME>/
-    ├── Challenge1_<ActualAgentName>.md
-    ├── Session_Summary.md
-    ├── Session_Report.html
-    ├── Session_Report.pdf
-    ├── Evidence_Manifest.json
-    └── evidence/
-        └── verification_ledger.jsonl
+    ├── 01_Summary_Reports/
+    │   ├── Session_Summary.md
+    │   ├── Session_Report.html
+    │   └── Session_Report.pdf
+    ├── 02_Challenge_Writeups/
+    │   ├── Solved_Verified/
+    │   ├── Candidate_Flags/
+    │   ├── Unsolved_Or_In_Progress/
+    │   └── By_Category/<Category>/
+    ├── 03_Notes_And_Raw_Findings/
+    ├── 04_Enterprise_Audit_Exports/
+    ├── evidence/
+    │   ├── Evidence_Manifest.json
+    │   └── verification_ledger.jsonl
+    └── Logs/
 ```
 
 ---
