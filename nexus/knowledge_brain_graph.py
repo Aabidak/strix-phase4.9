@@ -732,8 +732,11 @@ def _build_full_graph_uncached(
     hist_assessments = _read_historical_assessments_summary(limit=10, current_project_id=ctx.get("project_id") or "")
 
     has_run = bool(ctx["runs"] or ctx["native_agents"] or ctx["tasks"])
-    router_ok = _port_open(9092)
-    dash_ok = _port_open(9095)
+    from strix_paths import get_port
+    _router_port = int(get_port("router") or 9192)
+    _dash_port = int(get_port("dashboard") or 9195)
+    router_ok = _port_open(_router_port)
+    dash_ok = _port_open(_dash_port)
     run_ts = (ctx["runs"][0].get("started_at") if ctx["runs"] else None) or None
 
     nodes_map: dict[str, dict[str, Any]] = {}
@@ -951,7 +954,7 @@ def _build_full_graph_uncached(
         ("core:launcher", "bin/strix Launcher", "bin/strix", "runtime_verified" if has_run else "configured", "completed" if has_run else "connected", ["architecture", "live"]),
         ("core:native_engine", "Native STRIX Engine v1.8.0", "bin/strix.real", "runtime_verified" if ctx["native_agents"] else "configured", "executing" if any_agent_executing else ("completed" if ctx["native_agents"] else "connected"), ["architecture", "live"]),
         ("core:native_bridge", "Native Bridge", "nexus/native_bridge.py", "runtime_verified" if has_run else "connected", "executing" if any_agent_executing else ("completed" if has_run else "connected"), ["architecture", "live"]),
-        ("core:llm_router", "LLM Router (:9092)", "strix_router.py", "runtime_verified" if (router_ok and has_run) else ("connected" if router_ok else "failed"), ("executing" if (router_ok and any_agent_executing) else ("connected" if router_ok else "failed")), ["architecture", "live"]),
+        ("core:llm_router", f"LLM Router (:{_router_port})", "strix_router.py", "runtime_verified" if (router_ok and has_run) else ("connected" if router_ok else "failed"), ("executing" if (router_ok and any_agent_executing) else ("connected" if router_ok else "failed")), ["architecture", "live"]),
         ("core:scope_egress", "Scope, Auth & Egress Guard", "enterprise/scope_enforcement.py", "runtime_verified" if has_run else "configured", "completed" if has_run else "connected", ["architecture", "live"]),
         ("core:budget_reserve", "Budget & 25% AG-12 Reserve", "nexus/cost_tracker.py", "runtime_verified" if ctx["cost_ledger"] else "configured", "completed" if ctx["cost_ledger"] else "connected", ["architecture", "live"]),
         ("core:visual_brain", "Visual Brain API & SSE", "nexus/visual_brain_telemetry.py", "runtime_verified" if dash_ok else "connected", "executing", ["architecture"]),
@@ -961,7 +964,7 @@ def _build_full_graph_uncached(
             nid, "strix_core", lbl, full_name=f"{lbl} ({fp})",
             arch_state=ast, live_state=lst, knowledge_scope="system_architecture",
             modes=mds, runtime_activity=1 if ast == "runtime_verified" else 0,
-            first_observed_at=run_ts, meta={"source_file": fp, "port_9092_up": router_ok, "port_9095_up": dash_ok},
+            first_observed_at=run_ts, meta={"source_file": fp, "router_port": _router_port, "dashboard_port": _dash_port, "port_9092_up": router_ok, "port_9095_up": dash_ok},
         )
 
     add_edge("core:launcher", "core:native_bridge", "orchestrates", origin_source="bin/strix", operational=has_run, modes=["architecture", "live"])

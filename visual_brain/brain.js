@@ -1493,7 +1493,7 @@
           const maxCols = Math.max(1, Math.floor(innerW / 24));
           const cols = Math.max(1, Math.min(maxCols, Math.ceil(Math.sqrt(cnt * (innerW / 180)))));
           const rows = Math.max(1, Math.ceil(cnt / cols));
-          const neededH = Math.max(210, Math.min(440, rows * 25 + padTop + padBot));
+          const neededH = Math.max(210, rows * 24 + padTop + padBot);
           if (neededH > rowH) rowH = neededH;
         }
         const totalUnits = rowItems.reduce((s, it) => s + it.span, 0);
@@ -1548,39 +1548,33 @@
       }
       state.layoutMeta = { kind: "matrix", cards };
     } else if (state.layoutMode === "prism") {
-      // Style 1: Singularity Silk Fan — single glowing origin sphere on left fanning silky Bezier ribbons
-      // into staggered floating vertical chrome-pearl node columns on the right
+      // Style 1: Singularity Silk Fan — adaptive multi-subcolumn pearl stages fanning silky Bezier ribbons
+      // Scales cleanly from 30 to 3,000+ nodes with zero node overlap and headers always above all nodes.
       const sortedAll = nodes.slice().sort((a, b) => {
         if (a.id === "intel:unified_brain") return -1;
         if (b.id === "intel:unified_brain") return 1;
         return _nodeSortKey(a, b);
       });
       const originNode = sortedAll[0];
-      const ox = -795, oy = 0;
-      originNode.wx = ox;
-      originNode.wy = oy;
-      originNode.radius = computeNodeRadius(originNode) * 1.55;
-      originNode._prismRole = "origin";
-
       const rest = sortedAll.slice(1);
       const hasSpawned = rest.some((n) => isLiveSpawnedNode(n) || isLiveWorkNode(n));
       const colDefs = hasSpawned ? [
-        { title: "CORE",        x: -600, yShift: -95, types: new Set(["strix_core", "intelligence", "knowledge", "assessment", "database"]) },
-        { title: "LEADS / MCP", x: -395, yShift:  65, types: new Set(["agent", "mcp_server"]) },
-        { title: "ASSIGNED",    x: -190, yShift: -40, types: new Set(["subagent"]) },
-        { title: "⚡ SPAWNED",   x:   15, yShift: -20, types: new Set([]), isSpawnedCol: true },
-        { title: "TOOLS",       x:  220, yShift: -85, types: new Set(["kali_tool", "mcp_tool"]) },
-        { title: "METHODS",     x:  425, yShift: -25, types: new Set(["methodology"]) },
-        { title: "SURFACE",     x:  630, yShift:  80, types: new Set(["endpoint", "hypothesis", "evidence"]) },
-        { title: "FINDINGS",    x:  835, yShift: -55, types: new Set(["finding", "verification", "attack_chain"]) },
+        { title: "CORE",        yShift: -95, types: new Set(["strix_core", "intelligence", "knowledge", "assessment", "database"]) },
+        { title: "LEADS / MCP", yShift:  65, types: new Set(["agent", "mcp_server"]) },
+        { title: "ASSIGNED",    yShift: -40, types: new Set(["subagent"]) },
+        { title: "⚡ SPAWNED",   yShift: -20, types: new Set([]), isSpawnedCol: true },
+        { title: "TOOLS",       yShift: -85, types: new Set(["kali_tool", "mcp_tool"]) },
+        { title: "METHODS",     yShift: -25, types: new Set(["methodology"]) },
+        { title: "SURFACE",     yShift:  80, types: new Set(["endpoint", "hypothesis", "evidence"]) },
+        { title: "FINDINGS",    yShift: -55, types: new Set(["finding", "verification", "attack_chain"]) },
       ] : [
-        { title: "CORE & MEMORY",      x: -480, yShift: -105, types: new Set(["strix_core", "intelligence", "knowledge", "assessment", "database"]) },
-        { title: "LEADS & MCP HUBS",   x: -285, yShift:   70, types: new Set(["agent", "mcp_server"]) },
-        { title: "SUBAGENTS",          x:  -90, yShift:  -40, types: new Set(["subagent"]) },
-        { title: "KALI & MCP TOOLS",   x:  105, yShift:  -95, types: new Set(["kali_tool", "mcp_tool"]) },
-        { title: "METHODOLOGIES",      x:  300, yShift:  -25, types: new Set(["methodology"]) },
-        { title: "ATTACK SURFACE",     x:  495, yShift:   85, types: new Set(["endpoint", "hypothesis", "evidence"]) },
-        { title: "FINDINGS & CHAINS",  x:  690, yShift:  -60, types: new Set(["finding", "verification", "attack_chain"]) },
+        { title: "CORE & MEMORY",      yShift: -105, types: new Set(["strix_core", "intelligence", "knowledge", "assessment", "database"]) },
+        { title: "LEADS & MCP HUBS",   yShift:   70, types: new Set(["agent", "mcp_server"]) },
+        { title: "SUBAGENTS",          yShift:  -40, types: new Set(["subagent"]) },
+        { title: "KALI & MCP TOOLS",   yShift:  -95, types: new Set(["kali_tool", "mcp_tool"]) },
+        { title: "METHODOLOGIES",      yShift:  -25, types: new Set(["methodology"]) },
+        { title: "ATTACK SURFACE",     yShift:   85, types: new Set(["endpoint", "hypothesis", "evidence"]) },
+        { title: "FINDINGS & CHAINS",  yShift:  -60, types: new Set(["finding", "verification", "attack_chain"]) },
       ];
       const buckets = colDefs.map(() => []);
       const spawnedColIdx = colDefs.findIndex((c) => c.isSpawnedCol);
@@ -1596,29 +1590,68 @@
       }
       if (spawnedColIdx >= 0) buckets[spawnedColIdx].sort(_spawnedThenWorkSort);
 
-      const prismCols = [];
+      const subColGapX = 28;
+      const beadGapY = 26;
+      const stagePlans = [];
       for (let c = 0; c < colDefs.length; c++) {
         const arr = buckets[c];
         if (!arr.length) continue;
-        const def = colDefs[c];
         const count = arr.length;
-        // Split large columns into clean upper/lower floating pearl groups (mirroring silk-fan sculpture)
-        const groups = count > 28 ? 2 : 1;
-        const perG = Math.ceil(count / groups);
-        const beadGap = Math.max(15, Math.min(28, 420 / Math.max(1, perG)));
+        const maxRowsPerSub = count > 180 ? 26 : (count > 80 ? 24 : 22);
+        const subCols = Math.max(1, Math.ceil(count / maxRowsPerSub));
+        const rows = Math.max(1, Math.ceil(count / subCols));
+        const stageW = (subCols - 1) * subColGapX;
+        stagePlans.push({ def: colDefs[c], arr, count, subCols, rows, stageW });
+      }
+
+      const stageGapX = nodes.length > 700 ? 116 : 138;
+      const originGapX = 165;
+      const totalStagesW = stagePlans.reduce((s, p) => s + p.stageW, 0) + Math.max(0, stagePlans.length - 1) * stageGapX;
+      const ox = -(originGapX + totalStagesW) * 0.5;
+      const oy = 0;
+      originNode.wx = ox;
+      originNode.wy = oy;
+      originNode.radius = computeNodeRadius(originNode) * 1.55;
+      originNode._prismRole = "origin";
+
+      const prismCols = [];
+      let curStageLeftX = ox + originGapX;
+      for (const pl of stagePlans) {
+        const { def, arr, count, subCols, rows, stageW } = pl;
+        const stageCenterX = curStageLeftX + stageW * 0.5;
+        const yWave = def.yShift * 0.30;
+        let stageMinY = Infinity;
+        let stageMaxY = -Infinity;
+        let liveCount = 0;
         for (let i = 0; i < count; i++) {
           const n = arr[i];
-          const g = groups > 1 ? Math.floor(i / perG) : 0;
-          const idxInG = i - g * perG;
-          const inThisG = Math.min(perG, count - g * perG);
-          const groupSpan = (inThisG - 1) * beadGap;
-          const groupCenterY = groups === 1 ? def.yShift : (g === 0 ? -210 + def.yShift * 0.25 : 210 + def.yShift * 0.25);
-          const colXOff = groups > 1 ? (g === 0 ? -24 : 24) : 0;
-          n.wx = def.x + colXOff;
-          n.wy = groupCenterY - groupSpan * 0.5 + idxInG * beadGap;
-          n.radius = Math.max(5.5, computeNodeRadius(n) * 0.88);
+          const sc = Math.floor(i / rows);
+          const r = i % rows;
+          const inThisSub = Math.min(rows, count - sc * rows);
+          const staggerY = (subCols > 1 && (sc % 2 === 1)) ? beadGapY * 0.5 : 0;
+          const subSpanY = (inThisSub - 1) * beadGapY;
+          n.wx = curStageLeftX + sc * subColGapX;
+          n.wy = yWave - subSpanY * 0.5 + r * beadGapY + staggerY;
+          n.radius = Math.max(4.4, Math.min(7.8, Math.min(beadGapY * 0.31, computeNodeRadius(n) * 0.80)));
+          if (n.wy - n.radius < stageMinY) stageMinY = n.wy - n.radius;
+          if (n.wy + n.radius > stageMaxY) stageMaxY = n.wy + n.radius;
+          if (n.live_state === "executing") liveCount++;
         }
-        prismCols.push({ x: def.x, title: def.title, count, yTop: -360 });
+        prismCols.push({
+          x: stageCenterX,
+          w: Math.max(48, stageW + 24),
+          title: def.title,
+          count,
+          liveCount,
+          minY: Number.isFinite(stageMinY) ? stageMinY : -120,
+          maxY: Number.isFinite(stageMaxY) ? stageMaxY : 120,
+          yTop: -360,
+        });
+        curStageLeftX += stageW + stageGapX;
+      }
+      const globalMinY = prismCols.length ? Math.min(-180, ...prismCols.map((c) => c.minY)) : -180;
+      for (const col of prismCols) {
+        col.yTop = globalMinY - 36;
       }
       state.layoutMeta = { kind: "prism", originX: ox, originY: oy, originNode, prismCols };
     } else if (state.layoutMode === "dendrite") {
@@ -1771,7 +1804,7 @@
         if (!buckets[l].length) continue;
         const arr = buckets[l].slice().sort(l === 2 ? _spawnedThenWorkSort : _nodeSortKey);
         const count = arr.length;
-        const cols = Math.max(1, Math.min(5, Math.ceil(count / 26)));
+        const cols = Math.max(1, Math.min(8, Math.ceil(count / 26)));
         const rows = Math.max(1, Math.ceil(count / cols));
         if (rows > maxRows) maxRows = rows;
         const panelW = Math.max(216, cols * colStepX + 94);
@@ -1779,7 +1812,7 @@
       }
       const layerGap = 86;
       const totalW = activeLayers.reduce((s, it) => s + it.panelW, 0) + Math.max(0, activeLayers.length - 1) * layerGap;
-      const panelH = Math.max(640, Math.min(980, maxRows * 26 + 172));
+      const panelH = Math.max(640, maxRows * 25 + 172);
       const holoLayers = [];
       let curX = -totalW * 0.5;
 
@@ -1802,7 +1835,7 @@
           const inRow = Math.min(cols, count - r * cols);
           n.wx = lx + (c - (inRow - 1) * 0.5) * colStepX;
           n.wy = startY + r * stepY;
-          n.radius = Math.max(4.4, Math.min(7.6, computeNodeRadius(n) * 0.76));
+          n.radius = Math.max(4.4, Math.min(7.6, Math.min(colStepX, stepY || 26) * 0.36, computeNodeRadius(n) * 0.76));
           n._holoTag = `h${li}.${i + 1}`;
           if (n.live_state === "executing") liveCount++;
           if (n.live_state === "executing" || n.live_state === "completed" || n.live_state === "independently_verified" || n.operational) activeCount++;
@@ -1880,7 +1913,7 @@
         const maxCols = Math.max(1, Math.floor(innerW / 24));
         const cols = Math.max(1, Math.min(maxCols, Math.ceil(Math.sqrt(Math.max(1, count) * (innerW / 120)))));
         const rows = Math.max(1, Math.ceil(Math.max(1, count) / cols));
-        return Math.max(minH, Math.min(maxH, rows * 26 + 70));
+        return Math.max(minH, rows * 23 + 74, Math.min(maxH, rows * 26 + 70));
       };
 
       const totalW = 1440;
@@ -2004,10 +2037,10 @@
         const def = stageDefs[si];
         const arr = buckets[si].slice().sort((a, b) => (def.id === "spawned" ? _spawnedThenWorkSort(a, b) : ((def.id === "threats" ? (sevRank(a) - sevRank(b)) : 0) || _nodeSortKey(a, b))));
         const cnt = arr.length;
-        const cols = cnt <= 10 ? 2 : (cnt <= 36 ? 3 : (cnt <= 80 ? 4 : (cnt <= 145 ? 5 : 6)));
+        const cols = Math.max(2, Math.min(9, Math.ceil(Math.sqrt(cnt * 0.42))));
         const rows = Math.max(1, Math.ceil(cnt / cols));
-        const colW = Math.max(226, Math.min(392, cols * 44 + 62));
-        const needH = Math.max(620, Math.min(900, rows * 26 + 110));
+        const colW = Math.max(226, cols * 40 + 58);
+        const needH = Math.max(620, rows * 25 + 110);
         if (needH > maxNeedH) maxNeedH = needH;
         if (si > 0) totalW += colGap;
         totalW += colW;
@@ -2090,7 +2123,7 @@
         const innerW = podW - padX * 2;
         const cols = Math.max(1, Math.min(cnt || 1, Math.ceil(Math.sqrt((cnt || 1) * (innerW / 200)))));
         const rows = Math.max(1, Math.ceil((cnt || 1) / cols));
-        return Math.max(270, Math.min(410, rows * 26 + topPad + botPad + 14));
+        return Math.max(270, rows * 24 + topPad + botPad + 14);
       };
       let topRowH = 270, botRowH = 290;
       for (let pi = 0; pi < podDefs.length; pi++) {
@@ -2684,8 +2717,6 @@
         (u - v) * 0.8660254,
         yLayer + (u + v) * isoYScale,
       ];
-      const halfSpan = 285;
-      const layerPitch = 292;
       const rawSpecs = lSpawn.length ? [
         { code: "L5", title: "RED THREATS & AG-12 SEAL", color: "#FF2E4D", list: l4, isThreat: true },
         { code: "L4", title: "SURFACE & METHODOLOGIES",  color: "#38BDF8", list: l3 },
@@ -2698,6 +2729,10 @@
         { code: "L2", title: "SPECIALISTS & MCP BUS",    color: "#00E5A0", list: l2 },
         { code: "L1", title: "UNIFIED BRAIN & MEMORY",   color: "#818CF8", list: l1 },
       ];
+      const maxLayerCnt = Math.max(1, ...rawSpecs.map((s) => s.list.length));
+      const isoScale = maxLayerCnt > 64 ? Math.min(1.85, Math.sqrt(maxLayerCnt / 64)) : 1.0;
+      const halfSpan = 285 * isoScale;
+      const layerPitch = 292 * isoScale;
 
       const totalLayers = rawSpecs.length;
       const isoPlanes = [];
@@ -2916,13 +2951,14 @@
       if (mode === "anatomical_brain" || mode === "isometric_layers") { padX = 560; padY = 300; }
       else if (mode === "cortex") { padX = 460; padY = 360; }
       else if (mode === "honeycomb_hex" || mode === "radial_sunburst" || mode === "threat_radar") { padX = 360; padY = 360; }
+      else if (mode === "prism") { padX = 260; padY = 300; }
       else if (mode === "blueprint" || mode === "command_pods" || mode === "killchain" || mode === "circuit" || mode === "matrix" || mode === "hierarchy") { padX = 280; padY = 300; }
     }
     const spanX = Math.max(240, maxX - minX + padX);
     const spanY = Math.max(240, maxY - minY + padY);
     const fitZoom = Math.max(0.14, Math.min(1.65, Math.min(state.width / spanX, state.height / spanY) * 0.90));
-    // Lift non-prism global fit slightly upward so bottom callout pills & tiles never tuck behind the floating bottom filter bar
-    const bottomClearWorld = (!subsetIds && mode !== "prism") ? (38 / Math.max(0.18, fitZoom)) : 0;
+    // Lift global fit slightly upward so bottom callout pills & tiles never tuck behind the floating bottom filter bar
+    const bottomClearWorld = (!subsetIds) ? (38 / Math.max(0.18, fitZoom)) : 0;
     return {
       camX: (minX + maxX) * 0.5,
       camY: (minY + maxY) * 0.5 + bottomClearWorld,
@@ -4508,17 +4544,45 @@
       ctx.arc(ox, oy, 115 * zoom, 0, Math.PI * 2);
       ctx.fill();
 
-      // Subtle floating column titles
-      if (zoom >= 0.32) {
-        ctx.font = "600 9.5px 'JetBrains Mono', monospace";
+      // Clean floating column header pills anchored cleanly above the highest node in the entire graph
+      if (zoom >= 0.20) {
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        for (const col of meta.prismCols) {
+        const hdrFs = Math.max(8.2, Math.min(10.5, 9.5 * zoom + 2.4));
+        ctx.font = `600 ${hdrFs.toFixed(1)}px 'JetBrains Mono', monospace`;
+        for (let ci = 0; ci < meta.prismCols.length; ci++) {
+          const col = meta.prismCols[ci];
           const sx = (col.x - camX) * zoom + halfW;
-          const sy = (col.yTop - camY) * zoom + halfH;
-          if (sx < -80 || sx > w + 80) continue;
-          ctx.fillStyle = "rgba(196, 181, 253, 0.72)";
-          ctx.fillText(`${col.title} · ${col.count}`, sx, sy);
+          const baseSy = (col.yTop - camY) * zoom + halfH;
+          const staggerPx = (meta.prismCols.length > 5 && (ci % 2 === 1)) ? 26 : 0;
+          const sy = baseSy - staggerPx;
+          if (sx < -120 || sx > w + 120 || sy < -40 || baseSy > h + 40) continue;
+          const txt = `${col.title} · ${col.count}`;
+          const tw = ctx.measureText(txt).width + 14;
+          const th = hdrFs + 8;
+          // Subtle stage-width accent underline at the shared baseline + tick to staggered header pill
+          const uw = Math.max(28, (col.w || 48) * zoom);
+          const lineY = baseSy + th * 0.5 + 3;
+          ctx.strokeStyle = col.liveCount > 0 ? "rgba(52, 211, 153, 0.45)" : "rgba(196, 181, 253, 0.28)";
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(sx - uw * 0.5, lineY);
+          ctx.lineTo(sx + uw * 0.5, lineY);
+          if (staggerPx > 0) {
+            ctx.moveTo(sx, sy + th * 0.5);
+            ctx.lineTo(sx, lineY);
+          }
+          ctx.stroke();
+          ctx.fillStyle = pal.glass(0.86);
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(sx - tw * 0.5, sy - th * 0.5, tw, th, 4);
+          else ctx.rect(sx - tw * 0.5, sy - th * 0.5, tw, th);
+          ctx.fill();
+          ctx.strokeStyle = col.liveCount > 0 ? "rgba(52, 211, 153, 0.55)" : "rgba(196, 181, 253, 0.34)";
+          ctx.lineWidth = 1.0;
+          ctx.stroke();
+          ctx.fillStyle = col.liveCount > 0 ? "#A7F3D0" : "rgba(226, 232, 240, 0.90)";
+          ctx.fillText(txt, sx, sy + 0.5);
         }
         ctx.textBaseline = "alphabetic";
       }
@@ -6161,7 +6225,8 @@
     // ---- 1. BATCHED STATIC EDGE RENDERING ----
     const vEdges = state.visibleEdges;
     const eWidthScale = state.prefs.edgeWidth;
-    const fastScaleMode = state.visibleNodes.length > 850;
+    const isActivelyInteracting = !!(state.isPanning || state.dragNodeId || state.morphActive || state.camAnim || state.targetZoom !== null);
+    const fastScaleMode = state.visibleNodes.length > 3200;
     const batchMap = new Map();
     const highlightEdges = [];
     const animExecEdges = [];
@@ -6244,15 +6309,17 @@
         gctx.stroke();
       }
     } else {
-      gctx.lineWidth = Math.max(0.7, 1.05 * eWidthScale * Math.min(1.18, zoom + 0.35));
-      const modeAlphaScale = mode === "dendrite" ? 0.36 : (mode === "prism" ? 0.85 : 1.0);
+      const edgeDensityScale = vEdges.length > 420 ? Math.max(0.24, Math.min(1.0, Math.pow(420 / vEdges.length, 0.55))) : 1.0;
+      const denseWidthScale = vEdges.length > 1200 ? 0.82 : 1.0;
+      gctx.lineWidth = Math.max(0.65, 1.05 * denseWidthScale * eWidthScale * Math.min(1.18, zoom + 0.35));
+      const modeAlphaScale = (mode === "dendrite" ? 0.36 : (mode === "prism" ? 0.85 : 1.0)) * edgeDensityScale;
       for (const b of batchMap.values()) {
         gctx.globalAlpha = Math.min(0.65, b.alpha * modeAlphaScale);
         gctx.strokeStyle = b.color;
         gctx.beginPath();
         const s = b.segs;
-        // Cached once per camera settle -> always draw full silky curved Bezier neural bundles (except active node drag)
-        const useStraightFast = fastScaleMode || mode === "obsidian" || state.dragNodeId || state.morphActive || (isStructuredArch && b.alpha <= 0.06);
+        // Cached once per camera settle -> draw silky curved Bezier neural bundles even at 2,000+ edges!
+        const useStraightFast = (isActivelyInteracting && vEdges.length > 1400) || fastScaleMode || mode === "obsidian" || (isStructuredArch && b.alpha <= 0.06);
         if (!useStraightFast) {
           for (let j = 0; j < s.length; j += 4) {
             traceEdgePath(gctx, s[j], s[j + 1], s[j + 2], s[j + 3], mode, coreSX, coreSY);
@@ -6593,6 +6660,9 @@
           gctx.arc(px, py, pr, 0, Math.PI * 2);
         }
         gctx.fill();
+        gctx.strokeStyle = "#0B0F17";
+        gctx.lineWidth = 0.8;
+        gctx.stroke();
       }
     }
     gctx.globalAlpha = 1.0;
@@ -6604,13 +6674,23 @@
       gctx.textAlign = "left";
       gctx.textBaseline = "middle";
       const placedBoxes = heroOrbReservedBox ? [heroOrbReservedBox] : [];
+      if (mode === "prism" && state.layoutMeta && state.layoutMeta.prismCols) {
+        for (let ci = 0; ci < state.layoutMeta.prismCols.length; ci++) {
+          const col = state.layoutMeta.prismCols[ci];
+          const hsx = (col.x - camX) * zoom + halfW;
+          const staggerPx = (state.layoutMeta.prismCols.length > 5 && (ci % 2 === 1)) ? 26 : 0;
+          const hsy = (col.yTop - camY) * zoom + halfH - staggerPx;
+          const hHalfW = Math.max(48, (col.title.length + 5) * 3.4);
+          placedBoxes.push([hsx - hHalfW, hsy - 14, hsx + hHalfW, hsy + 14 + staggerPx]);
+        }
+      }
       const isStructuredArchLbl = (mode === "blueprint" || mode === "killchain" || mode === "command_pods" || mode === "threat_radar" || mode === "anatomical_brain" || mode === "radial_sunburst" || mode === "honeycomb_hex" || mode === "isometric_layers");
       const zoomCap = isStructuredArchLbl ? (zoom < 0.72 ? 8 : (zoom < 1.05 ? 14 : 24)) : (zoom < 0.72 ? 15 : (zoom < 1.05 ? 24 : 38));
-      const maxPlaced = (fastScaleMode ? 14 : (labelMode === "always" ? 48 : zoomCap)) + (heroOrbReservedBox ? 1 : 0);
+      const maxPlaced = (fastScaleMode ? 14 : (labelMode === "always" ? 48 : zoomCap)) + placedBoxes.length;
       const boxH = 17;
       const padX = 7;
       const dotSpace = 9;
-      const padGap = 11;
+      const padGap = vNodes.length > 600 ? 15 : 11;
 
       for (let i = 0; i < labelCandidates.length && placedBoxes.length < maxPlaced; i++) {
         const lb = labelCandidates[i];
