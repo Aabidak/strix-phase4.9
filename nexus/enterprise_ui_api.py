@@ -1257,6 +1257,53 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
             }
             trends = trends_by_mode.get(mode) or trends_by_mode["weekly"]
 
+            raw_av_projs = ov.get("available_projects_meta") or [{"project_id": p["project_id"], "target": p["target"], "status": p["status"]} for p in projects[:500]]
+            enriched_av_projs: list[dict[str, Any]] = []
+            try:
+                from strix_paths import get_ctf_projects_dir, get_strix_home
+                bp = get_strix_home() / "run" / "ctf_session_bindings.json"
+                bindings = json.loads(bp.read_text(encoding="utf-8")) if (bp.is_file() and not bp.is_symlink()) else {}
+                if not isinstance(bindings, dict):
+                    bindings = {}
+                ctf_pdir = get_ctf_projects_dir()
+                for _ap in raw_av_projs:
+                    if not isinstance(_ap, dict):
+                        continue
+                    _cp = dict(_ap)
+                    _sname = ""
+                    _rid = str(_cp.get("run_id") or "").strip()
+                    _pid = str(_cp.get("project_id") or "").strip()
+                    if _rid and _rid in bindings:
+                        _sname = str(bindings[_rid]).strip()
+                    elif _pid and not _pid.startswith(("NATIVE:", "CTF:")):
+                        _sdb = ctf_pdir / _pid / "state.db"
+                        if _sdb.is_file():
+                            try:
+                                _c = sqlite3.connect(f"file:{_sdb}?mode=ro", uri=True, timeout=1.0)
+                                try:
+                                    _row = _c.execute(
+                                        "SELECT native_run_name, native_run_dir FROM assessment_runs WHERE run_id=? LIMIT 1",
+                                        (_rid,),
+                                    ).fetchone()
+                                    if _row:
+                                        _nrn = str(_row[0] or "").strip() or (Path(str(_row[1])).name if _row[1] else "")
+                                        if _nrn and _nrn in bindings:
+                                            _sname = str(bindings[_nrn]).strip()
+                                finally:
+                                    _c.close()
+                            except Exception:
+                                pass
+                    elif _pid.startswith("NATIVE:") and _rid in bindings:
+                        _sname = str(bindings[_rid]).strip()
+                    if _sname:
+                        _cp["session_name"] = _sname
+                        _tl = str(_cp.get("target_label") or _cp.get("target") or _pid)
+                        if _sname not in _tl:
+                            _cp["target_label"] = f"{_sname} ({_tl})"
+                    enriched_av_projs.append(_cp)
+            except Exception:
+                enriched_av_projs = list(raw_av_projs)
+
             return {
                 "generated_at": _utc_now_iso(),
                 "project_id": eff_pid,
@@ -1264,7 +1311,7 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
                 "target_label": _redact(ov.get("target_label") or ov.get("target_url") or "No Active Target"),
                 "run_status": str(ov.get("run_status") or "idle"),
                 "is_live_running": bool(ov.get("is_live_running")),
-                "available_projects": ov.get("available_projects_meta") or [{"project_id": p["project_id"], "target": p["target"], "status": p["status"]} for p in projects[:500]],
+                "available_projects": enriched_av_projs,
                 "kpis": {
                     "active_assessments": {
                         "value": active_live,

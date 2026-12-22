@@ -956,7 +956,11 @@
     if ($("pf-tools")) $("pf-tools").textContent = inv.installed_tools ? `${inv.installed_tools}/${inv.cataloged_tools || inv.installed_tools}` : "—";
     if ($("pf-kb")) $("pf-kb").textContent = fmtCompact(inv.kb_total_records || 0);
     if ($("pf-methods")) $("pf-methods").textContent = fmtNum(inv.platform_methodologies_total || inv.methodologies_total || 228);
-    if ($("sidebar-run-pill")) $("sidebar-run-pill").textContent = normStandby(runId ? redactTarget(runId) : "", "Standby");
+    if ($("sidebar-run-pill")) {
+      const runLbl = normStandby(runId ? redactTarget(runId) : "", "Standby");
+      $("sidebar-run-pill").textContent = runLbl;
+      $("sidebar-run-pill").title = runLbl;
+    }
     const badge = $("pf-status-badge");
     if (badge) {
       badge.className = `badge ${isLive ? "st-running" : "st-online"}`;
@@ -1002,12 +1006,32 @@
       return;
     }
     const isLive = Boolean(cur.is_live || String(cur.run_status || cur.status || "").toLowerCase() === "running");
-    const name = redactTarget(cur.target_label || cur.target || cur.project_id || "Active Project");
+    const baseName = redactTarget(cur.target_label || cur.target || cur.project_id || "Active Project");
+    const name = cur.session_name && !baseName.includes(cur.session_name) ? `${cur.session_name} (${baseName})` : baseName;
     lbl.textContent = name;
     lbl.title = `${name} (${cur.project_id || ""})`;
     btn.classList.toggle("is-live", isLive);
     if (dot) dot.style.display = isLive ? "inline-block" : "none";
     if (pill) pill.style.display = isLive ? "inline-flex" : "none";
+  }
+
+  function positionProjectPickerMenu() {
+    const btn = $("project-picker-btn");
+    const menu = $("project-picker-menu");
+    if (!btn || !menu) return;
+    const hdrLeft = $("project-picker-wrap") && $("project-picker-wrap").parentElement;
+    if (hdrLeft) {
+      hdrLeft.scrollTop = 0;
+      hdrLeft.scrollLeft = 0;
+    }
+    const rect = btn.getBoundingClientRect();
+    const menuW = Math.min(400, Math.max(240, window.innerWidth - 24));
+    const left = Math.max(8, Math.min(Math.round(rect.left), window.innerWidth - menuW - 8));
+    const top = Math.max(8, Math.round(rect.bottom + 6));
+    menu.style.width = `${menuW}px`;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    menu.style.maxHeight = `${Math.max(180, Math.min(460, window.innerHeight - top - 16))}px`;
   }
 
   function renderProjectPickerMenu(filterText = "") {
@@ -1017,14 +1041,15 @@
     const ql = (filterText || "").toLowerCase();
     const filtered = list.filter((p) => {
       if (!ql) return true;
-      return `${p.target_label || ""} ${p.target || ""} ${p.project_id || ""} ${p.run_id || ""}`.toLowerCase().includes(ql);
+      return `${p.session_name || ""} ${p.target_label || ""} ${p.target || ""} ${p.project_id || ""} ${p.run_id || ""}`.toLowerCase().includes(ql);
     });
     const liveItems = filtered.filter((p) => Boolean(p.is_live || String(p.run_status || p.status || "").toLowerCase() === "running"));
     const otherItems = filtered.filter((p) => !liveItems.includes(p));
 
     const renderOpt = (p, isLive) => {
       const pid = p.project_id || p.id || "";
-      const name = redactTarget(p.target_label || p.target || pid);
+      const baseName = redactTarget(p.target_label || p.target || pid);
+      const name = p.session_name && !baseName.includes(p.session_name) ? `${p.session_name} (${baseName})` : baseName;
       const st = String(p.run_status || p.status || "idle").toLowerCase();
       const selected = pid === state.projectId;
       return `
@@ -1033,7 +1058,7 @@
             ${isLive ? `<span class="live-blink-dot" aria-hidden="true"></span>` : `<span class="status-dot ${st === "completed" ? "" : (st === "interrupted" ? "warn" : "muted")}" aria-hidden="true"></span>`}
             <span style="display:flex;flex-direction:column;min-width:0;">
               <span style="font-size:12.5px;font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(name)}</span>
-              <span class="mono" style="font-size:10.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(redactTarget(pid))}${p.run_id ? ` · ${esc(p.run_id)}` : ""}</span>
+              <span class="mono" style="font-size:10.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(redactTarget(pid))}${p.run_id ? ` · ${esc(p.run_id)}` : ""}${p.session_name ? ` · ${esc(p.session_name)}` : ""}</span>
             </span>
           </span>
           ${isLive
@@ -1080,7 +1105,9 @@
         closeProjectPicker();
       };
     });
-    if (keepFocus && $("project-picker-search-input")) $("project-picker-search-input").focus();
+    if (keepFocus && $("project-picker-search-input")) {
+      try { $("project-picker-search-input").focus({ preventScroll: true }); } catch (_) { $("project-picker-search-input").focus(); }
+    }
   }
 
   function closeProjectPicker() {
@@ -7590,16 +7617,48 @@
       const opening = !menu.classList.contains("open");
       if (opening) {
         renderProjectPickerMenu("");
+        positionProjectPickerMenu();
         menu.classList.add("open");
         $("project-picker-btn").setAttribute("aria-expanded", "true");
-        setTimeout(() => $("project-picker-search-input") && $("project-picker-search-input").focus(), 40);
+        setTimeout(() => {
+          const inp = $("project-picker-search-input");
+          if (inp) {
+            try { inp.focus({ preventScroll: true }); } catch (_) { inp.focus(); }
+          }
+          positionProjectPickerMenu();
+        }, 40);
       } else {
         closeProjectPicker();
       }
     };
+    window.addEventListener("resize", () => {
+      const menu = $("project-picker-menu");
+      if (menu && menu.classList.contains("open")) positionProjectPickerMenu();
+    });
+    window.addEventListener("blur", () => {
+      setTimeout(() => {
+        if (document.activeElement && document.activeElement.tagName === "IFRAME") {
+          closeProjectPicker();
+          _hidePopover($("theme-popover"));
+          _hidePopover($("notif-popover"));
+        }
+      }, 0);
+    });
     $("workspace-select").onchange = (e) => {
       state.workspace = e.target.value;
-      if (state.workspace === "ctf-lab") navigate("ctf");
+      const selOpt = e.target.options && e.target.selectedIndex >= 0 ? e.target.options[e.target.selectedIndex] : null;
+      const wsLabel = selOpt ? selOpt.textContent.trim() : state.workspace;
+      if ($("user-workspace-label")) $("user-workspace-label").textContent = wsLabel;
+      const wsRouteMap = {
+        "ctf-ops": "overview",
+        "ctf-lab": "ctf",
+        "enterprise-soc": "agents",
+        "bug-bounty": "findings",
+      };
+      const targetRoute = wsRouteMap[state.workspace] || "overview";
+      navigate(targetRoute);
+      updateBreadcrumbs();
+      toast(`Workspace switched to ${wsLabel}`);
     };
     $("btn-global-search").onclick = openGlobalSearch;
     if ($("btn-hdr-report-designer")) {

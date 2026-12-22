@@ -214,6 +214,7 @@ html, body {
 /* Top Header Bar */
 .shell-header {
   grid-area: header;
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -222,7 +223,8 @@ html, body {
   background: var(--header-background);
   border-bottom: 1px solid var(--border-default);
   min-width: 0;
-  z-index: 40;
+  overflow: visible;
+  z-index: 220;
 }
 
 .header-left {
@@ -231,7 +233,7 @@ html, body {
   gap: 8px;
   min-width: 0;
   flex: 1 1 auto;
-  overflow: hidden;
+  overflow: visible;
 }
 
 .header-right {
@@ -376,19 +378,19 @@ html, body {
 }
 
 .project-picker-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 48px;
-  width: 390px;
-  max-width: 90vw;
-  max-height: 440px;
+  position: fixed;
+  top: 56px;
+  left: 16px;
+  width: min(400px, calc(100vw - 24px));
+  max-width: calc(100vw - 16px);
+  max-height: min(460px, calc(100vh - 76px));
   display: flex;
   flex-direction: column;
   background: var(--surface-primary);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-popover);
-  z-index: 160;
+  z-index: 1200;
   overflow: hidden;
   opacity: 0;
   visibility: hidden;
@@ -644,6 +646,8 @@ body.strix-has-live-run .nav-live-dot { animation: strix-live-blink 1.8s ease-in
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
   padding: 10px 14px 8px;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -651,17 +655,28 @@ body.strix-has-live-run .nav-live-dot { animation: strix-live-blink 1.8s ease-in
 .version-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
+  gap: 5px;
+  padding: 2px 7px;
   border-radius: var(--radius-sm);
   background: var(--surface-primary);
   border: 1px solid var(--border-default);
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .version-badge strong {
   color: var(--accent-secondary);
   font-family: var(--font-mono);
+}
+#sidebar-run-pill {
+  min-width: 0;
+  flex: 1 1 auto;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
 }
 
 .sidebar-nav-scroll {

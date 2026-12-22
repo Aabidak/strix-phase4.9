@@ -1654,8 +1654,8 @@ html, body, .app-shell, .shell-main, .main-stage-stack, .page-scroll {
   overflow-x: auto;
 }
 @media (max-width: 1120px) {
-  .shell-header { gap: 8px; padding: 0 12px; }
-  .header-left { overflow: hidden; min-width: 0; }
+  .shell-header { gap: 8px; padding: 0 12px; overflow: visible; }
+  .header-left { overflow: visible; min-width: 0; }
   .header-right { gap: 4px; flex-shrink: 0; }
   .global-search-trigger { min-width: 0; flex: 1 1 90px; max-width: 170px; }
   .global-search-trigger .kbd-chip { display: none; }

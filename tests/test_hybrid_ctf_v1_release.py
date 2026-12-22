@@ -660,3 +660,34 @@ def test_v1_five_mcp_servers_across_all_modes_and_worker_lab_dedup(tmp_path: Pat
     assert ch["flag_display"] == "CTF{ldap_support_lookup_111122223333444455556666}"
     assert ch["verification_status"] == "SOLVED_VERIFIED"
     assert set(ch["contributing_agents"]) == {"Worker-LAB-007", "Worker-LAB-041"}
+
+
+def test_v1_topbar_project_picker_never_clipped_and_sidebar_no_overlap():
+    """Verify topbar project-picker CSS/JS prevent overflow clipping, focus scroll-trap, iframe bleed, and sidebar overlap."""
+    import re
+
+    app_css = (REPO_ROOT / "enterprise_ui/app.css").read_text(encoding="utf-8")
+    ds_css = (REPO_ROOT / "enterprise_ui/design-system.css").read_text(encoding="utf-8")
+    app_js = (REPO_ROOT / "enterprise_ui/app.js").read_text(encoding="utf-8")
+    idx_html = (REPO_ROOT / "enterprise_ui/index.html").read_text(encoding="utf-8")
+
+    # .header-left must never clip dropdown menus via overflow: hidden
+    m_hl = re.search(r"\.header-left\s*\{([^}]+)\}", app_css)
+    assert m_hl and "overflow: visible" in m_hl.group(1) and "overflow: hidden" not in m_hl.group(1)
+    assert ".header-left { overflow: visible;" in ds_css
+    assert ".header-left { overflow: hidden;" not in ds_css
+
+    # .project-picker-menu must be fixed above Visual Brain iframe
+    m_pm = re.search(r"\.project-picker-menu\s*\{([^}]+)\}", app_css)
+    assert m_pm and "position: fixed" in m_pm.group(1) and "z-index: 1200" in m_pm.group(1)
+
+    # Sidebar run pill truncates cleanly without overlapping version badge
+    m_rp = re.search(r"#sidebar-run-pill\s*\{([^}]+)\}", app_css)
+    assert m_rp and "text-overflow: ellipsis" in m_rp.group(1) and "white-space: nowrap" in m_rp.group(1)
+
+    # JS positions menu from button rect, prevents focus scrolling, handles workspace switch + iframe blur
+    assert "function positionProjectPickerMenu()" in app_js
+    assert "preventScroll: true" in app_js
+    assert 'document.activeElement.tagName === "IFRAME"' in app_js
+    assert 'id="user-workspace-label"' in idx_html
+    assert "app.css?v=1.0.1" in idx_html and "app.js?v=1.0.1" in idx_html
