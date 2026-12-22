@@ -337,14 +337,6 @@ if [[ "${SKIP_DOCKER}" -eq 0 ]]; then
 fi
 
 echo "[8/9] Configuring isolated background services (strix-ctf-*)..."
-cat > "${STRIX_DIR}/logs/active_ports.env" <<EOF
-STRIX_CTF_ROUTER_PORT=${ROUTER_PORT}
-STRIX_CTF_DASHBOARD_PORT=${DASH_PORT}
-STRIX_CTF_BRAIN_PORT=${BRAIN_PORT}
-STRIX_ROUTER_PORT=${ROUTER_PORT}
-STRIX_DASHBOARD_PORT=${DASH_PORT}
-STRIX_BRAIN_PORT=${BRAIN_PORT}
-EOF
 if [[ "${SKIP_SYSTEMD}" -eq 0 ]]; then
   mkdir -p "${SYSTEMD_USER_DIR}"
 
@@ -414,12 +406,36 @@ EOF
 
   if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
     bash "${STRIX_DIR}/stop_strix_ctf.sh" >/dev/null 2>&1 || true
+    cat > "${STRIX_DIR}/logs/active_ports.env" <<EOF
+STRIX_CTF_ROUTER_PORT=${ROUTER_PORT}
+STRIX_CTF_DASHBOARD_PORT=${DASH_PORT}
+STRIX_CTF_BRAIN_PORT=${BRAIN_PORT}
+STRIX_ROUTER_PORT=${ROUTER_PORT}
+STRIX_DASHBOARD_PORT=${DASH_PORT}
+STRIX_BRAIN_PORT=${BRAIN_PORT}
+EOF
     systemctl --user daemon-reload || true
     systemctl --user enable --now strix-ctf-router.service strix-ctf-dashboard.service strix-ctf-visual-brain.service || true
   else
+    cat > "${STRIX_DIR}/logs/active_ports.env" <<EOF
+STRIX_CTF_ROUTER_PORT=${ROUTER_PORT}
+STRIX_CTF_DASHBOARD_PORT=${DASH_PORT}
+STRIX_CTF_BRAIN_PORT=${BRAIN_PORT}
+STRIX_ROUTER_PORT=${ROUTER_PORT}
+STRIX_DASHBOARD_PORT=${DASH_PORT}
+STRIX_BRAIN_PORT=${BRAIN_PORT}
+EOF
     echo "  -> systemd --user not active (common on WSL2/containers). Start manually anytime with: ${STRIX_DIR}/start_strix.sh"
   fi
 else
+  cat > "${STRIX_DIR}/logs/active_ports.env" <<EOF
+STRIX_CTF_ROUTER_PORT=${ROUTER_PORT}
+STRIX_CTF_DASHBOARD_PORT=${DASH_PORT}
+STRIX_CTF_BRAIN_PORT=${BRAIN_PORT}
+STRIX_ROUTER_PORT=${ROUTER_PORT}
+STRIX_DASHBOARD_PORT=${DASH_PORT}
+STRIX_BRAIN_PORT=${BRAIN_PORT}
+EOF
   echo "  -> Skipped systemd (--skip-systemd). Start manually with: ${STRIX_DIR}/start_strix.sh"
 fi
 
