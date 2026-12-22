@@ -87,8 +87,18 @@ if [[ "${NO_SUDO}" -eq 0 ]] && command -v apt-get >/dev/null 2>&1; then
   if ! python3 -m venv --help >/dev/null 2>&1 || ! python3 -m pip --version >/dev/null 2>&1; then
     need_apt=1
   fi
-  if command -v dpkg >/dev/null 2>&1; then
-    if ! dpkg -s libpango-1.0-0 libcairo2 >/dev/null 2>&1; then
+  _has_deb_pkg() {
+    local pkg="$1" arch=""
+    command -v dpkg-query >/dev/null 2>&1 || return 1
+    arch="$(dpkg --print-architecture 2>/dev/null || true)"
+    dpkg-query -W -f='${Status}\n' "${pkg}" ${arch:+"${pkg}:${arch}"} 2>/dev/null | grep -q "install ok installed"
+  }
+  if command -v dpkg-query >/dev/null 2>&1; then
+    if ! _has_deb_pkg libpango-1.0-0 || ! _has_deb_pkg libcairo2; then
+      need_apt=1
+    fi
+  elif command -v ldconfig >/dev/null 2>&1; then
+    if ! ldconfig -p 2>/dev/null | grep -q "libpango-1.0.so" || ! ldconfig -p 2>/dev/null | grep -q "libcairo.so"; then
       need_apt=1
     fi
   fi
