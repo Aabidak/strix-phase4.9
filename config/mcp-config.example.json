@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "strix-ctf": {
+      "command": "${STRIX_HOME}/.venv/bin/python",
+      "args": ["${STRIX_HOME}/mcp_ctf_server.py"],
+      "description": "STRIX Phase 4.9 CTF Intelligence Node MCP Server"
+    },
+    "strix-kb": {
+      "command": "${STRIX_HOME}/.venv/bin/python",
+      "args": ["${STRIX_HOME}/mcp_kb_server.py"],
+      "description": "STRIX Phase 4.9 Security Knowledge Base (9,425 docs) MCP Server"
+    },
+    "strix-tool-intel": {
+      "command": "${STRIX_HOME}/.venv/bin/python",
+      "args": ["${STRIX_HOME}/mcp_tool_intel_server.py"],
+      "description": "STRIX Phase 4.9 Kali & Security Tool Intelligence MCP Server"
+    }
+  }
+}

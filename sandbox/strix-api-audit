@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""
+strix-api-audit — Defensive OpenAPI/Swagger Specification & Offline JWT Hygiene Inspector
+
+Usage:
+  1. Audit an OpenAPI/Swagger JSON or YAML file (or authorized spec URL):
+       strix-api-audit --spec <path_or_url> [--out /workspace/recon]
+     Writes 10_api_schema_audit.md summarizing endpoints lacking explicit security schemes,
+     sensitive DTO properties in write schemas, and HTTP method distribution.
+
+  2. Offline JWT defensive hygiene inspection (no network traffic):
+       strix-api-audit --jwt <jwt_token>
+     Audits algorithm choice, expiration/TTL hygiene, required claims (iss/aud/sub/exp/iat),
+     risky header parameters (jku/x5u/kid), and sensitive claim names.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime
+import json
+import re
+import sys
+from pathlib import Path
+
+SENSITIVE_DTO_FIELDS = re.compile(
+    r"^(is_?admin|admin|role|roles|permissions?|privileges?|tenant_?id|org_?id|organization_?id|"
+    r"plan|tier|subscription|entitlements?|balance|credit|price|amount|discount|verified|email_?verified|"
+    r"password_?hash|secret|api_?key|demo_?mode|beta)$",
+    re.I,
+)
+SENSITIVE_JWT_CLAIMS = re.compile(r"(password|secret|private|ssn|card|cvv|api_?key|token)", re.I)
+
+
+def _b64url_decode(segment: str) -> bytes:
+    pad = "=" * ((4 - len(segment) % 4) % 4)
+    return base64.urlsafe_b64decode(segment + pad)
+
+
+def audit_jwt_offline(token: str) -> int:
+    parts = token.strip().split(".")
+    if len(parts) < 2:
+        print(json.dumps({"error": "Input does not appear to be a dot-separated JWT"}, indent=2))
+        return 2
+    try:
+        header = json.loads(_b64url_decode(parts[0]).decode("utf-8", errors="replace"))
+        payload = json.loads(_b64url_decode(parts[1]).decode("utf-8", errors="replace"))
+    except Exception as e:
+        print(json.dumps({"error": f"Failed to decode JWT segments: {e}"}, indent=2))
+        return 2
+
+    findings: list[dict] = []
+    alg = str(header.get("alg") or "")
+    if not alg or alg.lower() == "none":
+        findings.append({"severity": "CRITICAL", "issue": f"Insecure JWT algorithm '{alg or 'missing'}' — unsigned tokens must be rejected."})
+    elif alg.upper().startswith("HS"):
+        findings.append({"severity": "INFO", "issue": f"Symmetric HMAC algorithm ({alg}) in use — verify strong 256-bit+ server-only secret and strict algorithm allowlisting."})
+
+    for hdr_key in ("jku", "x5u", "jwk", "x5c"):
+        if hdr_key in header:
+            findings.append({"severity": "HIGH", "issue": f"Header contains external/embedded key parameter '{hdr_key}' — verify strict allowlist validation."})
+    if "kid" in header:
+        findings.append({"severity": "INFO", "issue": f"Header contains 'kid' ({str(header['kid'])[:40]}) — ensure strict lookup table validation without path/SQL interpolation."})
+
+    now = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+    exp = payload.get("exp")
+    iat = payload.get("iat")
+    if exp is None:
+        findings.append({"severity": "MEDIUM", "issue": "Missing 'exp' (expiration) claim — token never expires automatically."})
+    elif isinstance(exp, (int, float)):
+        if exp < now:
+            findings.append({"severity": "INFO", "issue": "Token is already expired (verify server rejects expired tokens)."})
+        if isinstance(iat, (int, float)) and (exp - iat) > 86400 * 7:
+            days = round((exp - iat) / 86400, 1)
+            findings.append({"severity": "LOW", "issue": f"Long token lifetime ({days} days) — consider short-lived access tokens with rotating refresh tokens."})
+
+    for claim in ("iss", "aud", "sub"):
+        if claim not in payload:
+            findings.append({"severity": "LOW", "issue": f"Missing standard validation claim '{claim}'."})
+
+    for k in payload.keys():
+        if SENSITIVE_JWT_CLAIMS.search(str(k)):
+            findings.append({"severity": "MEDIUM", "issue": f"Potentially sensitive claim name '{k}' present in unencrypted JWT payload."})
+
+    # Redact claim values in printed summary
+    safe_payload_keys = {k: type(v).__name__ for k, v in payload.items()}
+    print(json.dumps({
+        "header": header,
+        "payload_schema": safe_payload_keys,
+        "hygiene_findings": findings,
+    }, indent=2))
+    return 0
+
+
+def load_spec(spec_ref: str) -> dict | None:
+    p = Path(spec_ref)
+    raw = ""
+    if p.is_file():
+        raw = p.read_text(encoding="utf-8", errors="ignore")
+    elif spec_ref.startswith(("http://", "https://")):
+        import httpx
+
+        with httpx.Client(verify=False, follow_redirects=True, timeout=15.0) as client:
+            r = client.get(spec_ref)
+            ct = (r.headers.get("content-type") or "").lower()
+            if r.status_code != 200 or "text/html" in ct or "<!doctype html" in r.text[:200].lower():
+                return None
+            raw = r.text
+    if not raw.strip():
+        return None
+    try:
+        return json.loads(raw)
+    except Exception:
+        try:
+            import yaml
+            parsed = yaml.safe_load(raw)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+
+def collect_schema_fields(schema: dict, root: dict, depth: int = 0) -> list[str]:
+    if not isinstance(schema, dict) or depth > 5:
+        return []
+    if "$ref" in schema and isinstance(schema["$ref"], str):
+        ref_parts = schema["$ref"].lstrip("#/").split("/")
+        cur = root
+        for pt in ref_parts:
+            cur = cur.get(pt, {}) if isinstance(cur, dict) else {}
+        return collect_schema_fields(cur, root, depth + 1)
+    fields: list[str] = []
+    props = schema.get("properties")
+    if isinstance(props, dict):
+        for k, v in props.items():
+            fields.append(str(k))
+            fields.extend(collect_schema_fields(v, root, depth + 1))
+    for comb in ("allOf", "anyOf", "oneOf"):
+        if isinstance(schema.get(comb), list):
+            for sub in schema[comb]:
+                fields.extend(collect_schema_fields(sub, root, depth + 1))
+    return fields
+
+
+def audit_openapi_spec(spec_ref: str, out_dir: Path) -> int:
+    spec = load_spec(spec_ref)
+    if not spec or "paths" not in spec:
+        print(json.dumps({"status": "NO_VALID_OPENAPI_SPEC", "source": spec_ref}))
+        return 1
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    global_sec = spec.get("security")
+    paths = spec.get("paths") or {}
+
+    total_ops = 0
+    unauth_ops: list[tuple[str, str, str]] = []
+    dto_review: list[tuple[str, str, list[str]]] = []
+    all_routes: list[str] = []
+
+    for path_str, path_obj in sorted(paths.items()):
+        if not isinstance(path_obj, dict):
+            continue
+        for method in ("get", "post", "put", "patch", "delete", "options", "head"):
+            op = path_obj.get(method)
+            if not isinstance(op, dict):
+                continue
+            total_ops += 1
+            all_routes.append(f"{method.upper()} {path_str}")
+            op_sec = op.get("security", global_sec)
+            summary = str(op.get("summary") or op.get("operationId") or "")[:60]
+            if op_sec == [] or op_sec is None:
+                unauth_ops.append((method.upper(), path_str, summary))
+
+            # Inspect requestBody / body parameters for sensitive mass-assignment candidate fields
+            if method in ("post", "put", "patch"):
+                fields: list[str] = []
+                rb = op.get("requestBody") or {}
+                if isinstance(rb, dict):
+                    content = rb.get("content") or {}
+                    if isinstance(content, dict):
+                        for media in content.values():
+                            if isinstance(media, dict) and isinstance(media.get("schema"), dict):
+                                fields.extend(collect_schema_fields(media["schema"], spec))
+                for prm in (op.get("parameters") or []):
+                    if isinstance(prm, dict) and prm.get("in") == "body" and isinstance(prm.get("schema"), dict):
+                        fields.extend(collect_schema_fields(prm["schema"], spec))
+                flagged = sorted({f for f in fields if SENSITIVE_DTO_FIELDS.match(f)})
+                if flagged:
+                    dto_review.append((method.upper(), path_str, flagged))
+
+    info = spec.get("info") if isinstance(spec.get("info"), dict) else {}
+    md = [
+        f"# OpenAPI / Swagger Defensive Schema Audit — `{info.get('title') or spec_ref}`",
+        "",
+        f"- **Source:** `{spec_ref}` | **Spec Version:** `{spec.get('openapi') or spec.get('swagger') or 'unknown'}`",
+        f"- **Total Operations:** `{total_ops}` | **Operations Without Explicit Security Scheme:** `{len(unauth_ops)}` | **Write DTOs Containing Sensitive Fields:** `{len(dto_review)}`",
+        "",
+        "## 1. Operations Lacking Explicit Security Scheme (Verify Public-by-Design vs Missing Auth)",
+    ]
+    if unauth_ops:
+        md.append("| Method | Path | Summary |")
+        md.append("| :---: | :--- | :--- |")
+        for m, p, s in unauth_ops[:60]:
+            md.append(f"| `{m}` | `{p}` | {s} |")
+    else:
+        md.append("_All documented operations declare a security scheme._")
+
+    md.append("\n## 2. Write Operations Accepting Sensitive/Privileged Fields (Verify Server-Side Allowlist / Mass Assignment)")
+    if dto_review:
+        md.append("| Method | Path | Sensitive Fields in Request Schema |")
+        md.append("| :---: | :--- | :--- |")
+        for m, p, fl in dto_review[:60]:
+            md.append(f"| `{m}` | `{p}` | {', '.join(f'`{x}`' for x in fl)} |")
+    else:
+        md.append("_No sensitive DTO properties flagged in write schemas._")
+
+    (out_dir / "10_api_schema_audit.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    print(f"OK: OpenAPI schema audit -> {out_dir}/10_api_schema_audit.md (ops={total_ops}, no_sec={len(unauth_ops)}, sensitive_dtos={len(dto_review)})")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--spec", default="", help="OpenAPI/Swagger JSON/YAML file path or authorized spec URL")
+    ap.add_argument("--jwt", default="", help="JWT token for offline defensive hygiene audit")
+    ap.add_argument("--out", default="/workspace/recon", help="Output directory for schema report")
+    args = ap.parse_args()
+
+    if args.jwt:
+        return audit_jwt_offline(args.jwt)
+    if args.spec:
+        return audit_openapi_spec(args.spec, Path(args.out))
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

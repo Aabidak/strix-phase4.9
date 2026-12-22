@@ -1,0 +1,48 @@
+# STRIX Optional Localhost-Only Observability Profile (DISABLED BY DEFAULT)
+# Selectively adapted from PentAGI `docker-compose-observability.yml` (MIT License,
+# commit bfe9bf15a5748c71d265cad6c1ef8eab293ce98b).
+#
+# Rejected from PentAGI's default 7-container stack to avoid multi-GB RAM bloat and
+# unauthorized database engines: PostgreSQL, ClickHouse, Neo4j, Graphiti, MinIO,
+# Redis, Loki, VictoriaMetrics, cAdvisor, Node Exporter.
+#
+# Usage (explicit opt-in ONLY, bound strictly to 127.0.0.1):
+#   Jaeger OTLP + UI (~150MB RAM):
+#     docker compose -f $STRIX_CTF_HOME/observability/docker-compose.strix-monitoring.yml up -d
+#     export STRIX_OTEL_ENDPOINT="http://127.0.0.1:4318"
+#   Optional Grafana UI (~200MB RAM, port 3001 avoids :3000/:9090-9096 conflicts):
+#     docker compose -f $STRIX_CTF_HOME/observability/docker-compose.strix-monitoring.yml --profile grafana up -d
+#   Disable & clean up:
+#     docker compose -f $STRIX_CTF_HOME/observability/docker-compose.strix-monitoring.yml --profile grafana down
+
+services:
+  strix-jaeger:
+    image: jaegertracing/all-in-one:1.56.0
+    container_name: strix-obs-jaeger
+    restart: unless-stopped
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+      - MEMORY_MAX_TRACES=10000
+    ports:
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4318:4318"
+    labels:
+      - "strix.managed=true"
+      - "strix.component=observability-optional"
+
+  strix-grafana:
+    image: grafana/grafana:11.4.0
+    container_name: strix-obs-grafana
+    profiles: ["grafana"]
+    restart: unless-stopped
+    environment:
+      - GF_SERVER_HTTP_ADDR=0.0.0.0
+      - GF_AUTH_ANONYMOUS_ENABLED=false
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SECURITY_ADMIN_USER=${STRIX_GRAFANA_USER:-strix_admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${STRIX_GRAFANA_PASSWORD:?Set STRIX_GRAFANA_PASSWORD before starting Grafana}
+    ports:
+      - "127.0.0.1:3001:3000"
+    labels:
+      - "strix.managed=true"
+      - "strix.component=observability-optional"

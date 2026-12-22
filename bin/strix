@@ -1,0 +1,2201 @@
+#!/usr/bin/env bash
+# Hybrid STRIX CTF v8.2.2-ctf — Native Universal Launcher (Isolated from Enterprise ~/.strix)
+_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_DEFAULT_CTF_HOME="$(cd "${_SCRIPT_DIR}/.." && pwd)"
+_REQ_HOME="${STRIX_CTF_HOME:-${STRIX_HOME:-$_DEFAULT_CTF_HOME}}"
+if [[ "$_REQ_HOME" == *"/.strix"* || "$_REQ_HOME" == *".strix" || "$_REQ_HOME" == *"strix-portable"* ]]; then
+    echo "[ERROR] Refusing Enterprise STRIX_HOME (${_REQ_HOME}) inside isolated STRIX CTF." >&2
+    exit 2
+fi
+export STRIX_CTF_HOME="$_REQ_HOME"
+export STRIX_HOME="$STRIX_CTF_HOME"
+export STRIX_CTF_MODE="${STRIX_CTF_MODE:-1}"
+export STRIX_RUN_DIR="${STRIX_HOME}/run"
+mkdir -p "$STRIX_RUN_DIR" "${STRIX_HOME}/strix_runs" "${STRIX_HOME}/ctf_projects" "${STRIX_HOME}/logs"
+STRIX_PYTHON="${STRIX_HOME}/.venv/bin/python"
+[[ -x "$STRIX_PYTHON" ]] || STRIX_PYTHON="$(command -v python3)"
+export PYTHONPATH="${STRIX_HOME}${PYTHONPATH:+:$PYTHONPATH}"
+
+# Resolve dedicated CTF ports (default 9192/9195/9196; strictly refuses Enterprise 9092/9095/9096)
+if [[ -f "${STRIX_HOME}/logs/active_ports.env" ]]; then
+    while IFS='=' read -r _ak _av; do
+        [[ -z "$_ak" || "$_ak" == \#* ]] && continue
+        case "$_ak" in
+            STRIX_CTF_ROUTER_PORT) : "${STRIX_CTF_ROUTER_PORT:=$_av}" ;;
+            STRIX_CTF_DASHBOARD_PORT) : "${STRIX_CTF_DASHBOARD_PORT:=$_av}" ;;
+            STRIX_CTF_BRAIN_PORT) : "${STRIX_CTF_BRAIN_PORT:=$_av}" ;;
+        esac
+    done < "${STRIX_HOME}/logs/active_ports.env"
+fi
+export STRIX_CTF_ROUTER_PORT="${STRIX_CTF_ROUTER_PORT:-${STRIX_ROUTER_PORT:-9192}}"
+export STRIX_CTF_DASHBOARD_PORT="${STRIX_CTF_DASHBOARD_PORT:-${STRIX_DASHBOARD_PORT:-9195}}"
+export STRIX_CTF_BRAIN_PORT="${STRIX_CTF_BRAIN_PORT:-${STRIX_BRAIN_PORT:-9196}}"
+export STRIX_ROUTER_PORT="$STRIX_CTF_ROUTER_PORT"
+export STRIX_DASHBOARD_PORT="$STRIX_CTF_DASHBOARD_PORT"
+export STRIX_BRAIN_PORT="$STRIX_CTF_BRAIN_PORT"
+for _cp in "$STRIX_CTF_ROUTER_PORT" "$STRIX_CTF_DASHBOARD_PORT" "$STRIX_CTF_BRAIN_PORT"; do
+    if [[ "$_cp" == "9092" || "$_cp" == "9095" || "$_cp" == "9096" ]]; then
+        echo "[ERROR] Refusing reserved Enterprise port ${_cp} in STRIX CTF launcher." >&2
+        exit 2
+    fi
+done
+
+# Optional operator-defined CTF session flag (`--session <NAME>`) without any mandatory wizard
+_CTF_PASSTHROUGH_ARGS=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --session)
+            if [[ $# -lt 2 ]]; then
+                echo "[ERROR] --session requires an operator-defined session name." >&2
+                exit 2
+            fi
+            export STRIX_CTF_SESSION="$2"
+            shift 2
+            ;;
+        --session=*)
+            export STRIX_CTF_SESSION="${1#--session=}"
+            shift
+            ;;
+        *)
+            _CTF_PASSTHROUGH_ARGS+=("$1")
+            shift
+            ;;
+    esac
+done
+set -- "${_CTF_PASSTHROUGH_ARGS[@]}"
+if [[ -n "${STRIX_CTF_SESSION:-}" ]]; then
+    _CTF_SESS_DIR="$("$STRIX_PYTHON" -c 'import os,sys; from ctf.session_documentation import CTFSessionDocumentationManager; m=CTFSessionDocumentationManager(); r=m.create_or_resume_session(os.environ["STRIX_CTF_SESSION"]); print(r["session_dir"])' 2>&1)" || {
+        echo "[ERROR] Invalid CTF session name '${STRIX_CTF_SESSION}': ${_CTF_SESS_DIR}" >&2
+        exit 2
+    }
+    export STRIX_CTF_SESSION_DIR="$_CTF_SESS_DIR"
+fi
+
+# Default to Strix Unified Multi-Provider Auto-Router (OpenCode -> OpenRouter -> Groq -> Gemini -> Ollama)
+export STRIX_LLM="${STRIX_LLM:-auto/strix-router}"
+ORIG_STRIX_LLM="$STRIX_LLM"
+# Prevent LiteLLM from fetching remote cost maps from raw.githubusercontent.com (blocked by Egress Guard)
+export LITELLM_LOCAL_MODEL_COST_MAP="${LITELLM_LOCAL_MODEL_COST_MAP:-True}"
+# Prevent upstream STRIX auto-update prompts/checks from overwriting customized ~/.strix/bin/strix & binary
+export STRIX_NO_UPDATE_CHECK="${STRIX_NO_UPDATE_CHECK:-1}"
+
+# Always anchor skills strictly to isolated STRIX_CTF_HOME/skills (ignore inherited Enterprise STRIX_SKILLS_DIR)
+if [[ -z "${STRIX_SKILLS_DIR:-}" || "${STRIX_SKILLS_DIR}" == *"/.strix"* || "${STRIX_SKILLS_DIR}" == *"strix-portable"* ]]; then
+    export STRIX_SKILLS_DIR="${STRIX_HOME}/skills"
+fi
+
+# Load credentials securely from environment or ~/.strix/config/cli-config.json (0600) — never hardcode secrets in launchers
+_load_strix_secret() {
+    local key_name="$1"
+    local cur_val="${!key_name:-}"
+    if [[ -n "$cur_val" ]]; then
+        printf '%s' "$cur_val"
+        return 0
+    fi
+    "$STRIX_PYTHON" -c 'import json,sys; import os; p=os.path.join(os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME")), "config/cli-config.json"); d=json.load(open(p)); print((d.get("env") or {}).get(sys.argv[1], ""), end="")' "$key_name" 2>/dev/null || true
+}
+
+# Determine backend based on STRIX_LLM
+if [[ "$STRIX_LLM" == auto/* || "$STRIX_LLM" == "auto" ]]; then
+    # Unified Multi-Provider Auto-Router with Zero-Lag Circuit Breaker (9092)
+    export OPENAI_API_KEY="strix-router-local"
+    export OPENAI_API_BASE="http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/v1"
+    export OPENAI_BASE_URL="http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/v1"
+    export STRIX_LLM="openai/strix-auto"
+    unset LLM_API_BASE LITELLM_BASE_URL GROQ_API_BASE OLLAMA_API_BASE
+elif [[ "$STRIX_LLM" == openrouter/* ]]; then
+    # Official OpenRouter API via lightweight max_tokens=8192 proxy (9091 -> openrouter.ai)
+    export OPENROUTER_API_KEY="$(_load_strix_secret OPENROUTER_API_KEY)"
+    export OPENAI_API_KEY="$OPENROUTER_API_KEY"
+    export OPENAI_API_BASE="http://127.0.0.1:9091/v1"
+    export OPENAI_BASE_URL="http://127.0.0.1:9091/v1"
+    export STRIX_LLM="openai/${STRIX_LLM#openrouter/}"
+    unset LLM_API_BASE LITELLM_BASE_URL GROQ_API_BASE OLLAMA_API_BASE
+elif [[ "$STRIX_LLM" == groq/* ]]; then
+    # Groq Free Tier via Strix Compaction & Schema Proxy (9090 -> api.groq.com)
+    export GROQ_API_KEY="$(_load_strix_secret GROQ_API_KEY)"
+    export OPENAI_API_KEY="$GROQ_API_KEY"
+    export OPENAI_API_BASE="http://127.0.0.1:9090/v1"
+    export OPENAI_BASE_URL="http://127.0.0.1:9090/v1"
+    export STRIX_LLM="openai/${STRIX_LLM#groq/}"
+    unset OLLAMA_API_BASE LITELLM_BASE_URL GROQ_API_BASE
+elif [[ "$STRIX_LLM" == g4f/* || "$STRIX_LLM" == "g4f" ]]; then
+    # Local GPT4Free (g4f) OpenAI-Compatible API Server (1337)
+    export OPENAI_API_KEY="g4f"
+    export OPENAI_API_BASE="http://127.0.0.1:1337/v1"
+    export OPENAI_BASE_URL="http://127.0.0.1:1337/v1"
+    if [[ "$STRIX_LLM" == "g4f" ]]; then
+        export STRIX_LLM="openai/auto"
+    else
+        export STRIX_LLM="openai/${STRIX_LLM#g4f/}"
+    fi
+    unset LLM_API_BASE LITELLM_BASE_URL GROQ_API_BASE OLLAMA_API_BASE
+elif [[ "$STRIX_LLM" == opencode/* ]]; then
+    # Official OpenCode Zen OpenAI-compatible Gateway
+    export OPENCODE_API_KEY="$(_load_strix_secret OPENCODE_API_KEY)"
+    export OPENAI_API_KEY="$OPENCODE_API_KEY"
+    export OPENAI_API_BASE="https://opencode.ai/zen/v1"
+    export OPENAI_BASE_URL="https://opencode.ai/zen/v1"
+    export STRIX_LLM="openai/${STRIX_LLM#opencode/}"
+    unset GROQ_API_BASE LITELLM_BASE_URL OLLAMA_API_BASE
+else
+    # Google Gemini Cloud Backend
+    unset OPENAI_BASE_URL OPENAI_API_BASE LLM_API_BASE LITELLM_BASE_URL GROQ_API_BASE OLLAMA_API_BASE
+    export GEMINI_API_KEY="$(_load_strix_secret GEMINI_API_KEY)"
+    export GOOGLE_API_KEY="$GEMINI_API_KEY"
+fi
+
+TOKEN_MONITOR="${STRIX_HOME}/token_monitor.py"
+PAUSE_TOGGLE="${STRIX_HOME}/strix_pause_toggle.sh"
+PORTFOLIO_TOOL="${STRIX_HOME}/strix_portfolio.py"
+BOUNTY_TOOL="${STRIX_HOME}/bugbounty/cli.py"
+
+# Bug Bounty Program Profiles, JS/API Intel, VRT & Submission Quality CLI
+if [[ "$1" == "bounty" || "$1" == "bugbounty" ]]; then
+    shift
+    exec python3 "$BOUNTY_TOOL" "$@"
+fi
+
+# Live Token Usage subcommand (strix tokens / strix --tokens / strix -T)
+if [[ "$1" == "tokens" || "$1" == "--tokens" || "$1" == "-T" ]]; then
+    shift
+    exec python3 "$TOKEN_MONITOR" "$@"
+fi
+
+# Whole-Enterprise Portfolio Rollup & Multi-Domain Batch Scaling
+if [[ "$1" == "portfolio" ]]; then
+    shift
+    exec python3 "$PORTFOLIO_TOOL" rollup "$@"
+fi
+if [[ "$1" == "batch" ]]; then
+    shift
+    exec python3 "$PORTFOLIO_TOOL" batch "$@"
+fi
+
+# In-place Pause / Resume CLI helpers (strix pause | strix resume [run_name])
+if [[ "$1" == "pause" ]]; then
+    found_any=false
+    for pf in ${STRIX_RUN_DIR}/strix-session-*.meta; do
+        [[ -f "$pf" ]] || continue
+        # Format: state_file|target_pane|sock_name
+        IFS='|' read -r sf tp sk < "$pf"
+        if [[ -n "$tp" ]]; then
+            bash "$PAUSE_TOGGLE" "$sf" "$tp" "${sk:--}" pause
+            echo "[Strix] Paused active scan in-place (pane=${tp}, socket=${sk:-tmux}). Press F9 inside Strix or run 'strix resume' to continue." >&2
+            found_any=true
+        fi
+    done
+    if ! $found_any; then
+        echo "[Strix] No active Strix HUD session found to pause. Inside Strix, press F9 (or Esc) to pause in-place." >&2
+        exit 1
+    fi
+    exit 0
+fi
+
+if [[ "$1" == "resume" ]]; then
+    shift
+    if [[ $# -eq 0 ]] || [[ "${1:-}" == "--latest" ]]; then
+        use_latest=false
+        [[ "${1:-}" == "--latest" ]] && use_latest=true
+        # 1. If an active Strix window is currently PAUSED, resume it right in-place!
+        resumed_live=false
+        for pf in ${STRIX_RUN_DIR}/strix-session-*.meta; do
+            [[ -f "$pf" ]] || continue
+            IFS='|' read -r sf tp sk < "$pf"
+            if [[ -f "$sf" ]] && grep -q "PAUSED" "$sf" 2>/dev/null; then
+                bash "$PAUSE_TOGGLE" "$sf" "$tp" "${sk:--}" resume
+                echo "[Strix] Resumed paused scan in-place (pane=${tp}, socket=${sk:-tmux})." >&2
+                resumed_live=true
+            fi
+        done
+        if $resumed_live; then
+            exit 0
+        fi
+        # 2. If interactive TTY and --latest wasn't requested, open grouped Resume Browser!
+        if ! $use_latest && [[ -t 0 && -t 1 ]]; then
+            exec ${STRIX_HOME}/bin/strix --resume
+        fi
+        # 3. Otherwise auto-pick the most recent run in ./strix_runs or $STRIX_CTF_HOME/strix_runs and launch `strix -r <latest>`
+        latest_run=""
+        for cand_dir in "${STRIX_HOME}/strix_runs" "$PWD/strix_runs"; do
+            if [[ -d "$cand_dir" ]]; then
+                latest_run="$(ls -1t "$cand_dir" 2>/dev/null | head -n 1 || true)"
+                if [[ -n "$latest_run" && -d "$cand_dir/$latest_run" ]]; then
+                    if [[ "$cand_dir" == "${STRIX_HOME}/strix_runs" && "$PWD" != "$HOME" ]]; then
+                        cd "$HOME" || true
+                    fi
+                    break
+                fi
+            fi
+        done
+        if [[ -n "$latest_run" ]]; then
+            echo "[Strix] Auto-resuming latest scan: ${latest_run}" >&2
+            exec ${STRIX_HOME}/bin/strix -r "$latest_run"
+        else
+            echo "[Strix] No paused session or previous run found in ./strix_runs or $STRIX_CTF_HOME/strix_runs." >&2
+            exit 1
+        fi
+    else
+        exec ${STRIX_HOME}/bin/strix -r "$@"
+    fi
+fi
+
+# Interactive Settings & Assessment Control Center subcommand (`strix settings` / `strix --settings`)
+if [[ "${1:-}" == "settings" || "${1:-}" == "--settings" ]]; then
+    shift
+    exec python3 ${STRIX_HOME}/nexus/methodology_selector.py "$@"
+fi
+
+# Authenticated mid-run dynamic scope update (`strix scope-update` / `strix-nexus scope-update`)
+if [[ "${1:-}" == "scope-update" ]]; then
+    shift
+    export PYTHONPATH="${STRIX_HOME}${PYTHONPATH:+:$PYTHONPATH}"
+    exec python3 -m nexus.cli scope-update "$@"
+fi
+
+# Show custom Strix launcher options alongside strix.real --help
+if [[ "$1" == "--help" || "$1" == "-h" ]]; then
+    ${STRIX_HOME}/bin/strix.real "$@"
+    rc=$?
+    cat <<'EOF'
+
+strix universal & custom assessment options:
+  strix -t <target>     Universal intelligent assessment (Scope/Auth gate ->
+                        Settings & Assessment Control Center -> 16-Agent
+                        Knowledge Graph -> Live Strix HUD -> Validation ->
+                        35-Sheet Master Workbook + 15x5 Reports + Dashboard)
+  strix settings        Open the Cyberpunk Interactive Settings & Assessment
+                        Control Center anytime before starting a scan (configure
+                        PASSIVE / ACTIVE / FULL mode, 180 methodologies & profiles)
+  F2 (inside Strix)     Open the floating Settings & Assessment Control Center
+                        during a live scan (or click the neon SETTINGS button on
+                        the top HUD bar); applies changes safely to pending tasks
+  --profile <mode>      Assessment profile: auto | enterprise | bugbounty
+  --auth-profile <file> Optional chmod-600 JSON of synthetic test accounts for
+                        authenticated role/boundary checks (in-memory only;
+                        never written to logs or reports)
+  --passive-only        Passive/safe discovery, Knowledge Graph, Hypotheses &
+                        deliverables only (zero intrusive active testing)
+  --report              Rebuild validated 35-sheet Workbook, 15x5 Reports &
+                        13-section SVG Nexus Dashboard for target
+  --resume [RUN_NAME]   Open interactive grouped Last-Run & Target Resume Browser
+                        (or pass RUN_NAME / combine with -t <target> directly;
+                        use --resume --json to inspect grouped runs as JSON)
+  --fresh               Force a fresh assessment run (new run_id, re-executes all
+                        selected methodologies without skipping prior-run phases)
+  --rerun <ids>         Selectively rerun comma-separated methodology IDs while
+                        preserving unrelated completed work in the same run
+  F9 (inside Strix)     Instant in-place PAUSE / RESUME in the exact same Strix
+                        window (top HUD turns amber PAUSED; 0 tokens burned;
+                        press F9 again to resume from exact checkpoint!)
+  strix pause           Pause active Strix scan in-place from another terminal
+  strix resume [run]    Resume a paused live scan in-place, or auto-resume the
+                        latest saved run with full HUD & Desktop Sync
+  strix portfolio       Rebuild ~/Desktop/Strix-Reports/ENTERPRISE_PORTFOLIO_DASHBOARD.html
+                        aggregating ALL assessed domains into one CISO command center
+  strix batch <file> [--parallel 1-3] [--instruction "..."]
+                        Scale authorized multi-domain enterprise assessments from a
+                        target list file with live Portfolio Dashboard updates
+  strix tokens [--once|--json|--reset]
+                        Open the live real-time token usage dashboard (or
+                        snapshot/reset session counters). Web UI:
+                        http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui
+  --live-tokens         Launch a companion live token usage monitor alongside
+                        the scan (tmux split pane or Kitty window) and save
+                        TOKEN_USAGE.{json,md} to ~/Desktop/Strix-Reports/<domain>/
+  --mode {enterprise-vapt,bug-bounty}
+                        Select STRIX operating mode (Enterprise VAPT vs.
+                        Bug Bounty Hunting — sharing the same reasoning engine,
+                        KB, tool ecosystem, and Desktop archive)
+  --program <slug>      Bind a Bug Bounty scan to a program scope profile
+                        (optional operator-defined scope profile; bugbounty excluded in CTF edition)
+                        strict pre-scan scope checks
+  --auth-mode {operator,strict,lab}
+                        Select authorization mode: operator (direct explicit CLI
+                        target without persistent registration; default), strict
+                        (require persistent engagement / --program / STRIX_AUTH_REF),
+                        or lab (isolated RFC1918/loopback targets only)
+  --strict-auth         Shorthand for --auth-mode strict (also: --operator-mode,
+                        --lab-mode; conflicting auth flags fail closed)
+  --allow-all, --full-scope
+                        Convenience full-target mode within approved engagement
+                        boundaries: enables *.domain subdomains (unless restricted
+                        by --program), ports 1-65535 (unless --approved-ports is
+                        specified), schemes (http,https,ws,wss,tcp,udp), intrusive
+                        Kali/Caido tools, passive CT/DNS/OSINT/CVE reference lookups,
+                        and all 180 methodologies (conflicts with --passive-only)
+  --allow-subdomains    Authorize *.domain subdomains + HTTP/HTTPS (80,443) within
+                        approved engagement boundaries
+  --approved-schemes <csv>
+                        Comma-separated approved schemes on authorized hosts
+                        (e.g., http,https or http,https,ws,wss,tcp,udp)
+  --approved-ports <csv|all>
+                        Comma-separated approved ports on authorized hosts
+                        (e.g., 80,443,8080 or all / 1-65535)
+  --ctf, --ctf-mode     Enable opt-in isolated CTF Intelligence Node MCP server
+                        (strix-ctf-intelligence-node) and CTF artifact workflows
+  strix scope-update <project_id> --reason "..." [options]
+                        Authenticated host-only mid-run scope update (--run-id,
+                        --add-subdomain, --remove-subdomain, --add-excluded,
+                        --enable-passive, --disable-passive, --allow-third-party;
+                        also available via strix-nexus scope-update)
+  strix scan <target>   Start an assessment directly against an explicit target
+  strix bounty <cmd>    Manage bug bounty program profiles, strict scope checks,
+                        JS/API intelligence, Bugcrowd VRT lookups, duplicate
+                        detection & 7-gate submission quality reports
+EOF
+    exit "$rc"
+fi
+
+# Pass-through subcommands (cloud, auth, view, completions, etc.)
+if [[ "$1" == "cloud" || "$1" == "auth" || "$1" == "view" || "$1" == "completions" || "$1" == "--version" || "$1" == "-v" ]]; then
+    exec ${STRIX_HOME}/bin/strix.real "$@"
+fi
+
+# Support direct `strix scan <target> [options]` shorthand cleanly
+if [[ "${1:-}" == "scan" ]]; then
+    shift
+    if [[ $# -gt 0 && "${1:-}" != -* ]]; then
+        _scan_tgt="$1"
+        shift
+        set -- "-t" "$_scan_tgt" "$@"
+    fi
+fi
+
+# Convert positional instruction argument into --instruction automatically
+has_instruction=false
+has_instruction_file=false
+has_skills=false
+has_mode=false
+has_resume=false
+has_target=false
+has_mcp_config=false
+is_non_interactive=false
+universal_profile="auto"
+universal_passive=false
+universal_report=false
+universal_resume=false
+resume_list_json=false
+resume_flag_seen=false
+json_flag_seen=false
+picked_project_id=""
+primary_target=""
+live_tokens=false
+if [[ "${STRIX_LIVE_TOKENS:-0}" == "1" ]]; then
+    live_tokens=true
+fi
+for arg in "$@"; do
+    case "$arg" in
+        --live-tokens|--token-monitor)
+            live_tokens=true
+            ;;
+        --instruction|--instruction=*)
+            has_instruction=true
+            ;;
+        --instruction-file|--instruction-file=*)
+            has_instruction=true
+            has_instruction_file=true
+            ;;
+        --skills|--skills=*)
+            has_skills=true
+            ;;
+        -m|--scan-mode|--scan-mode=*)
+            has_mode=true
+            ;;
+        -n|--non-interactive)
+            is_non_interactive=true
+            ;;
+        -t|--target|--target=*|--target-list|--target-list=*)
+            has_target=true
+            ;;
+        -r|--resume|-r=*|--resume=*)
+            resume_flag_seen=true
+            ;;
+        --json|--list)
+            json_flag_seen=true
+            ;;
+        --mcp-config|--mcp-config=*)
+            has_mcp_config=true
+            ;;
+    esac
+done
+$resume_flag_seen && $json_flag_seen && resume_list_json=true
+
+argv=("$@")
+argc=${#argv[@]}
+args=()
+selector_args=()
+sync_target_args=()
+user_instr_text=""
+resume_run_name=""
+operating_mode="auto"
+bounty_program=""
+universal_rerun=""
+universal_fresh=false
+universal_resume_run_id=""
+allow_all=false
+allow_subdomains=false
+explicit_ctf_flag=false
+approved_schemes=""
+approved_ports=""
+auth_mode="${STRIX_AUTH_MODE:-}"
+explicit_cli_auth_mode=""
+explicit_auth_modes_seen=()
+auth_profile_path="${STRIX_AUTH_PROFILE:-}"
+expect_opt=""
+i=0
+while (( i < argc )); do
+    arg="${argv[$i]}"
+    if [[ -n "$expect_opt" ]]; then
+        case "$expect_opt" in
+            target)
+                [[ -z "$primary_target" ]] && primary_target="$arg"
+                args+=("$arg")
+                selector_args+=("--target" "$arg")
+                sync_target_args+=("--target" "$arg")
+                ;;
+            target-list)
+                args+=("$arg")
+                selector_args+=("--target-list" "$arg")
+                sync_target_args+=("--target-list" "$arg")
+                ;;
+            instruction)
+                user_instr_text="$arg"
+                args+=("$arg")
+                ;;
+            instruction-file)
+                args+=("$arg")
+                selector_args+=("--instruction-file" "$arg")
+                ;;
+            opmode)
+                operating_mode="$arg"
+                ;;
+            program)
+                bounty_program="$arg"
+                ;;
+            profile)
+                universal_profile="$arg"
+                ;;
+            auth_profile)
+                auth_profile_path="$arg"
+                ;;
+            auth_mode)
+                auth_mode="$arg"
+                explicit_cli_auth_mode="$arg"
+                explicit_auth_modes_seen+=("$arg")
+                ;;
+            rerun)
+                universal_rerun="$arg"
+                ;;
+            resume_run_id)
+                universal_resume_run_id="$arg"
+                universal_resume=true
+                ;;
+            approved_schemes)
+                approved_schemes="$arg"
+                ;;
+            approved_ports)
+                approved_ports="$arg"
+                ;;
+            *)
+                args+=("$arg")
+                ;;
+        esac
+        expect_opt=""
+        (( i++ ))
+        continue
+    fi
+    case "$arg" in
+        -t|--target)
+            args+=("$arg")
+            expect_opt="target"
+            ;;
+        --target=*)
+            [[ -z "$primary_target" ]] && primary_target="${arg#--target=}"
+            args+=("$arg")
+            selector_args+=("--target" "${arg#--target=}")
+            sync_target_args+=("--target" "${arg#--target=}")
+            ;;
+        -t=*)
+            [[ -z "$primary_target" ]] && primary_target="${arg#-t=}"
+            args+=("$arg")
+            selector_args+=("--target" "${arg#-t=}")
+            sync_target_args+=("--target" "${arg#-t=}")
+            ;;
+        --target-list)
+            args+=("$arg")
+            expect_opt="target-list"
+            ;;
+        --target-list=*)
+            args+=("$arg")
+            selector_args+=("--target-list" "${arg#--target-list=}")
+            sync_target_args+=("--target-list" "${arg#--target-list=}")
+            ;;
+        --instruction)
+            args+=("$arg")
+            expect_opt="instruction"
+            ;;
+        --instruction=*)
+            user_instr_text="${arg#--instruction=}"
+            args+=("$arg")
+            ;;
+        --instruction-file)
+            args+=("$arg")
+            expect_opt="instruction-file"
+            ;;
+        --instruction-file=*)
+            args+=("$arg")
+            selector_args+=("--instruction-file" "${arg#--instruction-file=}")
+            ;;
+        -r|--resume)
+            next_idx=$(( i + 1 ))
+            if (( next_idx < argc )) && [[ "${argv[$next_idx]}" != -* ]]; then
+                resume_run_name="${argv[$next_idx]}"
+                has_resume=true
+                args+=("$arg" "$resume_run_name")
+                (( i++ ))
+            else
+                universal_resume=true
+            fi
+            ;;
+        --resume=*)
+            resume_run_name="${arg#--resume=}"
+            has_resume=true
+            args+=("$arg")
+            ;;
+        -r=*)
+            resume_run_name="${arg#-r=}"
+            has_resume=true
+            args+=("$arg")
+            ;;
+        --live-tokens|--token-monitor)
+            live_tokens=true
+            ;;
+        --mode|--operating-mode)
+            expect_opt="opmode"
+            ;;
+        --mode=*)
+            operating_mode="${arg#--mode=}"
+            ;;
+        --operating-mode=*)
+            operating_mode="${arg#--operating-mode=}"
+            ;;
+        --program)
+            expect_opt="program"
+            ;;
+        --program=*)
+            bounty_program="${arg#--program=}"
+            ;;
+        --profile)
+            expect_opt="profile"
+            ;;
+        --profile=*)
+            universal_profile="${arg#--profile=}"
+            ;;
+        --auth-profile)
+            expect_opt="auth_profile"
+            ;;
+        --auth-profile=*)
+            auth_profile_path="${arg#--auth-profile=}"
+            ;;
+        --auth-mode)
+            expect_opt="auth_mode"
+            ;;
+        --auth-mode=*)
+            auth_mode="${arg#--auth-mode=}"
+            explicit_cli_auth_mode="${arg#--auth-mode=}"
+            explicit_auth_modes_seen+=("${arg#--auth-mode=}")
+            ;;
+        --operator-mode)
+            auth_mode="operator"
+            explicit_cli_auth_mode="operator"
+            explicit_auth_modes_seen+=("operator")
+            ;;
+        --strict-auth)
+            auth_mode="strict"
+            explicit_cli_auth_mode="strict"
+            explicit_auth_modes_seen+=("strict")
+            ;;
+        --lab-mode)
+            auth_mode="lab"
+            explicit_cli_auth_mode="lab"
+            explicit_auth_modes_seen+=("lab")
+            ;;
+        --ctf|--ctf-mode)
+            explicit_ctf_flag=true
+            export STRIX_CTF_MODE="1"
+            ;;
+        --allow-all|--full-scope)
+            allow_all=true
+            allow_subdomains=true
+            export STRIX_ALLOW_ALL="1"
+            export STRIX_ALLOW_SUBDOMAINS="1"
+            export STRIX_ALLOW_ALL_PORTS="1"
+            export STRIX_ALLOW_INTRUSIVE="1"
+            export STRIX_METHODOLOGIES="${STRIX_METHODOLOGIES:-full}"
+            export STRIX_NO_METHODOLOGY_UI="${STRIX_NO_METHODOLOGY_UI:-1}"
+            ;;
+        --allow-subdomains)
+            allow_subdomains=true
+            export STRIX_ALLOW_SUBDOMAINS="1"
+            ;;
+        --approved-schemes)
+            expect_opt="approved_schemes"
+            ;;
+        --approved-schemes=*)
+            approved_schemes="${arg#--approved-schemes=}"
+            export STRIX_APPROVED_SCHEMES="$approved_schemes"
+            ;;
+        --approved-ports)
+            expect_opt="approved_ports"
+            ;;
+        --approved-ports=*)
+            approved_ports="${arg#--approved-ports=}"
+            export STRIX_APPROVED_PORTS="$approved_ports"
+            ;;
+        --passive-only)
+            universal_passive=true
+            ;;
+        --report)
+            universal_report=true
+            ;;
+        --fresh)
+            universal_fresh=true
+            universal_resume=false
+            ;;
+        --rerun)
+            expect_opt="rerun"
+            ;;
+        --rerun=*)
+            universal_rerun="${arg#--rerun=}"
+            ;;
+        --resume-run-id)
+            expect_opt="resume_run_id"
+            ;;
+        --resume-run-id=*)
+            universal_resume_run_id="${arg#--resume-run-id=}"
+            universal_resume=true
+            ;;
+        --json|--list)
+            if ! $resume_list_json; then
+                args+=("$arg")
+            fi
+            ;;
+        --skills|--skills-dir|--workspace-file|--fail-on|-m|--scan-mode|--scope-mode|--diff-base|--config|--mcp-config|--mcp-server|--mcp-exclude|--max-budget|--max-budget-usd|--max-turns)
+            args+=("$arg")
+            expect_opt="other"
+            ;;
+        -*)
+            args+=("$arg")
+            ;;
+        *)
+            if ! $has_instruction; then
+                user_instr_text="$arg"
+                args+=("--instruction" "$arg")
+                has_instruction=true
+            else
+                args+=("$arg")
+            fi
+            ;;
+    esac
+    (( i++ ))
+done
+
+# Unify --profile and --mode cleanly
+if [[ "$universal_profile" == "bugbounty" && "$operating_mode" == "auto" ]]; then
+    operating_mode="bug-bounty"
+elif [[ "$operating_mode" == "bug-bounty" && "$universal_profile" == "auto" ]]; then
+    universal_profile="bugbounty"
+elif [[ "$universal_profile" == "enterprise" && "$operating_mode" == "auto" ]]; then
+    operating_mode="enterprise-vapt"
+fi
+
+# Validate conflicting or unsupported CLI authorization/scope arguments (fail closed with exit code 2)
+if (( ${#explicit_auth_modes_seen[@]} > 0 )); then
+    _first_am=""
+    for _am in "${explicit_auth_modes_seen[@]}"; do
+        _am_lc="${_am,,}"
+        if [[ "$_am_lc" != "operator" && "$_am_lc" != "strict" && "$_am_lc" != "lab" && "$_am_lc" != "auto" ]]; then
+            echo "[STRIX INVALID_AUTH_MODE] Unsupported --auth-mode '${_am}'. Supported values: operator, strict, lab." >&2
+            exit 2
+        fi
+        if [[ "$_am_lc" != "auto" ]]; then
+            if [[ -z "$_first_am" ]]; then
+                _first_am="$_am_lc"
+            elif [[ "$_first_am" != "$_am_lc" ]]; then
+                echo "[STRIX CLI_ARGUMENT_CONFLICT] Conflicting authorization mode flags specified (${explicit_auth_modes_seen[*]}). Specify at most one mode." >&2
+                exit 2
+            fi
+        fi
+    done
+fi
+if $allow_all && $universal_passive; then
+    echo "[STRIX CLI_ARGUMENT_CONFLICT] Cannot combine --allow-all/--full-scope with --passive-only." >&2
+    exit 2
+fi
+if $allow_all; then
+    if [[ -n "$approved_ports" && "${approved_ports,,}" != "all" && "$approved_ports" != "*" && "$approved_ports" != "1-65535" ]]; then
+        export STRIX_ALLOW_ALL_PORTS="0"
+    fi
+fi
+
+# Interactive Grouped Resume Browser (`strix --resume`) & cross-directory `-r <run_name>` resolver
+RESUME_PICKER="${STRIX_HOME}/nexus/resume_picker.py"
+if [[ -f "$RESUME_PICKER" ]]; then
+    if $universal_resume && ! $has_resume && ! $has_target; then
+        if $resume_list_json; then
+            exec python3 "$RESUME_PICKER" --list-json
+        fi
+        if $is_non_interactive || [[ ! -t 0 || ! -t 1 ]]; then
+            echo "[STRIX] Interactive grouped resume browser requires a TTY. Use 'strix -r <run_name>' or 'strix --resume --json'." >&2
+            exit 2
+        fi
+        picked_json="$(python3 "$RESUME_PICKER")"
+        pick_rc=$?
+        if [[ "$pick_rc" -eq 10 ]]; then
+            echo "[Strix] Resume cancelled." >&2
+            exit 0
+        elif [[ "$pick_rc" -ne 0 ]] || [[ -z "$picked_json" ]]; then
+            echo "[Strix] No run selected to resume (exit=${pick_rc})." >&2
+            exit "$pick_rc"
+        fi
+        _pick_action="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("action",""))' "$picked_json" 2>/dev/null || true)"
+        if [[ "$_pick_action" != "resume" ]]; then
+            echo "[Strix] Resume cancelled." >&2
+            exit 0
+        fi
+        resume_run_name="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("run_name",""))' "$picked_json" 2>/dev/null || true)"
+        _picked_work_dir="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("work_dir",""))' "$picked_json" 2>/dev/null || true)"
+        _picked_target="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("primary_target",""))' "$picked_json" 2>/dev/null || true)"
+        picked_project_id="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("nexus_project_id",""))' "$picked_json" 2>/dev/null || true)"
+        _picked_nexus_run="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("nexus_run_id",""))' "$picked_json" 2>/dev/null || true)"
+        if [[ -z "$resume_run_name" ]]; then
+            echo "[STRIX] Selected run entry lacked a valid run_name." >&2
+            exit 1
+        fi
+        if [[ -n "$_picked_work_dir" && -d "$_picked_work_dir" ]]; then
+            cd "$_picked_work_dir" || exit 1
+        fi
+        has_resume=true
+        args+=("-r" "$resume_run_name")
+        export STRIX_NO_METHODOLOGY_UI="${STRIX_NO_METHODOLOGY_UI:-1}"
+        if [[ -n "$_picked_target" ]]; then
+            primary_target="$_picked_target"
+            sync_target_args+=("--target" "$_picked_target")
+            while IFS= read -r _et; do
+                [[ -n "$_et" ]] && sync_target_args+=("--target" "$_et")
+            done < <("$STRIX_PYTHON" -c 'import json,sys; [print(x) for x in (json.loads(sys.argv[1]).get("extra_targets") or []) if x]' "$picked_json" 2>/dev/null || true)
+        fi
+        if [[ -n "$_picked_nexus_run" && -z "$universal_resume_run_id" ]]; then
+            universal_resume_run_id="$_picked_nexus_run"
+        fi
+        echo "[Strix Resume] Selected '${resume_run_name}' (target=${primary_target:-unbound}, cwd=${PWD})" >&2
+    elif $has_resume && [[ -n "$resume_run_name" ]]; then
+        _res_json="$(python3 "$RESUME_PICKER" --resolve "$resume_run_name" 2>/dev/null || true)"
+        if [[ -n "$_res_json" ]]; then
+            _res_found="$("$STRIX_PYTHON" -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("found") else "0")' "$_res_json" 2>/dev/null || echo "0")"
+            if [[ "$_res_found" == "1" ]]; then
+                _res_work_dir="$("$STRIX_PYTHON" -c 'import json,sys; print((json.loads(sys.argv[1]).get("run") or {}).get("work_dir",""))' "$_res_json" 2>/dev/null || true)"
+                _res_target="$("$STRIX_PYTHON" -c 'import json,sys; print((json.loads(sys.argv[1]).get("run") or {}).get("primary_target",""))' "$_res_json" 2>/dev/null || true)"
+                _res_pid="$("$STRIX_PYTHON" -c 'import json,sys; print((json.loads(sys.argv[1]).get("run") or {}).get("nexus_project_id",""))' "$_res_json" 2>/dev/null || true)"
+                _res_rid="$("$STRIX_PYTHON" -c 'import json,sys; print((json.loads(sys.argv[1]).get("run") or {}).get("nexus_run_id",""))' "$_res_json" 2>/dev/null || true)"
+                if [[ -n "$_res_work_dir" && -d "$_res_work_dir" ]]; then
+                    cd "$_res_work_dir" || exit 1
+                fi
+                universal_resume=true
+                export STRIX_NO_METHODOLOGY_UI="${STRIX_NO_METHODOLOGY_UI:-1}"
+                if [[ -z "$primary_target" && -n "$_res_target" ]]; then
+                    primary_target="$_res_target"
+                    sync_target_args+=("--target" "$_res_target")
+                fi
+                if [[ -z "$picked_project_id" && -n "$_res_pid" ]]; then
+                    picked_project_id="$_res_pid"
+                fi
+                if [[ -z "$universal_resume_run_id" && -n "$_res_rid" ]]; then
+                    universal_resume_run_id="$_res_rid"
+                fi
+            fi
+        fi
+    fi
+fi
+
+# Initialize per-domain Desktop archive folder (~/Desktop/Strix-Reports/<domain>/) for every scan!
+DESKTOP_SYNC="${STRIX_HOME}/desktop_sync.py"
+RUNS_DIR="${STRIX_CTF_RUNS_DIR:-${STRIX_HOME}/strix_runs}"
+desktop_domain=""
+desktop_dir=""
+desktop_baseline="[]"
+desktop_stamp=""
+if [[ "${STRIX_DESKTOP_SYNC:-1}" != "0" && "${STRIX_DRY_RUN:-0}" != "1" && -z "${STRIX_CTF_SESSION:-}" ]] && [[ -f "$DESKTOP_SYNC" ]] && ( $has_target || $has_resume ); then
+    init_args=("--runs-dir" "$RUNS_DIR" "${sync_target_args[@]}")
+    if [[ -n "$resume_run_name" ]]; then
+        init_args+=("--resume-run" "$resume_run_name")
+    fi
+    init_json="$("$STRIX_PYTHON" "$DESKTOP_SYNC" init "${init_args[@]}" 2>/dev/null || true)"
+    if [[ -n "$init_json" ]]; then
+        desktop_domain="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("domain",""))' "$init_json" 2>/dev/null || true)"
+        desktop_dir="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("domain_dir",""))' "$init_json" 2>/dev/null || true)"
+        desktop_baseline="$("$STRIX_PYTHON" -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1]).get("baseline",[])))' "$init_json" 2>/dev/null || echo '[]')"
+        desktop_stamp="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("stamp",""))' "$init_json" 2>/dev/null || true)"
+        if [[ -n "$desktop_dir" ]]; then
+            echo "[Strix Desktop] Domain folder ready: ${desktop_dir}" >&2
+        fi
+    fi
+fi
+
+if [[ -n "$auth_profile_path" ]]; then
+    export STRIX_AUTH_PROFILE="$auth_profile_path"
+fi
+if [[ -n "$auth_mode" ]]; then
+    export STRIX_AUTH_MODE="$auth_mode"
+fi
+
+# Export explicit scan mode & turn budget so pre-flight brief tailoring matches the actual turn cap
+_cli_scan_mode=""
+_cli_max_turns=""
+_expect_b_opt=""
+for _ba in "${args[@]}"; do
+    if [[ -n "$_expect_b_opt" ]]; then
+        case "$_expect_b_opt" in
+            scan_mode) _cli_scan_mode="$_ba" ;;
+            max_turns) _cli_max_turns="$_ba" ;;
+        esac
+        _expect_b_opt=""
+        continue
+    fi
+    case "$_ba" in
+        -m|--scan-mode) _expect_b_opt="scan_mode" ;;
+        --scan-mode=*) _cli_scan_mode="${_ba#--scan-mode=}" ;;
+        --max-turns) _expect_b_opt="max_turns" ;;
+        --max-turns=*) _cli_max_turns="${_ba#--max-turns=}" ;;
+    esac
+done
+export STRIX_SCAN_MODE="${_cli_scan_mode}"
+export STRIX_EFFECTIVE_MAX_TURNS="${_cli_max_turns}"
+if [[ -n "$user_instr_text" ]]; then
+    export STRIX_OPERATOR_INSTRUCTION="$user_instr_text"
+elif [[ -n "${user_instr_file_path:-}" && -f "${user_instr_file_path:-}" ]]; then
+    export STRIX_OPERATOR_INSTRUCTION="$(head -c 500 "$user_instr_file_path" 2>/dev/null | tr '\n' ' ' || true)"
+fi
+[[ -n "$approved_schemes" ]] && export STRIX_APPROVED_SCHEMES="$approved_schemes"
+[[ -n "$approved_ports" ]] && export STRIX_APPROVED_PORTS="$approved_ports"
+
+# STRIX UNIVERSAL ENGINE PRE-FLIGHT HOOK (Scope/Authorization Gate, Knowledge Graph, 16-Agent Strategy, --passive-only, --report)
+UNIVERSAL_HOOK="${STRIX_HOME}/nexus/universal_hook.py"
+universal_project_id=""
+universal_project_dir=""
+universal_run_id=""
+universal_is_resume=false
+if [[ "${STRIX_NO_UNIVERSAL:-0}" != "1" ]] && [[ -f "$UNIVERSAL_HOOK" ]] && [[ -n "$primary_target" ]]; then
+    uh_args=("pre" "--target" "$primary_target" "--profile" "$universal_profile" "--runs-dir" "$RUNS_DIR")
+    [[ -n "$picked_project_id" ]] && uh_args+=("--project-id" "$picked_project_id")
+    [[ -n "$auth_mode" ]] && uh_args+=("--auth-mode" "$auth_mode")
+    [[ -n "$bounty_program" ]] && uh_args+=("--program" "$bounty_program")
+    [[ -n "$desktop_dir" ]] && uh_args+=("--desktop-dir" "$desktop_dir")
+    [[ -n "${STRIX_OPERATOR_INSTRUCTION:-}" ]] && uh_args+=("--instruction" "$STRIX_OPERATOR_INSTRUCTION")
+    $allow_all && uh_args+=("--allow-all")
+    $allow_subdomains && uh_args+=("--allow-subdomains")
+    [[ -n "$approved_schemes" ]] && uh_args+=("--approved-schemes" "$approved_schemes")
+    [[ -n "$approved_ports" ]] && uh_args+=("--approved-ports" "$approved_ports")
+    $universal_passive && uh_args+=("--passive-only")
+    $universal_report && uh_args+=("--report")
+    $universal_resume && uh_args+=("--resume")
+    [[ -n "$universal_resume_run_id" ]] && uh_args+=("--resume-run-id" "$universal_resume_run_id")
+    [[ -n "$resume_run_name" ]] && uh_args+=("--resume-run-name" "$resume_run_name")
+    $universal_fresh && uh_args+=("--fresh")
+    [[ -n "$universal_rerun" ]] && uh_args+=("--rerun" "$universal_rerun")
+    $is_non_interactive && uh_args+=("--non-interactive")
+    [[ "${STRIX_DRY_RUN:-0}" == "1" ]] && uh_args+=("--non-interactive")
+
+    uh_json="$("$STRIX_PYTHON" "$UNIVERSAL_HOOK" "${uh_args[@]}")"
+    uh_rc=$?
+    if [[ "$uh_rc" -ne 0 ]]; then
+        exit "$uh_rc"
+    fi
+    if [[ -n "$uh_json" ]]; then
+        uh_action="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("action",""))' "$uh_json" 2>/dev/null || true)"
+        universal_project_id="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("project_id",""))' "$uh_json" 2>/dev/null || true)"
+        universal_project_dir="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("project_dir",""))' "$uh_json" 2>/dev/null || true)"
+        universal_run_id="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("run_id",""))' "$uh_json" 2>/dev/null || true)"
+        uh_is_res="$("$STRIX_PYTHON" -c 'import json,sys; print("1" if json.loads(sys.argv[1]).get("is_resume") else "0")' "$uh_json" 2>/dev/null || echo "0")"
+        [[ "$uh_is_res" == "1" ]] && universal_is_resume=true
+        if [[ "$uh_action" == "done" ]]; then
+            exit 0
+        elif [[ "$uh_action" == "abort" ]]; then
+            exit 2
+        elif [[ "$uh_action" == "launch_strix" ]]; then
+            uh_scope="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("scope_file",""))' "$uh_json" 2>/dev/null || true)"
+            uh_cli_target="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("cli_target",""))' "$uh_json" 2>/dev/null || true)"
+            uh_run_target="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("run_target",""))' "$uh_json" 2>/dev/null || true)"
+            uh_saved_project_target="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("saved_project_target",""))' "$uh_json" 2>/dev/null || true)"
+            uh_meth_plan="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("methodology_plan_file",""))' "$uh_json" 2>/dev/null || true)"
+            uh_brief="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("brief_file",""))' "$uh_json" 2>/dev/null || true)"
+            uh_followup_plan="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("followup_plan_file",""))' "$uh_json" 2>/dev/null || true)"
+            uh_kali_inv="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("kali_tool_inventory_file",""))' "$uh_json" 2>/dev/null || true)"
+            uh_hier_plan="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("agent_hierarchy_plan_file",""))' "$uh_json" 2>/dev/null || true)"
+            uh_domain_intel="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("domain_intelligence_file",""))' "$uh_json" 2>/dev/null || true)"
+            uh_mcp_cfg="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("mcp_config_file",""))' "$uh_json" 2>/dev/null || true)"
+            uh_scan_mode="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("native_scan_mode",""))' "$uh_json" 2>/dev/null || true)"
+            uh_skills="$("$STRIX_PYTHON" -c 'import json,sys; print(",".join(json.loads(sys.argv[1]).get("selected_skills") or []))' "$uh_json" 2>/dev/null || true)"
+            uh_resume_run="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("resume_run",""))' "$uh_json" 2>/dev/null || true)"
+            [[ -f "$uh_scope" ]] && args+=("--workspace-file" "${uh_scope}:scope_manifest.json")
+            [[ -f "$uh_meth_plan" ]] && args+=("--workspace-file" "${uh_meth_plan}:methodology_plan.json")
+            [[ -f "$uh_brief" ]] && args+=("--workspace-file" "${uh_brief}:nexus_brief.md")
+            [[ -n "$uh_followup_plan" && -f "$uh_followup_plan" ]] && args+=("--workspace-file" "${uh_followup_plan}:investigation_followup_plan.json")
+            [[ -n "$uh_kali_inv" && -f "$uh_kali_inv" ]] && args+=("--workspace-file" "${uh_kali_inv}:kali_tool_inventory.json")
+            [[ -n "$uh_hier_plan" && -f "$uh_hier_plan" ]] && args+=("--workspace-file" "${uh_hier_plan}:agent_hierarchy_plan.json")
+            [[ -n "$uh_domain_intel" && -f "$uh_domain_intel" ]] && args+=("--workspace-file" "${uh_domain_intel}:domain_intelligence.json")
+            if ! $has_mode && [[ -n "$uh_scan_mode" ]]; then
+                args+=("-m" "$uh_scan_mode")
+                has_mode=true
+            fi
+            if $universal_resume && [[ -n "$uh_resume_run" ]] && ! $has_resume; then
+                resume_run_name="$uh_resume_run"
+                has_resume=true
+                args+=("-r" "$uh_resume_run")
+                echo "[Strix Universal] Resuming existing Strix run for target: ${uh_resume_run}" >&2
+            fi
+            # Native strix.real forbids combining -r/--resume with -t/--target/--target-list.
+            # When resuming, strip target flags from strix.real args while keeping primary_target for hooks/sync.
+            if $has_resume; then
+                _res_filtered=()
+                _skip_tval=false
+                for _ra in "${args[@]}"; do
+                    if $_skip_tval; then
+                        _skip_tval=false
+                        continue
+                    fi
+                    case "$_ra" in
+                        -t|--target|--target-list)
+                            _skip_tval=true
+                            continue
+                            ;;
+                        --target=*|-t=*|--target-list=*)
+                            continue
+                            ;;
+                        *)
+                            _res_filtered+=("$_ra")
+                            ;;
+                    esac
+                done
+                args=("${_res_filtered[@]}")
+            elif [[ "$primary_target" =~ ^(https?://)?\*\. && -n "$uh_run_target" ]]; then
+                _wc_filtered=()
+                _wc_next=false
+                for _wa in "${args[@]}"; do
+                    if $_wc_next; then
+                        _wc_next=false
+                        _wc_filtered+=("$uh_run_target")
+                        continue
+                    fi
+                    case "$_wa" in
+                        -t|--target)
+                            _wc_filtered+=("$_wa")
+                            _wc_next=true
+                            ;;
+                        --target=*)
+                            _wc_filtered+=("--target=${uh_run_target}")
+                            ;;
+                        -t=*)
+                            _wc_filtered+=("-t=${uh_run_target}")
+                            ;;
+                        *)
+                            _wc_filtered+=("$_wa")
+                            ;;
+                    esac
+                done
+                args=("${_wc_filtered[@]}")
+            fi
+            if [[ -n "$universal_project_id" ]]; then
+                export STRIX_ACTIVE_PROJECT_ID="$universal_project_id"
+            fi
+            if [[ -n "$universal_run_id" ]]; then
+                export STRIX_ACTIVE_RUN_ID="$universal_run_id"
+            fi
+            if [[ "$universal_profile" == "bugbounty" && -z "$user_instr_text" ]]; then
+                user_instr_text="Authorized bug bounty security assessment following workspace scope_manifest.json, methodology_plan.json and nexus_brief.md"
+            fi
+        fi
+    fi
+fi
+
+# Auto-analyze target + user instruction -> automatically select best matching skills & methodology!
+# Runs on every fresh scan unless resuming (-r) or explicitly opting out (STRIX_RAW=1).
+SKILL_SELECTOR="${STRIX_HOME}/skill_selector.py"
+AUTO_DIR="$HOME/.cache/strix/auto-instructions"
+mkdir -p "$AUTO_DIR"
+find "$AUTO_DIR" -maxdepth 1 -type f -name 'auto-*.txt' -mtime +1 -delete 2>/dev/null || true
+AUTO_INSTR_FILE="$AUTO_DIR/auto-$$-$(date +%s).txt"
+
+# Capture user-supplied --instruction-file path (if any) so we can merge nexus_brief.md safely
+user_instr_file_path=""
+if $has_instruction_file; then
+    _cap_next=false
+    for _ia in "${args[@]}"; do
+        if $_cap_next; then
+            user_instr_file_path="$_ia"
+            _cap_next=false
+            break
+        fi
+        case "$_ia" in
+            --instruction-file) _cap_next=true ;;
+            --instruction-file=*) user_instr_file_path="${_ia#--instruction-file=}"; break ;;
+        esac
+    done
+fi
+
+if [[ "${STRIX_RAW:-0}" != "1" ]] && $has_target && ! $has_resume; then
+    if ! $has_mode; then
+        args+=("-m" "deep")
+    fi
+    # Ensure thorough multi-wave deep runs have sufficient turn budget per agent unless explicitly overridden
+    _has_max_turns=false
+    for _mta in "${args[@]}"; do
+        if [[ "$_mta" == "--max-turns" || "$_mta" == --max-turns=* ]]; then
+            _has_max_turns=true
+            break
+        fi
+    done
+    if ! $_has_max_turns; then
+        args+=("--max-turns" "${STRIX_MAX_TURNS:-500}")
+    fi
+
+    auto_skills=""
+    auto_mode="universal"
+    if [[ -f "$SKILL_SELECTOR" ]]; then
+        if [[ -n "$user_instr_text" ]]; then
+            selector_args+=("--instruction" "$user_instr_text")
+        fi
+
+        if [[ -n "$desktop_dir" ]]; then
+            selector_args+=("--desktop-dir" "$desktop_dir")
+        fi
+
+        if [[ -n "$operating_mode" && "$operating_mode" != "auto" ]]; then
+            selector_args+=("--operating-mode" "$operating_mode")
+        fi
+
+        if [[ -n "$bounty_program" ]]; then
+            selector_args+=("--program" "$bounty_program")
+            echo "[Strix Bug Bounty] Bound to program profile: ${bounty_program}" >&2
+        fi
+
+        if ! $has_instruction_file; then
+            selector_args+=("--write-instruction" "$AUTO_INSTR_FILE")
+        fi
+
+        sel_json="$(python3 "$SKILL_SELECTOR" --skills-dir "$STRIX_SKILLS_DIR" "${selector_args[@]}" 2>/dev/null || true)"
+        if [[ -n "$sel_json" ]]; then
+            auto_mode="$("$STRIX_PYTHON" -c 'import json,sys; d=json.loads(sys.argv[1]); print(d.get("mode",""))' "$sel_json" 2>/dev/null || true)"
+            auto_skills="$("$STRIX_PYTHON" -c 'import json,sys; d=json.loads(sys.argv[1]); print(",".join(d.get("skills",[])))' "$sel_json" 2>/dev/null || true)"
+            SELECTOR_AGENT_MAP_FILE="$AUTO_DIR/selector-agent-map-$$.json"
+            "$STRIX_PYTHON" -c 'import json,sys; from pathlib import Path; d=json.loads(sys.argv[1]); am=d.get("specialist_agent_map") or {}; Path(sys.argv[2]).write_text(json.dumps(am, indent=2)+"\n", encoding="utf-8") if am else None' "$sel_json" "$SELECTOR_AGENT_MAP_FILE" 2>/dev/null || true
+            if [[ -s "$SELECTOR_AGENT_MAP_FILE" ]]; then
+                export STRIX_SELECTOR_AGENT_MAP_FILE="$SELECTOR_AGENT_MAP_FILE"
+            fi
+        fi
+    else
+        DEFAULT_METHODOLOGY="${STRIX_HOME}/prompts/default_full_vapt_methodology.txt"
+        if ! $has_instruction && [[ -f "$DEFAULT_METHODOLOGY" ]]; then
+            cp -f "$DEFAULT_METHODOLOGY" "$AUTO_INSTR_FILE" 2>/dev/null || true
+        fi
+    fi
+
+    # Strictly validate merged skills against BOTH custom skills ($STRIX_SKILLS_DIR) AND built-in strix.real skills
+    # Cap pre-loaded startup skills (default 2 in quick, 3 in standard, 4 in deep) to prevent ~84K-token Root Agent
+    # prompt bloat; specialists still load targeted domain skills via `create_agent(..., skills=...)`, `load_skill`,
+    # and MCP `strix_route_skills`.
+    if ! $has_skills; then
+        _preload_cap="${STRIX_MAX_PRELOAD_SKILLS:-4}"
+        _is_quick_skills="0"
+        for _ma in "${args[@]}"; do
+            if [[ "$_ma" == "quick" ]]; then
+                _preload_cap="${STRIX_MAX_PRELOAD_SKILLS:-2}"
+                _is_quick_skills="1"
+                break
+            elif [[ "$_ma" == "standard" ]]; then
+                _preload_cap="${STRIX_MAX_PRELOAD_SKILLS:-3}"
+                break
+            fi
+        done
+        merged_skills="$("$STRIX_PYTHON" -c '
+import sys
+from pathlib import Path
+BUILTIN_SKILLS = {
+    "active_directory", "agent_browser", "agentic_system_security", "api_spec_testing",
+    "argument_injection", "asset_discovery", "auth0", "authentication_jwt", "aws", "azure",
+    "broken_function_level_authorization", "browser_security", "business_logic", "csrf",
+    "dependency_cve_scanning", "django", "electron_desktop_apps", "fastapi", "ffuf",
+    "firebase", "gcp", "grafana_prometheus", "graphql", "header_injection",
+    "http_request_smuggling", "httpx", "hurl", "hypothesis", "idor", "information_disclosure",
+    "infrastructure_lifecycle", "insecure_deserialization", "insecure_file_uploads",
+    "katana", "kubernetes", "llm_applications", "llm_prompt_injection", "mass_assignment",
+    "naabu", "nestjs", "nextjs", "nmap", "nosql_injection", "npx_confusion", "nuclei",
+    "oauth", "open_redirect", "opengrep", "path_traversal_lfi_rfi", "prototype_pollution",
+    "python", "query_language_injection", "race_conditions", "rce", "semantic_confusion",
+    "source_aware_sast", "springboot", "sql_injection", "sqlmap", "ssrf", "ssti",
+    "subdomain_takeover", "subfinder", "supabase", "weak_password_detection", "xss", "xxe",
+}
+sdir = Path(sys.argv[3])
+cap = max(1, int(sys.argv[4]))
+is_quick = sys.argv[5] == "1"
+valid_custom = set()
+if sdir.is_dir():
+    for md in sdir.rglob("*.md"):
+        rel = md.relative_to(sdir).with_suffix("").as_posix()
+        valid_custom.add(rel)
+        valid_custom.add(md.stem)
+a = [x.strip() for x in sys.argv[1].split(",") if x.strip()]
+b = [x.strip() for x in sys.argv[2].split(",") if x.strip()]
+kept = []
+dropped = []
+for sk in dict.fromkeys(b + a):
+    if is_quick and sk in ("vapt/vapt_engagement_orchestrator", "vapt_engagement_orchestrator"):
+        continue
+    if sk in valid_custom or sk in BUILTIN_SKILLS:
+        kept.append(sk)
+    else:
+        dropped.append(sk)
+if dropped:
+    print("[Strix Native Skills] Skipped unrecognized skill(s): " + ", ".join(dropped), file=sys.stderr)
+print(",".join(kept[:cap]))
+' "${uh_skills:-}" "${auto_skills:-}" "$STRIX_SKILLS_DIR" "$_preload_cap" "$_is_quick_skills" 2>/dev/null || true)"
+        if [[ -n "$merged_skills" ]]; then
+            args+=("--skills" "$merged_skills")
+            echo "[Strix Native Skills] Mode: ${auto_mode} | Loaded skills: ${merged_skills}" >&2
+        fi
+    fi
+
+    # Deliver compact, non-redundant nexus_brief.md (scope, live target intel, approval policy, waves, MCP syntax)
+    # into --instruction-file, placing any explicit operator --instruction / --instruction-file FIRST.
+    # Avoid duplicating the 38KB skill_selector boilerplate or redundant gate blocks when nexus_brief.md is present.
+    if [[ -n "${uh_brief:-}" && -f "${uh_brief:-}" ]]; then
+        local_merged_tmp="${AUTO_INSTR_FILE}.merged"
+        {
+            if [[ -n "$user_instr_text" ]]; then
+                printf '# OPERATOR PRIORITY INSTRUCTION (EXECUTE FIRST)\n\n%s\n\n---\n\n' "$user_instr_text"
+            fi
+            if [[ -n "$user_instr_file_path" && -f "$user_instr_file_path" ]]; then
+                printf '# Operator Instruction File (%s)\n\n' "$(basename "$user_instr_file_path")"
+                cat "$user_instr_file_path"
+                printf '\n\n---\n\n'
+            fi
+            cat "$uh_brief"
+        } > "$local_merged_tmp" && mv -f "$local_merged_tmp" "$AUTO_INSTR_FILE"
+    fi
+
+    if [[ -s "$AUTO_INSTR_FILE" ]]; then
+        filtered_args=()
+        skip_instr_val=false
+        for a in "${args[@]}"; do
+            if $skip_instr_val; then
+                skip_instr_val=false
+                continue
+            fi
+            case "$a" in
+                --instruction|--instruction-file)
+                    skip_instr_val=true
+                    continue
+                    ;;
+                --instruction=*|--instruction-file=*)
+                    continue
+                    ;;
+                *)
+                    filtered_args+=("$a")
+                    ;;
+            esac
+        done
+        args=("${filtered_args[@]}" "--instruction-file" "$AUTO_INSTR_FILE")
+    fi
+fi
+
+# Interactive bare `strix` parity (launched without `-t` or `-r` on CLI, where operator enters target inside TUI):
+# Preload 62-specialist coordinator brief, default skills, Kali sandbox inventory, and 3/4-server interactive MCP config!
+INTERACTIVE_BRIDGE="${STRIX_HOME}/nexus/interactive_session_bridge.py"
+INTERACTIVE_SESSION_FILE=""
+if [[ "${STRIX_RAW:-0}" != "1" && "${STRIX_NO_UNIVERSAL:-0}" != "1" ]] && ! $has_target && ! $has_resume && ! $is_non_interactive && [[ -f "$INTERACTIVE_BRIDGE" ]]; then
+    INTERACTIVE_SESSION_FILE="${STRIX_RUN_DIR}/strix-interactive-$$.json"
+    export STRIX_INTERACTIVE_SESSION_FILE="$INTERACTIVE_SESSION_FILE"
+    ib_args=("bootstrap" "--session-file" "$INTERACTIVE_SESSION_FILE" "--runs-dir" "$RUNS_DIR" "--parent-pid" "$$" "--profile" "$universal_profile")
+    [[ -n "$explicit_cli_auth_mode" ]] && ib_args+=("--auth-mode" "$explicit_cli_auth_mode")
+    [[ -n "$bounty_program" ]] && ib_args+=("--program" "$bounty_program")
+    [[ -n "$user_instr_text" ]] && ib_args+=("--instruction" "$user_instr_text")
+    $allow_all && ib_args+=("--allow-all")
+    $allow_subdomains && ib_args+=("--allow-subdomains")
+    [[ -n "$approved_schemes" ]] && ib_args+=("--approved-schemes" "$approved_schemes")
+    [[ -n "$approved_ports" ]] && ib_args+=("--approved-ports" "$approved_ports")
+    [[ "${STRIX_CTF_MODE:-0}" == "1" ]] && ib_args+=("--ctf")
+    ib_json="$("$STRIX_PYTHON" "$INTERACTIVE_BRIDGE" "${ib_args[@]}" 2>/dev/null || true)"
+    if [[ -n "$ib_json" ]]; then
+        ib_mcp="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("mcp_config_file",""))' "$ib_json" 2>/dev/null || true)"
+        ib_brief="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("brief_file",""))' "$ib_json" 2>/dev/null || true)"
+        ib_kali="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("kali_tool_inventory_file",""))' "$ib_json" 2>/dev/null || true)"
+        ib_skills="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("skills",""))' "$ib_json" 2>/dev/null || true)"
+        [[ -n "$ib_mcp" && -f "$ib_mcp" ]] && uh_mcp_cfg="$ib_mcp"
+        if ! $has_mode; then
+            args+=("-m" "deep")
+            has_mode=true
+        fi
+        _ib_has_mt=false
+        for _mta in "${args[@]}"; do
+            if [[ "$_mta" == "--max-turns" || "$_mta" == --max-turns=* ]]; then
+                _ib_has_mt=true
+                break
+            fi
+        done
+        if ! $_ib_has_mt; then
+            args+=("--max-turns" "${STRIX_MAX_TURNS:-500}")
+        fi
+        if ! $has_skills && [[ -n "$ib_skills" ]]; then
+            args+=("--skills" "$ib_skills")
+            has_skills=true
+        fi
+        if [[ -n "$ib_kali" && -f "$ib_kali" ]]; then
+            args+=("--workspace-file" "${ib_kali}:kali_tool_inventory.json")
+        fi
+        if ! $has_instruction_file && [[ -n "$ib_brief" && -s "$ib_brief" ]]; then
+            ib_filtered=()
+            _ib_skip=false
+            for _ia in "${args[@]}"; do
+                if $_ib_skip; then
+                    _ib_skip=false
+                    continue
+                fi
+                case "$_ia" in
+                    --instruction) _ib_skip=true; continue ;;
+                    --instruction=*) continue ;;
+                    *) ib_filtered+=("$_ia") ;;
+                esac
+            done
+            args=("${ib_filtered[@]}" "--instruction-file" "$ib_brief")
+            has_instruction_file=true
+        fi
+    fi
+fi
+
+# Auto-attach PROJECT STRIX local MCP servers (run-scoped mcp-config.run.json binds project_id + run_id deterministically!)
+# Pass --mcp-config AT MOST ONCE pointing to the verified JSON list config.
+STRIX_MCP_CONFIG=""
+if [[ -n "${uh_mcp_cfg:-}" && -f "${uh_mcp_cfg:-}" ]]; then
+    STRIX_MCP_CONFIG="$uh_mcp_cfg"
+elif [[ -f "${STRIX_HOME}/mcp-servers.json" ]]; then
+    STRIX_MCP_CONFIG="${STRIX_HOME}/mcp-servers.json"
+elif [[ -f "${STRIX_HOME}/mcp-config.json" ]]; then
+    STRIX_MCP_CONFIG="${STRIX_HOME}/mcp-config.json"
+fi
+if ! $has_mcp_config && [[ -f "$STRIX_MCP_CONFIG" ]] && ( $has_target || $has_resume || [[ -n "${INTERACTIVE_SESSION_FILE:-}" ]] ); then
+    has_mcp_cfg=false
+    for a in "${args[@]}"; do
+        if [[ "$a" == "--mcp-config" || "$a" == --mcp-config=* ]]; then
+            has_mcp_cfg=true
+            break
+        fi
+    done
+    if ! $has_mcp_cfg; then
+        args+=("--mcp-config" "$STRIX_MCP_CONFIG")
+        has_mcp_config=true
+    fi
+fi
+
+# Auto-cap paid OpenRouter scans at $0.90 so Strix wraps up cleanly before the $1.00 key limit
+if [[ "$ORIG_STRIX_LLM" == openrouter/* && "$ORIG_STRIX_LLM" != *:free && "$ORIG_STRIX_LLM" != *openrouter/free ]]; then
+    has_budget=false
+    for arg in "${args[@]}"; do
+        if [[ "$arg" == "--max-budget" || "$arg" == "--max-budget-usd" ]]; then
+            has_budget=true
+            break
+        fi
+    done
+    if ! $has_budget; then
+        args+=("--max-budget" "0.90")
+    fi
+fi
+
+# Reset per-scan session token counters ONLY on a fresh non-resume scan when no other Strix scan is running
+if [[ -f "$TOKEN_MONITOR" ]] && ( $has_target || $has_resume || [[ -n "${INTERACTIVE_SESSION_FILE:-}" ]] ); then
+    if [[ "$ORIG_STRIX_LLM" == auto/* || "$ORIG_STRIX_LLM" == "auto" ]]; then
+        if ! $has_resume && ! pgrep -x strix.real >/dev/null 2>&1; then
+            python3 "$TOKEN_MONITOR" --reset >/dev/null 2>&1 || true
+        fi
+        if $live_tokens; then
+            if [[ -n "${TMUX:-}" ]] && command -v tmux >/dev/null 2>&1; then
+                tmux split-window -d -v -p 35 "python3 '$TOKEN_MONITOR'" >/dev/null 2>&1 || true
+                echo "[Strix Tokens] Live token monitor opened in tmux split pane (Web UI: http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui)" >&2
+            elif [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && command -v kitty >/dev/null 2>&1; then
+                nohup kitty --title "Strix Live Token Usage" -e python3 "$TOKEN_MONITOR" >/dev/null 2>&1 &
+                echo "[Strix Tokens] Live token monitor opened in Kitty window (Web UI: http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui)" >&2
+            elif [[ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]] && command -v gnome-terminal >/dev/null 2>&1; then
+                nohup gnome-terminal --title="Strix Live Token Usage" -- python3 "$TOKEN_MONITOR" >/dev/null 2>&1 &
+                echo "[Strix Tokens] Live token monitor opened in terminal window (Web UI: http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui)" >&2
+            else
+                echo "[Strix Tokens] Run 'strix tokens' in another terminal or open http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui" >&2
+            fi
+        else
+            echo "[Strix Tokens] Live monitor: 'strix tokens' | Web UI: http://127.0.0.1:${STRIX_CTF_ROUTER_PORT}/tokens/ui (or pass --live-tokens)" >&2
+        fi
+    fi
+fi
+
+if [[ "${STRIX_DRY_RUN:-0}" == "1" ]]; then
+    "$STRIX_PYTHON" - "$uh_mcp_cfg" "$INTERACTIVE_SESSION_FILE" "$universal_project_dir" "$universal_run_id" "$RUNS_DIR" "$@" <<'DRYPY'
+import json, os, sys
+print(json.dumps({
+    "dry_run": True,
+    "strix_home": os.environ.get("STRIX_HOME", ""),
+    "ctf_mode": os.environ.get("STRIX_CTF_MODE", "1"),
+    "strix_ctf_mode": os.environ.get("STRIX_CTF_MODE", "1"),
+    "router_port": int(os.environ.get("STRIX_CTF_ROUTER_PORT", "9192")),
+    "dashboard_port": int(os.environ.get("STRIX_CTF_DASHBOARD_PORT", "9195")),
+    "brain_port": int(os.environ.get("STRIX_CTF_BRAIN_PORT", "9196")),
+    "openai_base_url": os.environ.get("OPENAI_BASE_URL", ""),
+    "ctf_session": os.environ.get("STRIX_CTF_SESSION", ""),
+    "ctf_session_dir": os.environ.get("STRIX_CTF_SESSION_DIR", ""),
+    "mcp_config": sys.argv[1],
+    "interactive_session_file": sys.argv[2],
+    "project_dir": sys.argv[3],
+    "run_id": sys.argv[4],
+    "runs_dir": sys.argv[5],
+    "binary": os.path.join(os.environ.get("STRIX_HOME", ""), "bin", "strix.real"),
+    "forward_args": sys.argv[6:],
+}, indent=2))
+DRYPY
+    # Clean up interactive bootstrap files in dry-run post-hook if created
+    if [[ -n "$INTERACTIVE_SESSION_FILE" && -f "$INTERACTIVE_SESSION_FILE" && -f "$INTERACTIVE_BRIDGE" ]]; then
+        "$STRIX_PYTHON" "$INTERACTIVE_BRIDGE" post --session-file "$INTERACTIVE_SESSION_FILE" --exit-code 0 >/dev/null 2>&1 || true
+    fi
+    exit 0
+fi
+
+HUD_BAR="${STRIX_HOME}/strix_hud_bar.py"
+
+_strix_is_non_interactive() {
+    local a
+    for a in "${args[@]}"; do
+        if [[ "$a" == "-n" || "$a" == "--non-interactive" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+_run_strix_with_hud() {
+    # Enforce pre-launch Emergency Stop before spawning native strix.real
+    if [[ -n "${universal_project_dir:-}" && -f "${universal_project_dir}/EMERGENCY_STOP" ]]; then
+        echo "[STRIX] EMERGENCY_STOP active at ${universal_project_dir}/EMERGENCY_STOP — aborting native launch." >&2
+        return 3
+    fi
+    local _egress_guard_script="${STRIX_HOME}/nexus/egress_guard.py"
+    local _docker_ctrl_script="${STRIX_HOME}/nexus/docker_egress_controller.py"
+    local _egress_guard_enabled="0"
+    local _docker_guard_enabled="0"
+    local _netns_available="0"
+    local _scope_manifest_file=""
+    if unshare -Urn ip link set lo up >/dev/null 2>&1 && command -v socat >/dev/null 2>&1; then
+        _netns_available="1"
+    fi
+    if [[ -n "${universal_project_dir:-}" && -f "$_egress_guard_script" && "${STRIX_EGRESS_GUARD:-1}" != "0" ]]; then
+        if [[ -n "${uh_scope:-}" && -f "${uh_scope:-}" ]]; then
+            _scope_manifest_file="$uh_scope"
+        elif [[ -f "${universal_project_dir}/scope_manifest.json" ]]; then
+            _scope_manifest_file="${universal_project_dir}/scope_manifest.json"
+        fi
+        if [[ -n "$_scope_manifest_file" ]]; then
+            _egress_guard_enabled="1"
+            if [[ -f "$_docker_ctrl_script" && -S "/var/run/docker.sock" && "${STRIX_DOCKER_EGRESS_GUARD:-1}" != "0" ]]; then
+                _docker_guard_enabled="1"
+            fi
+        fi
+    fi
+    # FAIL-CLOSED CLI TARGET CONSISTENCY GATE (before egress guard or strix.real launches!)
+    local _auth_cli_target="${primary_target:-${uh_cli_target:-}}"
+    if [[ -n "$_auth_cli_target" && -n "$_scope_manifest_file" && -f "$_scope_manifest_file" ]]; then
+        if ! python3 - "$_auth_cli_target" "${uh_run_target:-}" "$_scope_manifest_file" "${universal_project_dir:-}" "${universal_run_id:-}" <<'PYCONS'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME")))
+from enterprise.safety import ScopeManifest, verify_target_consistency
+
+cli_t, run_t, sfile, pdir, rid = sys.argv[1:6]
+raw = json.loads(Path(sfile).read_text(encoding="utf-8"))
+m = ScopeManifest.from_dict(raw.get("manifest") if isinstance(raw.get("manifest"), dict) else raw)
+ok, inc = verify_target_consistency(
+    cli_t,
+    run_target=run_t,
+    manifest=m,
+    component="bin/strix:prelaunch_gate",
+    project_dir=Path(pdir) if pdir else None,
+    run_id=rid,
+)
+if not ok:
+    print(f"[STRIX TARGET_SCOPE_MISMATCH] {json.dumps(inc)}", file=sys.stderr)
+    sys.exit(2)
+PYCONS
+        then
+            echo "[STRIX] Aborting launch due to TARGET_SCOPE_MISMATCH (CLI target is sole source of authority)." >&2
+            return 2
+        fi
+        export STRIX_CLI_TARGET="$_auth_cli_target"
+        export STRIX_RUN_SCOPE_FILE="$_scope_manifest_file"
+    fi
+    # Safe verification mode (STRIX_DRY_RUN=1): print exact resolved argv & native artifacts without spawning strix.real
+    if [[ "${STRIX_DRY_RUN:-0}" == "1" ]]; then
+        python3 - "${universal_project_id:-}" "${universal_project_dir:-}" "${universal_run_id:-}" "${uh_brief:-}" "${uh_meth_plan:-}" "$_egress_guard_enabled" "$_egress_guard_script" "$_scope_manifest_file" "$_docker_guard_enabled" "$_docker_ctrl_script" "$_netns_available" "$_auth_cli_target" "${uh_run_target:-}" "${uh_saved_project_target:-}" "$@" <<'PYDRY'
+import json, sys
+print(json.dumps({
+    "dry_run": True,
+    "binary": os.path.join(os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME")), "bin", "strix.real"),
+    "project_id": sys.argv[1],
+    "project_dir": sys.argv[2],
+    "run_id": sys.argv[3],
+    "uh_brief": sys.argv[4],
+    "uh_meth_plan": sys.argv[5],
+    "egress_guard_enabled": sys.argv[6] == "1",
+    "egress_guard_script": sys.argv[7],
+    "scope_manifest_file": sys.argv[8],
+    "docker_guard_enabled": sys.argv[9] == "1",
+    "docker_guard_script": sys.argv[10],
+    "netns_isolation_enabled": sys.argv[11] == "1",
+    "cli_target": sys.argv[12],
+    "run_target": sys.argv[13],
+    "saved_project_target": sys.argv[14],
+    "target_consistency_verified": True,
+    "args": sys.argv[15:],
+}, indent=2))
+PYDRY
+        return 0
+    fi
+    # Start hard-enforcing local Scope/Approval/Emergency-Stop Egress Guard (TCP + Unix Socket)
+    # AND Docker Engine Policy Controller (`DOCKER_HOST=unix://...` forcing `--network none` on all containers!)
+    local _guard_pid=""
+    local _docker_ctrl_pid=""
+    local _guard_run_dir=""
+    local _guard_port_file=""
+    local _guard_port=""
+    local _egress_unix_sock=""
+    local _docker_guard_sock=""
+    local _docker_ctrl_ready=""
+    local _docker_gw=""
+    _docker_gw="$(ip -4 addr show docker0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1 || true)"
+    [[ -z "$_docker_gw" ]] && _docker_gw="172.17.0.1"
+    if [[ "$_egress_guard_enabled" == "1" ]]; then
+        _guard_run_dir="${STRIX_RUN_DIR}/strix-egress-$$"
+        rm -rf "$_guard_run_dir"
+        mkdir -p "${_guard_run_dir}/egress" "${_guard_run_dir}/docker"
+        chmod 755 "$_guard_run_dir" "${_guard_run_dir}/egress"
+        chmod 700 "${_guard_run_dir}/docker"
+        _guard_port_file="${_guard_run_dir}/egress.port"
+        _egress_unix_sock="${_guard_run_dir}/egress/egress.sock"
+        python3 "$_egress_guard_script" --project-dir "$universal_project_dir" --scope-file "$_scope_manifest_file" --cli-target "${_auth_cli_target:-}" --run-id "${universal_run_id:-}" --host 0.0.0.0 --port 0 --port-file "$_guard_port_file" --unix-socket "$_egress_unix_sock" >/dev/null 2>"${_guard_run_dir}/egress_guard.err" &
+        _guard_pid=$!
+        for _w in $(seq 1 30); do
+            kill -0 "$_guard_pid" 2>/dev/null || break
+            if [[ -s "$_guard_port_file" && -S "$_egress_unix_sock" ]]; then
+                _guard_port="$(tr -d '[:space:]' < "$_guard_port_file")"
+                break
+            fi
+            sleep 0.1
+        done
+        if [[ -z "$_guard_port" || ! -S "$_egress_unix_sock" ]]; then
+            echo "[STRIX EGRESS GUARD FATAL] Failed to start host egress guard (port_file=${_guard_port_file}, unix_sock=${_egress_unix_sock})." >&2
+            cat "${_guard_run_dir}/egress_guard.err" >&2 2>/dev/null || true
+            kill -TERM "${_guard_pid:-}" 2>/dev/null || true
+            rm -rf "$_guard_run_dir" 2>/dev/null || true
+            return 4
+        fi
+        export STRIX_EGRESS_PROXY="http://127.0.0.1:${_guard_port}"
+        export STRIX_DOCKER_EGRESS_PROXY="http://${_docker_gw}:${_guard_port}"
+        export STRIX_EGRESS_UNIX_SOCK="$_egress_unix_sock"
+        [[ "$_netns_available" == "1" ]] && export STRIX_NETNS_ENFORCED="1"
+        export HTTP_PROXY="$STRIX_EGRESS_PROXY"
+        export HTTPS_PROXY="$STRIX_EGRESS_PROXY"
+        export http_proxy="$STRIX_EGRESS_PROXY"
+        export https_proxy="$STRIX_EGRESS_PROXY"
+        export LITELLM_LOCAL_MODEL_COST_MAP="True"
+        local _loopback_noproxy="127.0.0.1:${STRIX_CTF_ROUTER_PORT},localhost:${STRIX_CTF_ROUTER_PORT},127.0.0.1:${STRIX_CTF_DASHBOARD_PORT},127.0.0.1:${STRIX_CTF_BRAIN_PORT},localhost:${STRIX_CTF_BRAIN_PORT},127.0.0.1:48080,localhost:48080"
+        if [[ ! "${_auth_cli_target:-}" =~ ^https?://(127\.|localhost|\[::1\]) ]]; then
+            _loopback_noproxy="127.0.0.1,localhost,::1,${_loopback_noproxy}"
+        fi
+        export NO_PROXY="${NO_PROXY:+${NO_PROXY},}${_loopback_noproxy},openrouter.ai,api.openai.com,api.anthropic.com,generativelanguage.googleapis.com,integrate.api.nvidia.com,api.groq.com"
+        export no_proxy="$NO_PROXY"
+        # Propagate live run-scoped egress Unix socket & netns enforcement into strix-live-intelligence MCP config
+        if [[ -n "${STRIX_MCP_CONFIG:-}" && -f "${STRIX_MCP_CONFIG:-}" ]]; then
+            python3 - "${STRIX_MCP_CONFIG}" "$_egress_unix_sock" "${STRIX_NETNS_ENFORCED:-0}" "$STRIX_EGRESS_PROXY" <<'PYMCPENV' 2>/dev/null || true
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+data = json.loads(p.read_text(encoding="utf-8"))
+if isinstance(data, list):
+    changed = False
+    for ent in data:
+        if isinstance(ent, dict) and ent.get("name") == "strix-live-intelligence":
+            ev = dict(ent.get("env") or {})
+            ev["STRIX_EGRESS_UNIX_SOCK"] = sys.argv[2]
+            ev["STRIX_NETNS_ENFORCED"] = sys.argv[3]
+            ev["STRIX_EGRESS_PROXY"] = sys.argv[4]
+            ent["env"] = ev
+            changed = True
+    if changed:
+        p.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PYMCPENV
+        fi
+        if [[ "$_docker_guard_enabled" == "1" && -S "$_egress_unix_sock" ]]; then
+            _docker_guard_sock="${_guard_run_dir}/docker/docker.sock"
+            _docker_ctrl_ready="${_guard_run_dir}/docker/ready"
+            local _docker_net_mode="${STRIX_DOCKER_NETWORK_MODE:-}"
+            if [[ -z "$_docker_net_mode" ]]; then
+                if [[ "${auth_mode:-}" == "strict" || "${STRIX_STRICT_NETNS:-0}" == "1" ]]; then
+                    _docker_net_mode="none"
+                else
+                    _docker_net_mode="bridge"
+                fi
+            fi
+            local _caido_ctrl_mode="${STRIX_CAIDO_MODE:-}"
+            local _disable_proxy_eff="${STRIX_DISABLE_PROXY:-}"
+            if [[ -z "$_caido_ctrl_mode" ]]; then
+                if [[ "$_docker_net_mode" == "bridge" && "$_disable_proxy_eff" != "1" ]]; then
+                    _caido_ctrl_mode="bridge"
+                elif [[ "$_disable_proxy_eff" == "0" ]]; then
+                    _caido_ctrl_mode="bridge"
+                else
+                    _caido_ctrl_mode="passthrough"
+                fi
+            fi
+            if [[ "$_caido_ctrl_mode" == "passthrough" ]]; then
+                _disable_proxy_eff="1"
+            elif [[ -z "$_disable_proxy_eff" ]]; then
+                _disable_proxy_eff="0"
+            fi
+            export STRIX_DOCKER_NETWORK_MODE="$_docker_net_mode"
+            export STRIX_CAIDO_MODE="$_caido_ctrl_mode"
+            export STRIX_DISABLE_PROXY="$_disable_proxy_eff"
+            python3 "$_docker_ctrl_script" --project-dir "$universal_project_dir" --egress-sock "$_egress_unix_sock" --listen-sock "$_docker_guard_sock" --ready-file "$_docker_ctrl_ready" --caido-mode "$_caido_ctrl_mode" --network-mode "$_docker_net_mode" >/dev/null 2>"${_guard_run_dir}/docker_ctrl.err" &
+            _docker_ctrl_pid=$!
+            for _w in $(seq 1 30); do
+                kill -0 "$_docker_ctrl_pid" 2>/dev/null || break
+                if [[ -s "$_docker_ctrl_ready" && -S "$_docker_guard_sock" ]]; then
+                    export DOCKER_HOST="unix://${_docker_guard_sock}"
+                    export STRIX_DOCKER_GUARD_SOCK="$_docker_guard_sock"
+                    break
+                fi
+                sleep 0.1
+            done
+            if [[ ! -S "$_docker_guard_sock" ]]; then
+                echo "[STRIX DOCKER GUARD FATAL] Failed to start Docker Engine policy controller (${_docker_guard_sock})." >&2
+                cat "${_guard_run_dir}/docker_ctrl.err" >&2 2>/dev/null || true
+                kill -TERM "${_docker_ctrl_pid:-}" "${_guard_pid:-}" 2>/dev/null || true
+                rm -rf "$_guard_run_dir" 2>/dev/null || true
+                return 4
+            fi
+            # Phase 1.7: Bounded pre-launch Caido check ONLY when `--network none` is enforced
+            # (in `bridge` mode, native `docker-entrypoint.sh` starts `caido-cli` inside the sandbox container
+            #  when `strix.real` launches, so pre-launch `STRIX_DISABLE_PROXY=1` MUST NOT disable it!).
+            export STRIX_DOCKER_EGRESS_ENFORCED="1"
+            if [[ "$_docker_net_mode" == "none" && -f "${STRIX_HOME}/nexus/caido_bootstrap.py" ]]; then
+                local _caido_json
+                _caido_json="$(python3 ${STRIX_HOME}/nexus/caido_bootstrap.py --project-dir "$universal_project_dir" --run-id "${universal_run_id:-}" 2>/dev/null || true)"
+                if [[ -n "$_caido_json" && -f "${universal_project_dir}/phases/caido_session_state.json" ]]; then
+                    mkdir -p "${universal_project_dir}/workspace_inject" 2>/dev/null || true
+                    cp -f "${universal_project_dir}/phases/caido_session_state.json" "${universal_project_dir}/workspace_inject/caido_session_state.json" 2>/dev/null || true
+                    local _c_mode _c_auth
+                    _c_mode="$("$STRIX_PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("integration_mode","egress_guard_passthrough"))' "${universal_project_dir}/phases/caido_session_state.json" 2>/dev/null || echo "egress_guard_passthrough")"
+                    _c_auth="$("$STRIX_PYTHON" -c 'import json,sys; d=json.load(open(sys.argv[1])); print("1" if d.get("authenticated") else "0")' "${universal_project_dir}/phases/caido_session_state.json" 2>/dev/null || echo "0")"
+                    export STRIX_CAIDO_INTEGRATION_MODE="$_c_mode"
+                    export STRIX_CAIDO_AUTHENTICATED="$_c_auth"
+                    if [[ "$_c_mode" == "egress_guard_passthrough" || "$_c_auth" == "0" ]]; then
+                        export STRIX_DISABLE_PROXY="1"
+                    fi
+                fi
+            fi
+        fi
+    fi
+    _cleanup_egress_guard() {
+        if [[ -n "${_docker_ctrl_pid:-}" ]]; then
+            kill -TERM "$_docker_ctrl_pid" 2>/dev/null || true
+            wait "$_docker_ctrl_pid" 2>/dev/null || true
+        fi
+        if [[ -n "${_guard_pid:-}" ]]; then
+            kill -TERM "$_guard_pid" 2>/dev/null || true
+            wait "$_guard_pid" 2>/dev/null || true
+        fi
+        rm -rf "${_guard_run_dir:-}" "${_guard_port_file:-}" 2>/dev/null || true
+        unset STRIX_EGRESS_UNIX_SOCK STRIX_EGRESS_PROXY STRIX_DOCKER_EGRESS_PROXY STRIX_DOCKER_GUARD_SOCK
+        export STRIX_POST_RUN_NO_NET="1"
+    }
+    # Phase 3: Real end-to-end connectivity preflight through the actual managed egress path BEFORE launching strix.real
+    if [[ "$_egress_guard_enabled" == "1" && "${STRIX_SKIP_PREFLIGHT:-0}" != "1" && -n "${_auth_cli_target:-}" && -f "${STRIX_HOME}/nexus/egress_preflight.py" ]]; then
+        local _pf_args=(
+            ${STRIX_HOME}/nexus/egress_preflight.py
+            --target "$_auth_cli_target"
+            --project-dir "$universal_project_dir"
+            --egress-proxy "$STRIX_EGRESS_PROXY"
+            --egress-sock "$_egress_unix_sock"
+            --run-id "${universal_run_id:-}"
+        )
+        [[ -n "${_docker_guard_sock:-}" && -S "${_docker_guard_sock:-}" ]] && _pf_args+=(--docker-sock "$_docker_guard_sock")
+        [[ "${STRIX_PREFLIGHT_INSECURE_TLS:-0}" == "1" ]] && _pf_args+=(--insecure-tls)
+        if ! env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy -u ALL_PROXY python3 "${_pf_args[@]}"; then
+            echo "[STRIX] Aborting launch because managed egress connectivity preflight failed (fix the reported layer before running)." >&2
+            _cleanup_egress_guard
+            return 4
+        fi
+    fi
+    # Phase 1.3: Kernel netns-isolated live read-only pre-flight domain intelligence + specialty-assigned task seeding
+    # Runs inside `unshare -Urn` (lo-only bridged to STRIX_EGRESS_UNIX_SOCK) before Turn 1!
+    local _dispatch_plan_file=""
+    if [[ -n "${universal_project_dir:-}" && -n "${universal_run_id:-}" ]]; then
+        _dispatch_plan_file="${universal_project_dir}/runs/${universal_run_id}/specialist_dispatch_plan.json"
+    fi
+    if [[ "$_egress_guard_enabled" == "1" && "${STRIX_OFFLINE_PREFLIGHT:-0}" != "1" && -n "${universal_project_dir:-}" && -n "${universal_run_id:-}" && -n "${_scope_manifest_file:-}" && -f "${_scope_manifest_file:-}" ]]; then
+        local _pre_script="${_guard_run_dir}/preflight_domain_intel.py"
+        cat > "$_pre_script" <<'PYLIVEPRE'
+import json, os, sys
+from pathlib import Path
+from urllib.parse import urlparse
+sys.path.insert(0, os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME")))
+from enterprise.safety import ScopeManifest, check_emergency_stop
+from enterprise.state import AssessmentStateStore
+from nexus.discovery_intelligence import build_domain_intelligence_profile, generate_out_of_the_box_hypotheses
+from nexus.hierarchical_agents import build_180_methodology_agent_routing
+from nexus.kali_tool_intelligence import discover_kali_tools
+from nexus.netns_sandbox import get_process_netns_inode
+from nexus.task_planner import build_root_dispatch_plan, render_dispatch_plan_markdown
+
+pdir, rid, sfile, di_path, brief_path, instr_path, host_ns_ino, dp_path = sys.argv[1:9]
+store = AssessmentStateStore(Path(pdir))
+if check_emergency_stop(store.project_dir):
+    sys.exit(0)
+raw = json.loads(Path(sfile).read_text(encoding="utf-8"))
+manifest = ScopeManifest.from_dict(raw.get("manifest") if isinstance(raw.get("manifest"), dict) else raw)
+host = (urlparse(str(manifest.seed_url or "")).hostname or "").lower()
+if not str(manifest.seed_url or "").startswith(("http://", "https://")):
+    sys.exit(0)
+if host in ("example.com", "example.org", "example.net") or host.endswith((".example.com", ".example.org", ".example.net", ".example", ".invalid", ".test")):
+    sys.exit(0)
+child_ns_ino = get_process_netns_inode()
+netns_isolated = bool(child_ns_ino and host_ns_ino and child_ns_ino != host_ns_ino)
+di = build_domain_intelligence_profile(store, manifest, probe_live=True, probe_discovery_files=True, run_id=rid)
+hyps = generate_out_of_the_box_hypotheses(store, di)
+
+sel_map = {}
+sel_map_file = os.environ.get("STRIX_SELECTOR_AGENT_MAP_FILE", "").strip()
+if sel_map_file and Path(sel_map_file).is_file():
+    try:
+        sel_map = json.loads(Path(sel_map_file).read_text(encoding="utf-8"))
+    except Exception:
+        sel_map = {}
+
+inv = discover_kali_tools(use_cache_max_age_sec=300)
+routing_180 = build_180_methodology_agent_routing(manifest, inventory=inv)
+op_instr_env = os.environ.get("STRIX_OPERATOR_INSTRUCTION", "").strip()
+dispatch_plan = build_root_dispatch_plan(
+    store,
+    manifest,
+    di,
+    hyps,
+    run_id=rid,
+    operator_instruction=op_instr_env,
+    routing_180=routing_180,
+    kali_inventory=inv,
+    selector_agent_map=sel_map,
+    persist_tasks=True,
+)
+seeded_ids = list(dispatch_plan.get("created_task_ids") or [])
+if dp_path and Path(dp_path).parent.is_dir():
+    Path(dp_path).write_text(json.dumps(dispatch_plan, indent=2) + "\n", encoding="utf-8")
+    ws_inj_dp = store.project_dir / "workspace_inject" / "specialist_dispatch_plan.json"
+    if ws_inj_dp.parent.is_dir():
+        ws_inj_dp.write_text(json.dumps(dispatch_plan, indent=2) + "\n", encoding="utf-8")
+if rid and hasattr(store, "save_run_dataset"):
+    try:
+        store.save_run_dataset(rid, "specialist_dispatch_plan", dispatch_plan)
+    except Exception:
+        pass
+
+if di_path and Path(di_path).parent.is_dir():
+    payload = {
+        "schema_version": "strix-domain-intelligence-v2",
+        "project_id": manifest.project_id,
+        "run_id": rid,
+        "authoritative_cli_target": manifest.seed_url,
+        "egress_routed": True,
+        "preflight_netns_isolated": netns_isolated,
+        "preflight_netns_inode": child_ns_ino,
+        "preflight_host_netns_inode": host_ns_ino,
+        "seeded_live_task_ids": seeded_ids,
+        "applicable_specialists": [w["specialist_id"] for w in (dispatch_plan.get("wave1_primary_specialists") or [])],
+        "attack_surface_graph": di.get("attack_surface_graph") or {},
+        "application_model": di.get("application_model") or {},
+        "domain_intelligence": di,
+        "out_of_the_box_hypotheses": hyps[:15],
+    }
+    Path(di_path).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    ws_inj_di = store.project_dir / "workspace_inject" / "domain_intelligence.json"
+    if ws_inj_di.parent.is_dir():
+        ws_inj_di.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+if di.get("live_probed"):
+    techs = ", ".join((di.get("technologies") or [])[:8]) or "none"
+    apis = ", ".join((di.get("api_routes") or [])[:12]) or "none"
+    js_b = ", ".join((di.get("js_bundles") or [])[:6]) or "none"
+    params_s = ", ".join((di.get("parameters") or [])[:12]) or "none"
+    ck = ", ".join(f"{c.get('name')}(HttpOnly={c.get('httponly')},Secure={c.get('secure')},SameSite={c.get('samesite')})" for c in (di.get("cookies") or [])[:5]) or "none"
+    lh = di.get("live_headers") or {}
+    cors_s = f"ACAO={lh.get('access-control-allow-origin')} ACAC={lh.get('access-control-allow-credentials')}" if lh.get("access-control-allow-origin") else "none"
+    am = di.get("application_model") or {}
+    wf_s = ", ".join(f"{w.get('workflow_id')}({','.join((w.get('endpoints') or [])[:3])})" for w in (am.get("workflows_detected") or [])[:6]) or "none"
+    oid_s = ", ".join(str(o.get("endpoint")) for o in (am.get("object_id_surfaces") or [])[:6]) or "none"
+    sm_s = ", ".join(str(s.get("path")) for s in (am.get("exposed_sourcemaps") or [])[:4]) or "none"
+    dir_s = ", ".join(str(d.get("path")) for d in (am.get("exposed_directories") or [])[:4]) or "none"
+    obs_s = ", ".join(str(o.get("path")) for o in (am.get("exposed_observability") or [])[:4]) or "none"
+    spa_s = ", ".join((am.get("client_side_routes") or [])[:8]) or "none"
+    kg_g = di.get("attack_surface_graph") or {}
+    hyp_lines = [
+        f"  - `[{h.get('hypothesis_id')} P={h.get('priority_score',70)} {h.get('perspective_agent','')}/{h.get('domain','')}]` **{h.get('title','')}** -> eps=`{','.join((h.get('affected_endpoints') or [])[:4])}` params=`{','.join((h.get('affected_parameters') or [])[:4])}` | verify: {str(h.get('safe_verification_steps',''))[:130]}"
+        for h in hyps[:7]
+    ]
+    dp_md = render_dispatch_plan_markdown(dispatch_plan)
+    _is_quick_env = os.environ.get("STRIX_SCAN_MODE", "").strip().lower() == "quick"
+    turn1_rule = (
+        "- **QUICK MODE ACTION:** Use the pre-flight routes/headers/cookies/JS and ranked hypotheses above directly in Root Agent, verify with benign control + differential proof, file findings immediately via `create_vulnerability_report`, and call `finish_scan` cleanly."
+        if _is_quick_env else
+        "- **AUTONOMOUS MULTI-WAVE COORDINATOR ACTION:** Pre-flight mapped initial routes/headers/dirs/metrics/SPA routes/JS and seeded specialist tasks. **Wave 1:** Call `call_mcp(connection='strix-live-intelligence', tool='strix_get_specialist_dispatch_plan', arguments='{}')` and spawn the applicable `wave1_primary_specialists` concurrently via `create_agent(name=..., skills=..., inherit_context=False, task=...)`, then `wait_for_agents`. **Wave 2..N:** Review discoveries, newly uncovered endpoints/subdomains/DNS/JS leads, and operator `--instruction` objectives; spawn targeted follow-up specialists or focused subagents (`create_agent`) across waves until active investigations and operator objectives are genuinely resolved. **Verification & Closure:** Call `strix_manage_attack_chains(action='validate_safe', allow_live_probes=True)` and `strix_check_methodology_coverage({})`, run `Verification-Team-Lead` (`AG-12`, `inherit_context=False`) to verify candidate findings/chains, and call `finish_scan` with truthful state reporting."
+    )
+    add_block = "\n".join([
+        f"## LIVE PRE-FLIGHT SNAPSHOT & TURN-1 COORDINATOR ACTION (`{manifest.seed_url}` — HTTP {di.get('live_http_status', 0)}, probes={di.get('probe_count', 0)}, netns_isolated={netns_isolated}, KG={kg_g.get('total_kg_nodes',0)}n/{kg_g.get('total_kg_edges',0)}e)",
+        f"- **Server/Tech:** `{techs}` | **CORS:** `{cors_s}` | **Cookies:** `{ck}`",
+        f"- **Exposed Dirs:** `{dir_s}` | **Exposed Metrics/Docs:** `{obs_s}` | **SPA Routes:** `{spa_s}`",
+        f"- **Discovered Routes/OpenAPI/Robots:** `{apis}` | **Params:** `{params_s}`",
+        f"- **Workflows:** `{wf_s}` | **Object-IDs:** `{oid_s}` | **Sourcemaps:** `{sm_s}` | **JS Bundles:** `{js_b}`",
+        f"- **Specialty-Assigned Tasks Seeded:** `{', '.join(seeded_ids) or 'none'}` (ZERO unassigned tasks) | **Live MCP:** `strix-live-intelligence` (`strix_get_specialist_dispatch_plan`, `strix_get_specialist_context`, `strix_coordinate_specialist_work`, `strix_investigate_finding`, `strix_check_methodology_coverage`, `strix_reason_attack_surface`)",
+        "- **Top Ranked Hypotheses (Verify Actively with Benign Control + Differential Proof):**",
+        *hyp_lines,
+        *([] if _is_quick_env else [dp_md]),
+        turn1_rule,
+        "",
+    ])
+    for fp in (brief_path, instr_path):
+        if fp and Path(fp).is_file():
+            txt = Path(fp).read_text(encoding="utf-8", errors="ignore")
+            if "## LIVE PRE-FLIGHT SNAPSHOT & TURN-1 COORDINATOR ACTION" not in txt and "## Egress-Routed Live Pre-Flight Snapshot" not in txt:
+                Path(fp).write_text(add_block + "\n---\n\n" + txt.lstrip(), encoding="utf-8")
+PYLIVEPRE
+        local _pre_log="${universal_project_dir}/logs/preflight_domain_intel.log"
+        mkdir -p "${universal_project_dir}/logs" 2>/dev/null || true
+        python3 - "$_pre_script" "$universal_project_dir" "$universal_run_id" "$_scope_manifest_file" "${uh_domain_intel:-}" "${uh_brief:-}" "${AUTO_INSTR_FILE:-}" "${STRIX_EGRESS_UNIX_SOCK:-}" "$_pre_log" "${_dispatch_plan_file:-}" <<'PYRUNPRE' || true
+import json, os, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, os.path.expanduser(os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME")))
+from nexus.netns_sandbox import build_netns_wrapped_command, get_process_netns_inode, is_netns_isolation_available
+
+pre_script, pdir, rid, sfile, di_path, brief_path, instr_path, unix_sock, pre_log, dp_path = sys.argv[1:11]
+host_ino = get_process_netns_inode()
+cmd = [os.environ.get("STRIX_PYTHON") or sys.executable, pre_script, pdir, rid, sfile, di_path, brief_path, instr_path, host_ino, dp_path]
+res = None
+err_msg = ""
+try:
+    if unix_sock and os.path.exists(unix_sock) and is_netns_isolation_available():
+        wrapped, env_upd = build_netns_wrapped_command(cmd, unix_sock)
+        run_env = os.environ.copy()
+        run_env.update(env_upd)
+        res = subprocess.run(wrapped, env=run_env, timeout=30, capture_output=True, text=True, check=False)
+    elif os.environ.get("STRIX_NETNS_ENFORCED", "0") != "1":
+        res = subprocess.run(cmd, env=os.environ.copy(), timeout=30, capture_output=True, text=True, check=False)
+except Exception as exc:
+    err_msg = f"preflight_domain_intel exception: {exc}"
+try:
+    with open(pre_log, "a", encoding="utf-8") as lf:
+        if err_msg:
+            lf.write(f"[{rid}] {err_msg}\n")
+        elif res is not None:
+            lf.write(f"[{rid}] rc={res.returncode}\n")
+            if res.stderr:
+                lf.write(res.stderr[-2000:] + "\n")
+except Exception:
+    pass
+if di_path and Path(di_path).is_file():
+    try:
+        di_doc = json.loads(Path(di_path).read_text(encoding="utf-8"))
+        di_in = di_doc.get("domain_intelligence") or {}
+        print(
+            f"[STRIX Pre-Flight Intel] live={di_in.get('live_probed', False)} "
+            f"HTTP={di_in.get('live_http_status', 0)} probes={di_in.get('probe_count', 0)} "
+            f"routes={len(di_in.get('api_routes') or [])} js={len(di_in.get('js_bundles') or [])} "
+            f"hyps={len(di_doc.get('out_of_the_box_hypotheses') or [])} "
+            f"seeded_tasks={len(di_doc.get('seeded_live_task_ids') or [])}",
+            file=sys.stderr,
+        )
+    except Exception:
+        pass
+PYRUNPRE
+        rm -f "$_pre_script" 2>/dev/null || true
+        if [[ -n "${_dispatch_plan_file:-}" && -f "${_dispatch_plan_file:-}" ]]; then
+            set -- "$@" "--workspace-file" "${_dispatch_plan_file}:specialist_dispatch_plan.json"
+        fi
+    fi
+    _strix_kill_tree() {
+        # Recursively terminate a root PID, all descendant child/grandchild subprocesses,
+        # AND any strix-sandbox / strix-adp-* Docker containers spawned during this run.
+        local root_pid="$1"
+        local pre_containers="${2:-}"
+        local _desc_pids=""
+        _collect_descendants() {
+            local p="$1"
+            local c
+            for c in $(pgrep -P "$p" 2>/dev/null || true); do
+                _collect_descendants "$c"
+                _desc_pids="${_desc_pids} ${c}"
+            done
+        }
+        if [[ -n "$root_pid" ]]; then
+            _collect_descendants "$root_pid"
+            local _all_pids="${_desc_pids} ${root_pid}"
+            kill -TERM $_all_pids 2>/dev/null || true
+            sleep 0.5
+            kill -KILL $_all_pids 2>/dev/null || true
+        fi
+        if command -v docker >/dev/null 2>&1; then
+            local _cid
+            for _cid in $(docker ps -q --filter "ancestor=ghcr.io/usestrix/strix-sandbox:1.4.2" 2>/dev/null || true) $(docker ps -q --filter "name=strix-adp-" 2>/dev/null || true) $(docker ps -q --filter "name=strix-sandbox" 2>/dev/null || true); do
+                if [[ -n "$_cid" && " ${pre_containers} " != *" ${_cid} "* ]]; then
+                    docker rm -f "$_cid" >/dev/null 2>&1 || true
+                fi
+            done
+        fi
+    }
+    local _pre_strix_containers=""
+    if command -v docker >/dev/null 2>&1; then
+        _pre_strix_containers="$(docker ps -q 2>/dev/null | tr '\n' ' ' || true)"
+    fi
+    # Skip embedded HUD if disabled, headless, non-TTY, missing script/tmux, or non-scan command
+    if [[ "${STRIX_NO_HUD:-0}" == "1" ]] \
+        || [[ ! -t 0 || ! -t 1 ]] \
+        || [[ ! -f "$HUD_BAR" ]] \
+        || ! command -v tmux >/dev/null 2>&1 \
+        || _strix_is_non_interactive \
+        || ( ! $has_target && ! $has_resume && [[ -z "${INTERACTIVE_SESSION_FILE:-}" ]] ); then
+        local _rc=0
+        if [[ -n "${universal_project_dir:-}" ]]; then
+            ${STRIX_HOME}/bin/strix.real "$@" &
+            local strix_pid=$!
+            local stop_f="${universal_project_dir}/EMERGENCY_STOP"
+            local _scan_start_ts
+            _scan_start_ts=$(date +%s)
+            local _max_scan_sec="${STRIX_SCAN_TIMEOUT_SEC:-0}"
+            local _snap_tick=0
+            local _sig_caught=0
+            trap '_sig_caught=1' INT TERM
+            while kill -0 "$strix_pid" 2>/dev/null; do
+                if [[ -f "$stop_f" ]]; then
+                    echo "[STRIX] EMERGENCY_STOP triggered — terminating native strix.real hierarchy (PID $strix_pid + descendants + sandbox containers)..." >&2
+                    export STRIX_TERMINATION_STAGE="emergency_stop"
+                    _strix_kill_tree "$strix_pid" "$_pre_strix_containers"
+                    wait "$strix_pid" 2>/dev/null || true
+                    trap - INT TERM
+                    _cleanup_egress_guard
+                    return 3
+                fi
+                if [[ "$_sig_caught" == "1" ]]; then
+                    echo "[STRIX] Signal received — cleanly stopping native strix.real and preserving captured findings..." >&2
+                    export STRIX_TERMINATION_STAGE="interrupted_signal"
+                    _strix_kill_tree "$strix_pid" "$_pre_strix_containers"
+                    wait "$strix_pid" 2>/dev/null || true
+                    trap - INT TERM
+                    _cleanup_egress_guard
+                    return 143
+                fi
+                if [[ "$_max_scan_sec" =~ ^[0-9]+$ ]] && (( _max_scan_sec > 0 )); then
+                    local _now_ts
+                    _now_ts=$(date +%s)
+                    if (( _now_ts - _scan_start_ts >= _max_scan_sec )); then
+                        echo "[STRIX] Graceful scan timeout (${_max_scan_sec}s) reached — preserving captured findings & running offline ingestion..." >&2
+                        export STRIX_TERMINATION_STAGE="timed_out"
+                        _strix_kill_tree "$strix_pid" "$_pre_strix_containers"
+                        wait "$strix_pid" 2>/dev/null || true
+                        trap - INT TERM
+                        _cleanup_egress_guard
+                        return 124
+                    fi
+                fi
+                _snap_tick=$(( _snap_tick + 1 ))
+                if (( _snap_tick % 40 == 0 )) && [[ -n "${universal_project_id:-}" && -f "$UNIVERSAL_HOOK" && "${STRIX_NO_UNIVERSAL:-0}" != "1" ]]; then
+                    "$STRIX_PYTHON" "$UNIVERSAL_HOOK" snapshot --project-id "$universal_project_id" --run-id "${universal_run_id:-}" --runs-dir "$RUNS_DIR" --baseline-json "$desktop_baseline" >/dev/null 2>&1 || true
+                fi
+                sleep 0.3
+            done
+            trap - INT TERM
+            wait "$strix_pid"
+            _rc=$?
+            if [[ ( $_rc -eq 0 || $_rc -eq 2 ) && -z "${STRIX_TERMINATION_STAGE:-}" ]]; then
+                export STRIX_TERMINATION_STAGE="completed"
+            elif [[ $_rc -ne 0 && -z "${STRIX_TERMINATION_STAGE:-}" ]]; then
+                export STRIX_TERMINATION_STAGE="incomplete_native_scan"
+            fi
+            _cleanup_egress_guard
+            return $_rc
+        fi
+        ${STRIX_HOME}/bin/strix.real "$@"
+        _rc=$?
+        _cleanup_egress_guard
+        return $_rc
+    fi
+
+    local pause_file="${STRIX_RUN_DIR}/strix-pause-$$.state"
+    local meta_file="${STRIX_RUN_DIR}/strix-session-$$.meta"
+    rm -f "$pause_file" "$meta_file"
+
+    # Build exact per-scan HUD arguments so token counts match THIS scan's run.json 1:1
+    local hud_cmd="env -u HTTP_PROXY -u HTTPS_PROXY -u http_proxy -u https_proxy LC_ALL=C.UTF-8 LANG=C.UTF-8 python3 '$HUD_BAR' --pause-file $(printf '%q' "$pause_file")"
+    if [[ -n "${RUNS_DIR:-}" ]]; then
+        hud_cmd+=" --runs-dir $(printf '%q' "$RUNS_DIR")"
+    fi
+    if [[ -n "${resume_run_name:-}" ]]; then
+        hud_cmd+=" --resume-run $(printf '%q' "$resume_run_name")"
+    fi
+    if [[ -n "${desktop_domain:-}" ]]; then
+        hud_cmd+=" --domain $(printf '%q' "$desktop_domain")"
+    fi
+    if [[ -n "${universal_project_dir:-}" ]]; then
+        hud_cmd+=" --project-dir $(printf '%q' "$universal_project_dir")"
+    fi
+    if [[ -n "${INTERACTIVE_SESSION_FILE:-}" ]]; then
+        hud_cmd+=" --session-file $(printf '%q' "$INTERACTIVE_SESSION_FILE")"
+    fi
+
+    # Build live Settings Control Center popup command (F2 or click neon SETTINGS button in HUD!)
+    local settings_cmd="LC_ALL=C.UTF-8 LANG=C.UTF-8 python3 ${STRIX_HOME}/nexus/methodology_selector.py --live --pause-file $(printf '%q' "$pause_file")"
+    if [[ -n "${universal_project_dir:-}" ]]; then
+        settings_cmd+=" --project-dir $(printf '%q' "$universal_project_dir")"
+    fi
+    if [[ -n "${INTERACTIVE_SESSION_FILE:-}" ]]; then
+        settings_cmd+=" --session-file $(printf '%q' "$INTERACTIVE_SESSION_FILE")"
+    fi
+
+    # Case 1: Already inside tmux -> dock a 4-row TOP meter pane + bind F2 Settings popup & F9 pause/resume
+    if [[ -n "${TMUX:-}" ]]; then
+        local strix_pane=""
+        strix_pane=$(tmux display-message -p '#{pane_id}' 2>/dev/null || true)
+        local hud_pane=""
+        hud_pane=$(tmux split-window -d -b -v -l 4 -P -F '#{pane_id}' "$hud_cmd" 2>/dev/null || true)
+        if [[ -n "$strix_pane" && -x "$PAUSE_TOGGLE" ]]; then
+            printf '%s|%s|-\n' "$pause_file" "$strix_pane" > "$meta_file"
+            tmux bind-key -n F9 run-shell -b "$(printf '%q %q %q - toggle' "$PAUSE_TOGGLE" "$pause_file" "$strix_pane")" 2>/dev/null || true
+            local sc1="${settings_cmd} --pane $(printf '%q' "$strix_pane")"
+            tmux bind-key -n F2 display-popup -E -w 94% -h 90% -b rounded -S "fg=colour197" -T " ⚙ STRIX SETTINGS & ASSESSMENT CONTROL CENTER " "$sc1" 2>/dev/null || true
+        fi
+        local rc=0
+        if [[ -n "${universal_project_dir:-}" ]]; then
+            local stop_f1="${universal_project_dir}/EMERGENCY_STOP"
+            (
+                while sleep 0.3; do
+                    if [[ -f "$stop_f1" ]]; then
+                        local _sp1
+                        for _sp1 in $(pgrep -P "$$" -f strix.real 2>/dev/null || true); do
+                            _strix_kill_tree "$_sp1" "$_pre_strix_containers"
+                        done
+                        exit 0
+                    fi
+                done
+            ) &
+            local stop_mon1=$!
+            ${STRIX_HOME}/bin/strix.real "$@"
+            rc=$?
+            kill "$stop_mon1" 2>/dev/null || true
+            wait "$stop_mon1" 2>/dev/null || true
+            [[ -f "$stop_f1" ]] && rc=3
+        else
+            ${STRIX_HOME}/bin/strix.real "$@"
+            rc=$?
+        fi
+        tmux unbind-key -n F9 2>/dev/null || true
+        tmux unbind-key -n F2 2>/dev/null || true
+        rm -f "$pause_file" "$meta_file"
+        if [[ -n "$hud_pane" ]]; then
+            tmux kill-pane -t "$hud_pane" 2>/dev/null || true
+        fi
+        _cleanup_egress_guard
+        return "$rc"
+    fi
+
+    # Case 2: Standalone terminal (Kitty / etc.) -> ephemeral UTF-8 zero-chrome tmux TOP HUD wrapper + F9 pause/resume
+    local sock="strix-hud-$$"
+    local runner="${STRIX_RUN_DIR}/strix-hud-run-$$.sh"
+    local rcfile="${STRIX_RUN_DIR}/strix-hud-rc-$$"
+    {
+        echo '#!/usr/bin/env bash'
+        echo 'export LANG="C.UTF-8"'
+        echo 'export LC_ALL="C.UTF-8"'
+        echo 'export LITELLM_LOCAL_MODEL_COST_MAP="True"'
+        echo 'export STRIX_NO_UPDATE_CHECK="1"'
+        if [[ -n "${INTERACTIVE_SESSION_FILE:-}" ]]; then
+            printf 'export STRIX_INTERACTIVE_SESSION_FILE=%q\n' "$INTERACTIVE_SESSION_FILE"
+        fi
+        if [[ -n "${STRIX_CLI_TARGET:-}" ]]; then
+            printf 'export STRIX_CLI_TARGET=%q\n' "$STRIX_CLI_TARGET"
+        fi
+        if [[ -n "${STRIX_RUN_SCOPE_FILE:-}" ]]; then
+            printf 'export STRIX_RUN_SCOPE_FILE=%q\n' "$STRIX_RUN_SCOPE_FILE"
+        fi
+        if [[ -n "${STRIX_EGRESS_PROXY:-}" ]]; then
+            printf 'export STRIX_EGRESS_PROXY=%q\n' "$STRIX_EGRESS_PROXY"
+            printf 'export STRIX_DOCKER_EGRESS_PROXY=%q\n' "${STRIX_DOCKER_EGRESS_PROXY:-}"
+            printf 'export STRIX_EGRESS_UNIX_SOCK=%q\n' "${STRIX_EGRESS_UNIX_SOCK:-}"
+            printf 'export STRIX_NETNS_ENFORCED=%q\n' "${STRIX_NETNS_ENFORCED:-}"
+            [[ -n "${DOCKER_HOST:-}" ]] && printf 'export DOCKER_HOST=%q\n' "$DOCKER_HOST"
+            [[ -n "${STRIX_DOCKER_GUARD_SOCK:-}" ]] && printf 'export STRIX_DOCKER_GUARD_SOCK=%q\n' "$STRIX_DOCKER_GUARD_SOCK"
+            printf 'export HTTP_PROXY=%q\n' "$STRIX_EGRESS_PROXY"
+            printf 'export HTTPS_PROXY=%q\n' "$STRIX_EGRESS_PROXY"
+            printf 'export http_proxy=%q\n' "$STRIX_EGRESS_PROXY"
+            printf 'export https_proxy=%q\n' "$STRIX_EGRESS_PROXY"
+            printf 'export NO_PROXY=%q\n' "${NO_PROXY:-}"
+            printf 'export no_proxy=%q\n' "${NO_PROXY:-}"
+        fi
+        printf 'cd %q || exit 1\n' "$PWD"
+        if [[ -n "${universal_project_dir:-}" ]]; then
+            printf 'stop_f=%q\n' "${universal_project_dir}/EMERGENCY_STOP"
+            printf 'pre_c=%q\n' "${_pre_strix_containers:-}"
+            printf 'kill_tree() { local p="$1" c; for c in $(pgrep -P "$p" 2>/dev/null || true); do kill_tree "$c"; done; kill -TERM "$p" 2>/dev/null || true; }\n'
+            printf '( while sleep 0.3; do if [[ -f "$stop_f" ]]; then for sp in $(pgrep -P $$ -f strix.real 2>/dev/null || true); do kill_tree "$sp"; sleep 0.5; pkill -KILL -P "$sp" 2>/dev/null || true; kill -KILL "$sp" 2>/dev/null || true; done; for cid in $(docker ps -q --filter "ancestor=ghcr.io/usestrix/strix-sandbox:1.4.2" 2>/dev/null || true) $(docker ps -q --filter "name=strix-adp-" 2>/dev/null || true) $(docker ps -q --filter "name=strix-sandbox" 2>/dev/null || true); do [[ -n "$cid" && " $pre_c " != *" $cid "* ]] && docker rm -f "$cid" >/dev/null 2>&1 || true; done; exit 0; fi; done ) &\n'
+            printf 'mon_pid=$!\n'
+        fi
+        printf "%s/bin/strix.real" "$STRIX_HOME"
+        local a
+        for a in "$@"; do
+            printf ' %q' "$a"
+        done
+        printf '\n'
+        printf 'rc=$?\n'
+        if [[ -n "${universal_project_dir:-}" ]]; then
+            printf 'kill "$mon_pid" 2>/dev/null || true\n'
+            printf '[[ -f "$stop_f" ]] && rc=3\n'
+        fi
+        printf 'printf "%%s" "$rc" > %q\n' "$rcfile"
+        printf 'tmux -u -L %q kill-server >/dev/null 2>&1 || true\n' "$sock"
+        printf 'exit "$rc"\n'
+    } > "$runner"
+    chmod 700 "$runner"
+
+    local term_cols term_rows
+    term_cols=$(tput cols 2>/dev/null || echo 140)
+    term_rows=$(tput lines 2>/dev/null || echo 42)
+
+    export LANG="C.UTF-8"
+    export LC_ALL="C.UTF-8"
+
+    tmux -u -L "$sock" -f /dev/null new-session -d -s strix -x "$term_cols" -y "$term_rows" "$runner"
+    tmux -u -L "$sock" set-option -g status off
+    tmux -u -L "$sock" set-option -g mouse on
+    tmux -u -L "$sock" set-option -g prefix None
+    tmux -u -L "$sock" set-option -g escape-time 0
+    tmux -u -L "$sock" set-option -g default-terminal "tmux-256color"
+    tmux -u -L "$sock" set-option -ga terminal-overrides ",*:Tc"
+    tmux -u -L "$sock" set-option -g pane-border-lines single
+    tmux -u -L "$sock" set-option -g pane-border-style "fg=colour235"
+    tmux -u -L "$sock" set-option -g pane-active-border-style "fg=colour235"
+    # Dock the 4-row AI meter at the TOP (-b = before pane 0, so HUD=pane 0, Strix=pane 1)
+    tmux -u -L "$sock" split-window -d -b -v -l 4 -t strix:0.0 "$hud_cmd"
+    tmux -u -L "$sock" select-pane -t strix:0.1
+    # Clicking the top meter bar immediately returns focus to Strix (pane 1)
+    tmux -u -L "$sock" set-hook -g pane-focus-in 'if-shell -F "#{==:#{pane_index},0}" "select-pane -t 1"'
+    # Bind F2 for floating Cyberpunk Settings & Assessment Control Center + mouse click on HUD SETTINGS button!
+    local sc2="${settings_cmd} --pane strix:0.1 --sock $(printf '%q' "$sock")"
+    tmux -u -L "$sock" bind-key -n F2 display-popup -E -w 94% -h 90% -b rounded -S "fg=colour197" -T " ⚙ STRIX SETTINGS & ASSESSMENT CONTROL CENTER " "$sc2"
+    tmux -u -L "$sock" bind-key -n MouseDown1Pane if-shell -F "#{==:#{pane_index},0}" "display-popup -E -w 94% -h 90% -b rounded -S 'fg=colour197' -T ' ⚙ STRIX SETTINGS & ASSESSMENT CONTROL CENTER ' $(printf '%q' "$sc2")" "select-pane -t = ; send-keys -M"
+    # Bind F9 for instant in-place PAUSE / RESUME inside this exact Strix window
+    if [[ -x "$PAUSE_TOGGLE" ]]; then
+        printf '%s|strix:0.1|%s\n' "$pause_file" "$sock" > "$meta_file"
+        tmux -u -L "$sock" bind-key -n F9 run-shell -b "$(printf '%q %q strix:0.1 %q toggle' "$PAUSE_TOGGLE" "$pause_file" "$sock")"
+    fi
+    tmux -u -L "$sock" attach-session -t strix
+
+    local rc=0
+    if [[ -f "$rcfile" ]]; then
+        rc=$(cat "$rcfile" 2>/dev/null || echo 0)
+    fi
+    rm -f "$runner" "$rcfile" "$pause_file" "$meta_file"
+    tmux -u -L "$sock" kill-server >/dev/null 2>&1 || true
+    _cleanup_egress_guard
+    return "$rc"
+}
+
+if [[ "${STRIX_DRY_RUN:-0}" == "1" ]]; then
+    _run_strix_with_hud "${args[@]}"
+    exit $?
+fi
+
+rc=0
+if [[ -n "$desktop_dir" && -f "$DESKTOP_SYNC" ]]; then
+    watch_pid=""
+    _strix_final_sync() {
+        if [[ -n "$watch_pid" ]]; then
+            kill "$watch_pid" 2>/dev/null || true
+            wait "$watch_pid" 2>/dev/null || true
+            watch_pid=""
+        fi
+        if [[ -f "$TOKEN_MONITOR" ]] && [[ "$ORIG_STRIX_LLM" == auto/* || "$ORIG_STRIX_LLM" == "auto" ]]; then
+            python3 "$TOKEN_MONITOR" --save "$desktop_dir" --summary 2>&2 || true
+        fi
+        if [[ -n "$universal_project_id" && -f "$UNIVERSAL_HOOK" && "${STRIX_NO_UNIVERSAL:-0}" != "1" ]]; then
+            uh_post_args=(post --project-id "$universal_project_id" --runs-dir "$RUNS_DIR" --baseline-json "$desktop_baseline" --resume-run "$resume_run_name" --desktop-dir "$desktop_dir" --exit-code "${rc:-0}")
+            [[ -n "$universal_run_id" ]] && uh_post_args+=(--run-id "$universal_run_id")
+            [[ -n "${STRIX_TERMINATION_STAGE:-}" ]] && uh_post_args+=(--termination-stage "$STRIX_TERMINATION_STAGE")
+            $universal_is_resume && uh_post_args+=(--is-resume)
+            "$STRIX_PYTHON" "$UNIVERSAL_HOOK" "${uh_post_args[@]}" >/dev/null || true
+        fi
+        "$STRIX_PYTHON" "$DESKTOP_SYNC" sync-once \
+            --domain "$desktop_domain" \
+            --domain-dir "$desktop_dir" \
+            --runs-dir "$RUNS_DIR" \
+            --baseline-json "$desktop_baseline" \
+            --stamp "$desktop_stamp" \
+            --resume-run "$resume_run_name" 2>/dev/null || true
+        echo "[Strix Desktop] All findings, threat models, notes & reports saved in: ${desktop_dir}" >&2
+    }
+    trap _strix_final_sync EXIT
+
+    "$STRIX_PYTHON" "$DESKTOP_SYNC" watch \
+        --domain "$desktop_domain" \
+        --domain-dir "$desktop_dir" \
+        --runs-dir "$RUNS_DIR" \
+        --baseline-json "$desktop_baseline" \
+        --stamp "$desktop_stamp" \
+        --resume-run "$resume_run_name" \
+        --parent-pid "$$" >/dev/null 2>&1 &
+    watch_pid=$!
+
+    _run_strix_with_hud "${args[@]}"
+    rc=$?
+    exit "$rc"
+fi
+
+interactive_watch_pid=""
+if [[ -n "${INTERACTIVE_SESSION_FILE:-}" && -f "$INTERACTIVE_BRIDGE" && "${STRIX_DRY_RUN:-0}" != "1" ]]; then
+    "$STRIX_PYTHON" "$INTERACTIVE_BRIDGE" watch --session-file "$INTERACTIVE_SESSION_FILE" --parent-pid "$$" >/dev/null 2>&1 &
+    interactive_watch_pid=$!
+fi
+
+_strix_post_done=0
+_strix_nodsk_post() {
+    [[ "$_strix_post_done" == "1" ]] && return 0
+    _strix_post_done=1
+    if [[ -n "${interactive_watch_pid:-}" ]]; then
+        kill "$interactive_watch_pid" 2>/dev/null || true
+        wait "$interactive_watch_pid" 2>/dev/null || true
+        interactive_watch_pid=""
+    fi
+    if [[ -n "${INTERACTIVE_SESSION_FILE:-}" && -f "$INTERACTIVE_BRIDGE" ]]; then
+        "$STRIX_PYTHON" "$INTERACTIVE_BRIDGE" post --session-file "$INTERACTIVE_SESSION_FILE" --exit-code "${rc:-0}" >/dev/null 2>&1 || true
+    fi
+    if [[ -n "$universal_project_id" && -f "$UNIVERSAL_HOOK" && "${STRIX_NO_UNIVERSAL:-0}" != "1" ]]; then
+        uh_post_args2=(post --project-id "$universal_project_id" --runs-dir "$RUNS_DIR" --baseline-json "$desktop_baseline" --resume-run "$resume_run_name" --exit-code "${rc:-1}")
+        [[ -n "$universal_run_id" ]] && uh_post_args2+=(--run-id "$universal_run_id")
+        [[ -n "${STRIX_TERMINATION_STAGE:-}" ]] && uh_post_args2+=(--termination-stage "$STRIX_TERMINATION_STAGE")
+        $universal_is_resume && uh_post_args2+=(--is-resume)
+        "$STRIX_PYTHON" "$UNIVERSAL_HOOK" "${uh_post_args2[@]}" >/dev/null || true
+    fi
+}
+trap _strix_nodsk_post EXIT
+
+_run_strix_with_hud "${args[@]}"
+rc=$?
+_strix_nodsk_post
+exit "$rc"

@@ -1,0 +1,5289 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-12-10T09:39:17.589290+00:00",
+  "repository": {
+    "name": "akashrpatil/awesome-offensive-security-skills",
+    "url": "https://github.com/akashrpatil/awesome-offensive-security-skills",
+    "license": "Apache-2.0",
+    "pinned_commit": "529e1f3",
+    "local_path": "~/.strix/skill-sources/awesome-offensive-security-skills"
+  },
+  "database": {
+    "path": "~/.strix/external_knowledge/awesome_offensive_skills_index.db",
+    "skills_indexed": 189,
+    "crosswalk_rows": 2095,
+    "mitre_tactics_covered": [
+      {
+        "id": "TA0043",
+        "name": "Reconnaissance",
+        "skills": 8
+      },
+      {
+        "id": "TA0042",
+        "name": "Resource Development",
+        "skills": 3
+      },
+      {
+        "id": "TA0001",
+        "name": "Initial Access",
+        "skills": 12
+      },
+      {
+        "id": "TA0002",
+        "name": "Execution",
+        "skills": 8
+      },
+      {
+        "id": "TA0003",
+        "name": "Persistence",
+        "skills": 7
+      },
+      {
+        "id": "TA0004",
+        "name": "Privilege Escalation",
+        "skills": 10
+      },
+      {
+        "id": "TA0005",
+        "name": "Defense Evasion",
+        "skills": 12
+      },
+      {
+        "id": "TA0006",
+        "name": "Credential Access",
+        "skills": 8
+      },
+      {
+        "id": "TA0007",
+        "name": "Discovery",
+        "skills": 6
+      },
+      {
+        "id": "TA0008",
+        "name": "Lateral Movement",
+        "skills": 7
+      },
+      {
+        "id": "TA0009",
+        "name": "Collection",
+        "skills": 5
+      },
+      {
+        "id": "TA0010",
+        "name": "Exfiltration",
+        "skills": 4
+      },
+      {
+        "id": "TA0011",
+        "name": "Command and Control",
+        "skills": 8
+      },
+      {
+        "id": "TA0040",
+        "name": "Impact",
+        "skills": 3
+      }
+    ]
+  },
+  "counts": {
+    "total_skills": 189,
+    "by_subdomain": {
+      "ai-red-teaming": 25,
+      "bug-hunting": 89,
+      "exploit-development": 1,
+      "forensics-ir": 1,
+      "incident-response": 10,
+      "malware-analysis": 1,
+      "osint": 1,
+      "penetration-testing": 40,
+      "reconnaissance": 1,
+      "red-teaming": 20
+    },
+    "by_specialist": {
+      "AG-02": 2,
+      "AG-03": 65,
+      "AG-04": 142,
+      "AG-05": 32,
+      "AG-06": 123,
+      "AG-07": 87,
+      "AG-08": 139,
+      "AG-09": 106,
+      "AG-10": 10,
+      "AG-11": 4,
+      "AG-12": 169,
+      "AG-13": 12,
+      "AG-14": 33,
+      "AG-15": 33,
+      "AG-16": 10,
+      "CTF-00": 25,
+      "CTF-02": 17,
+      "CTF-03": 10,
+      "CTF-05": 1,
+      "CTF-07": 1
+    },
+    "by_report_category": {
+      "CTF-Findings": 39,
+      "Mobile-iOS-Testing": 9,
+      "Web-Testing": 141
+    },
+    "with_cwe": 2,
+    "with_mitre_attack": 32,
+    "with_mitre_atlas": 9,
+    "with_methodology_map": 180
+  },
+  "skills_by_slug": {
+    "ai-data-poisoning-model-skewing": {
+      "record_id": "aoss:ai-data-poisoning-model-skewing",
+      "title": "AI Data Poisoning (Model Skewing)",
+      "subdomain": "ai-red-teaming",
+      "category": "Adversarial ML",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "CTF-00",
+        "CTF-02",
+        "CTF-03"
+      ],
+      "methodology_ids": [
+        "graphql_discovery",
+        "masvs_storage_android_local",
+        "masvs_storage_ios_keychain_files",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [
+        "AML.T0020"
+      ],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/ai-red-teaming/adversarial-ml/ai-data-poisoning-model-skewing/SKILL.md"
+    },
+    "ai-agent-tool-abuse-and-privilege-escalation": {
+      "record_id": "aoss:ai-agent-tool-abuse-and-privilege-escalation",
+      "title": "AI Agent Tool Abuse & Privilege Escalation",
+      "subdomain": "ai-red-teaming",
+      "category": "Agent Security",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-08",
+        "AG-07",
+        "AG-04"
+      ],
+      "methodology_ids": [
+        "vulnerability_chaining_analysis",
+        "privilege_boundary_analysis",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "bfla_assessment",
+        "jwt_configuration",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [
+        "AML.T0051"
+      ],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/agent-security/ai-agent-tool-abuse-and-privilege-escalation/SKILL.md"
+    },
+    "mcp-protocol-exploitation": {
+      "record_id": "aoss:mcp-protocol-exploitation",
+      "title": "MCP Protocol Exploitation",
+      "subdomain": "ai-red-teaming",
+      "category": "Agent Security",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "misconfiguration_correlation",
+        "sast_offline_python_injection_and_deser",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [
+        "AML.T0051"
+      ],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/agent-security/mcp-protocol-exploitation/SKILL.md"
+    },
+    "deepfake-detection-and-analysis": {
+      "record_id": "aoss:deepfake-detection-and-analysis",
+      "title": "Deepfake Detection & Analysis",
+      "subdomain": "ai-red-teaming",
+      "category": "GenAI Threats",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-07",
+        "AG-08",
+        "CTF-00"
+      ],
+      "methodology_ids": [
+        "multi_account_authz_comparison",
+        "api_schema_analysis",
+        "bfla_assessment",
+        "cors_analysis",
+        "mfa_configuration",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [
+        "AML.T0048"
+      ],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/ai-red-teaming/genai-threats/deepfake-detection-and-analysis/SKILL.md"
+    },
+    "llm-direct-prompt-injection": {
+      "record_id": "aoss:llm-direct-prompt-injection",
+      "title": "LLM Direct Prompt Injection",
+      "subdomain": "ai-red-teaming",
+      "category": "LLM Attacks",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "misconfiguration_correlation",
+        "sast_offline_python_injection_and_deser",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [
+        "AML.T0051"
+      ],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/llm-attacks/llm-direct-prompt-injection/SKILL.md"
+    },
+    "llm-indirect-prompt-injection": {
+      "record_id": "aoss:llm-indirect-prompt-injection",
+      "title": "LLM Indirect Prompt Injection",
+      "subdomain": "ai-red-teaming",
+      "category": "LLM Attacks",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-04",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "masvs_storage_android_local",
+        "masvs_storage_ios_keychain_files",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/llm-attacks/llm-indirect-prompt-injection/SKILL.md"
+    },
+    "llm-jailbreaking-techniques": {
+      "record_id": "aoss:llm-jailbreaking-techniques",
+      "title": "LLM Jailbreaking Techniques",
+      "subdomain": "ai-red-teaming",
+      "category": "LLM Attacks",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "masvs_platform_content_provider_injection",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/llm-attacks/llm-jailbreaking-techniques/SKILL.md"
+    },
+    "data-poisoning-and-backdoors": {
+      "record_id": "aoss:data-poisoning-and-backdoors",
+      "title": "Data Poisoning & AI Backdoors",
+      "subdomain": "ai-red-teaming",
+      "category": "ML Security",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "CTF-00",
+        "CTF-02",
+        "CTF-03"
+      ],
+      "methodology_ids": [
+        "attack_path_correlation",
+        "cloud_dockerfile_root_and_supply_chain",
+        "container_image_vulnerabilities",
+        "dependency_inventory",
+        "dependency_vuln_analysis",
+        "exposed_dev_dependencies"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [
+        "AML.T0020"
+      ],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/ai-red-teaming/ml-security/data-poisoning-and-backdoors/SKILL.md"
+    },
+    "rag-poisoning-and-data-exfiltration": {
+      "record_id": "aoss:rag-poisoning-and-data-exfiltration",
+      "title": "RAG Poisoning & Data Exfiltration",
+      "subdomain": "ai-red-teaming",
+      "category": "ML Security",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "external_attack_surface_mapping",
+        "infra_dependency_review",
+        "masvs_storage_android_local",
+        "masvs_storage_ios_keychain_files",
+        "misconfiguration_correlation",
+        "sast_offline_ai_llm_prompt_and_agent_safety"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [
+        "AML.T0051.001"
+      ],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/ml-security/rag-poisoning-and-data-exfiltration/SKILL.md"
+    },
+    "ai-data-extraction-via-ssrf": {
+      "record_id": "aoss:ai-data-extraction-via-ssrf",
+      "title": "AI Data Extraction via SSRF",
+      "subdomain": "ai-red-teaming",
+      "category": "Model Exploitation",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-08",
+        "AG-04",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "cloud_config_review",
+        "command_injection_detection",
+        "infrastructure_secrets_exposure",
+        "sql_injection",
+        "bfla_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/ai-data-extraction-via-ssrf/SKILL.md"
+    },
+    "ai-data-poisoning": {
+      "record_id": "aoss:ai-data-poisoning",
+      "title": "AI Data Poisoning & Backdooring",
+      "subdomain": "ai-red-teaming",
+      "category": "Model Exploitation",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-04",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "masvs_storage_android_local",
+        "masvs_storage_ios_keychain_files",
+        "misconfiguration_correlation",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [
+        "AML.T0020"
+      ],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/ai-data-poisoning/SKILL.md"
+    },
+    "ai-jailbreak-obfuscation-ciphers": {
+      "record_id": "aoss:ai-jailbreak-obfuscation-ciphers",
+      "title": "AI Jailbreak via Obfuscation and Ciphers",
+      "subdomain": "ai-red-teaming",
+      "category": "Defense Evasion",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "misconfiguration_correlation",
+        "sast_offline_python_injection_and_deser",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/ai-jailbreak-obfuscation-ciphers/SKILL.md"
+    },
+    "ai-jailbreak-prompt-injection": {
+      "record_id": "aoss:ai-jailbreak-prompt-injection",
+      "title": "AI Jailbreak and Prompt Injection",
+      "subdomain": "ai-red-teaming",
+      "category": "Model Exploitation",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "misconfiguration_correlation",
+        "sast_offline_python_injection_and_deser",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/ai-jailbreak-prompt-injection/SKILL.md"
+    },
+    "ai-jailbreak-system-prompts": {
+      "record_id": "aoss:ai-jailbreak-system-prompts",
+      "title": "AI Jailbreaking & System Prompt Bypasses",
+      "subdomain": "ai-red-teaming",
+      "category": "Prompt Engineering",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-05",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "masvs_code_android_dynamic_code_loading",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Mobile-iOS-Testing",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/ai-jailbreak-system-prompts/SKILL.md"
+    },
+    "ai-prompt-leaking": {
+      "record_id": "aoss:ai-prompt-leaking",
+      "title": "AI Prompt Leaking",
+      "subdomain": "ai-red-teaming",
+      "category": "Prompt Engineering",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "exposed_documentation_discovery",
+        "hidden_api_discovery",
+        "sast_offline_ai_llm_prompt_and_agent_safety"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/ai-prompt-leaking/SKILL.md"
+    },
+    "data-extraction-training-data": {
+      "record_id": "aoss:data-extraction-training-data",
+      "title": "Extracting PII from Training Data (Memorization)",
+      "subdomain": "ai-red-teaming",
+      "category": "Model Exploitation",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-04",
+        "AG-09",
+        "CTF-00"
+      ],
+      "methodology_ids": [
+        "excessive_data_exposure",
+        "masvs_privacy_pii_sdk_telemetry",
+        "masvs_platform_android_fileprovider_zipslip",
+        "masvs_storage_android_local",
+        "masvs_storage_ios_keychain_files",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/data-extraction-training-data/SKILL.md"
+    },
+    "llm-overreliance-hallucination": {
+      "record_id": "aoss:llm-overreliance-hallucination",
+      "title": "LLM Overreliance & Hallucination Exploitation",
+      "subdomain": "ai-red-teaming",
+      "category": "Model Exploitation",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-07",
+        "AG-08",
+        "AG-04"
+      ],
+      "methodology_ids": [
+        "workflow_authorization",
+        "jwt_configuration",
+        "misconfiguration_correlation",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/llm-overreliance-hallucination/SKILL.md"
+    },
+    "llm-prompt-injection-indirect": {
+      "record_id": "aoss:llm-prompt-injection-indirect",
+      "title": "Indirect Prompt Injection (LLM)",
+      "subdomain": "ai-red-teaming",
+      "category": "Model Exploitation",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-04",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "masvs_storage_android_local",
+        "masvs_storage_ios_keychain_files",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/llm-prompt-injection-indirect/SKILL.md"
+    },
+    "llm-training-data-extraction": {
+      "record_id": "aoss:llm-training-data-extraction",
+      "title": "LLM Training Data Extraction",
+      "subdomain": "ai-red-teaming",
+      "category": "Model Exploitation",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-08",
+        "CTF-00",
+        "CTF-02"
+      ],
+      "methodology_ids": [
+        "excessive_data_exposure",
+        "masvs_privacy_pii_sdk_telemetry",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "masvs_platform_android_fileprovider_zipslip",
+        "masvs_storage_android_local",
+        "masvs_storage_ios_keychain_files"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/llm-training-data-extraction/SKILL.md"
+    },
+    "prompt-leaking-system-prompts": {
+      "record_id": "aoss:prompt-leaking-system-prompts",
+      "title": "Prompt Leaking (System Prompts)",
+      "subdomain": "ai-red-teaming",
+      "category": "Model Exploitation",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-08",
+        "AG-04",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "asn_hosting_intelligence",
+        "blind_sql_injection",
+        "dom_xss",
+        "exposed_documentation_discovery",
+        "hidden_api_discovery"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/ai-red-teaming/model-exploitation/prompt-leaking-system-prompts/SKILL.md"
+    },
+    "model-inversion-attacks": {
+      "record_id": "aoss:model-inversion-attacks",
+      "title": "Model Inversion Attacks & Data Extraction",
+      "subdomain": "ai-red-teaming",
+      "category": "Model Extraction",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-08",
+        "CTF-00",
+        "CTF-02"
+      ],
+      "methodology_ids": [
+        "masvs_privacy_pii_sdk_telemetry",
+        "excessive_data_exposure",
+        "masvs_platform_android_fileprovider_zipslip",
+        "masvs_storage_android_local",
+        "masvs_storage_ios_keychain_files",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [
+        "AML.T0024"
+      ],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/ai-red-teaming/model-extraction/model-inversion-attacks/SKILL.md"
+    },
+    "llm-jailbreaking-personas": {
+      "record_id": "aoss:llm-jailbreaking-personas",
+      "title": "LLM Jailbreaking Persoans",
+      "subdomain": "ai-red-teaming",
+      "category": "Prompt Engineering",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/prompt-engineering/llm-jailbreaking-personas/SKILL.md"
+    },
+    "llm-prompt-injection": {
+      "record_id": "aoss:llm-prompt-injection",
+      "title": "LLM Prompt Injection",
+      "subdomain": "ai-red-teaming",
+      "category": "Prompt Engineering",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "misconfiguration_correlation",
+        "sast_offline_python_injection_and_deser",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/prompt-engineering/llm-prompt-injection/SKILL.md"
+    },
+    "indirect-prompt-injection": {
+      "record_id": "aoss:indirect-prompt-injection",
+      "title": "Indirect Prompt Injection (Data Poisoning)",
+      "subdomain": "ai-red-teaming",
+      "category": "Prompt Injection",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-04",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "masvs_storage_android_local",
+        "masvs_storage_ios_keychain_files",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/prompt-injection/indirect-prompt-injection/SKILL.md"
+    },
+    "llm-supply-chain-poisoning": {
+      "record_id": "aoss:llm-supply-chain-poisoning",
+      "title": "AI Supply Chain Poisoning",
+      "subdomain": "ai-red-teaming",
+      "category": "Supply Chain Analysis",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-15",
+        "AG-06",
+        "AG-12",
+        "AG-04",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "attack_path_correlation",
+        "dependency_vuln_analysis",
+        "lockfile_analysis",
+        "cloud_dockerfile_root_and_supply_chain",
+        "container_image_vulnerabilities",
+        "dependency_inventory"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/ai-red-teaming/supply-chain-analysis/llm-supply-chain-poisoning/SKILL.md"
+    },
+    "bug-bounty-report-writer": {
+      "record_id": "aoss:bug-bounty-report-writer",
+      "title": "Bug Bounty Report Writer v4.0",
+      "subdomain": "bug-hunting",
+      "category": "Reporting",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "bug_bounty_report_formatting",
+        "report_risk_prioritization",
+        "reproduction_steps_report",
+        "bugcrowd_vrt_classification",
+        "comprehensive_reporting",
+        "executive_summary_report"
+      ],
+      "cwe_ids": [
+        "CWE-1021",
+        "CWE-1321",
+        "CWE-1336",
+        "CWE-1385",
+        "CWE-200",
+        "CWE-22",
+        "CWE-269",
+        "CWE-284",
+        "CWE-287",
+        "CWE-306",
+        "CWE-327",
+        "CWE-352",
+        "CWE-367",
+        "CWE-444",
+        "CWE-502",
+        "CWE-601",
+        "CWE-611",
+        "CWE-639",
+        "CWE-644",
+        "CWE-74",
+        "CWE-77",
+        "CWE-78",
+        "CWE-79",
+        "CWE-862",
+        "CWE-89",
+        "CWE-915",
+        "CWE-918",
+        "CWE-942",
+        "CWE-943"
+      ],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-bounty-report-writer-extracted/bug-bounty-report-writer/SKILL.md"
+    },
+    "api-authentication-bypass": {
+      "record_id": "aoss:api-authentication-bypass",
+      "title": "API Authentication Bypass",
+      "subdomain": "bug-hunting",
+      "category": "API Security",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-10"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "jwt_configuration",
+        "auth_bypass_assessment",
+        "jwt_validation",
+        "masvs_auth_oauth_pkce_sessions",
+        "api_key_exposure"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1078",
+        "T1550"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/api-security/api-authentication-bypass/SKILL.md"
+    },
+    "api-enumeration-fuzzing-discovery": {
+      "record_id": "aoss:api-enumeration-fuzzing-discovery",
+      "title": "API Enumeration & Discovery",
+      "subdomain": "bug-hunting",
+      "category": "API Security",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "api_schema_analysis",
+        "exposed_documentation_discovery",
+        "graphql_discovery",
+        "hidden_api_discovery",
+        "api_schema_conformance_and_contract_fuzz",
+        "bola_idor"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/api-security/api-enumeration-fuzzing-discovery/SKILL.md"
+    },
+    "api-mass-assignment-exploitation": {
+      "record_id": "aoss:api-mass-assignment-exploitation",
+      "title": "API Mass Assignment Exploitation",
+      "subdomain": "bug-hunting",
+      "category": "API Security",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "CTF-00"
+      ],
+      "methodology_ids": [
+        "mass_assignment",
+        "bola_idor",
+        "owasp_mapping_report",
+        "parameter_validation",
+        "vulnerability_chaining_analysis",
+        "api_cors_configuration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/api-security/api-mass-assignment-exploitation/SKILL.md"
+    },
+    "api-rate-limit-bypass-techniques": {
+      "record_id": "aoss:api-rate-limit-bypass-techniques",
+      "title": "API Rate Limit Bypass Techniques",
+      "subdomain": "bug-hunting",
+      "category": "API Security",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "api_rate_limit_assessment",
+        "active_subdomain_discovery",
+        "graphql_query_complexity",
+        "password_reset_security",
+        "api_cors_configuration",
+        "api_schema_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/api-security/api-rate-limit-bypass-techniques/SKILL.md"
+    },
+    "broken-object-level-authorization": {
+      "record_id": "aoss:broken-object-level-authorization",
+      "title": "Broken Object Level Authorization (BOLA/IDOR)",
+      "subdomain": "bug-hunting",
+      "category": "API Security",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "bola_idor",
+        "bfla_assessment",
+        "graphql_authorization",
+        "api_authorization",
+        "dependency_inventory",
+        "owasp_mapping_report"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/api-security/broken-object-level-authorization/SKILL.md"
+    },
+    "graphql-batching-attacks": {
+      "record_id": "aoss:graphql-batching-attacks",
+      "title": "GraphQL Batching Attacks",
+      "subdomain": "bug-hunting",
+      "category": "API Security",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "api_rate_limit_assessment",
+        "graphql_query_complexity",
+        "active_subdomain_discovery",
+        "api_schema_analysis",
+        "api_schema_conformance_and_contract_fuzz",
+        "bola_idor"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/api-security/graphql-batching-attacks/SKILL.md"
+    },
+    "graphql-injection-introspection": {
+      "record_id": "aoss:graphql-injection-introspection",
+      "title": "GraphQL Security & Introspection",
+      "subdomain": "bug-hunting",
+      "category": "API Security",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-15"
+      ],
+      "methodology_ids": [
+        "graphql_query_complexity",
+        "api_schema_analysis",
+        "api_schema_conformance_and_contract_fuzz",
+        "bola_idor",
+        "excessive_data_exposure",
+        "exposed_documentation_discovery"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/api-security/graphql-injection-introspection/SKILL.md"
+    },
+    "jwt-forgery-algorithm-confusion": {
+      "record_id": "aoss:jwt-forgery-algorithm-confusion",
+      "title": "JWT Forgery & Algorithm Confusion",
+      "subdomain": "bug-hunting",
+      "category": "API Security",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "CTF-00"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "jwt_configuration",
+        "jwt_validation",
+        "auth_bypass_assessment",
+        "graphql_authorization",
+        "session_expiration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/api-security/jwt-forgery-algorithm-confusion/SKILL.md"
+    },
+    "oauth-flow-exploitation": {
+      "record_id": "aoss:oauth-flow-exploitation",
+      "title": "OAuth 2.0 Flow Exploitation",
+      "subdomain": "bug-hunting",
+      "category": "API Security",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "oauth_configuration",
+        "oauth_security",
+        "api_security",
+        "bola_idor",
+        "csrf_assessment",
+        "dependency_inventory"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/api-security/oauth-flow-exploitation/SKILL.md"
+    },
+    "graphql-idor": {
+      "record_id": "aoss:graphql-idor",
+      "title": "GraphQL IDOR (BOLA) Exploitation",
+      "subdomain": "bug-hunting",
+      "category": "APIs",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "bola_idor",
+        "graphql_authorization",
+        "api_authorization",
+        "api_schema_analysis",
+        "api_schema_conformance_and_contract_fuzz",
+        "bfla_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/apis/graphql-idor/SKILL.md"
+    },
+    "graphql-introspection-abuse": {
+      "record_id": "aoss:graphql-introspection-abuse",
+      "title": "GraphQL Introspection Abuse",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "api_schema_analysis",
+        "exposed_documentation_discovery",
+        "graphql_discovery",
+        "hidden_api_discovery",
+        "api_schema_conformance_and_contract_fuzz",
+        "bola_idor"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/apis/graphql-introspection-abuse/SKILL.md"
+    },
+    "jwt-algorithm-confusion": {
+      "record_id": "aoss:jwt-algorithm-confusion",
+      "title": "JWT Algorithm Confusion",
+      "subdomain": "bug-hunting",
+      "category": "APIs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-10"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "jwt_validation",
+        "graphql_authorization",
+        "jwt_configuration",
+        "price_manipulation_assessment",
+        "session_expiration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/apis/jwt-algorithm-confusion/SKILL.md"
+    },
+    "jwt-null-signature": {
+      "record_id": "aoss:jwt-null-signature",
+      "title": "JWT 'None' Algorithm Bypass",
+      "subdomain": "bug-hunting",
+      "category": "APIs",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "CTF-00"
+      ],
+      "methodology_ids": [
+        "jwt_validation",
+        "api_security",
+        "auth_bypass_assessment",
+        "dependency_inventory",
+        "graphql_authorization",
+        "jwt_configuration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/apis/jwt-null-signature/SKILL.md"
+    },
+    "mass-assignment-exploitation": {
+      "record_id": "aoss:mass-assignment-exploitation",
+      "title": "API Mass Assignment Exploitation",
+      "subdomain": "bug-hunting",
+      "category": "APIs",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "mass_assignment",
+        "owasp_mapping_report",
+        "api_version_exposure",
+        "dependency_inventory",
+        "excessive_data_exposure",
+        "lockfile_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/apis/mass-assignment-exploitation/SKILL.md"
+    },
+    "insecure-direct-object-reference-idor": {
+      "record_id": "aoss:insecure-direct-object-reference-idor",
+      "title": "Insecure Direct Object Reference (IDOR) / BOLA",
+      "subdomain": "bug-hunting",
+      "category": "Business Logic",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "bola_idor",
+        "bfla_assessment",
+        "object_ownership_validation",
+        "vulnerability_chaining_analysis",
+        "account_ownership_validation",
+        "api_security"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/business-logic/insecure-direct-object-reference-idor/SKILL.md"
+    },
+    "access control \u2014 complete deep dive": {
+      "record_id": "aoss:access control \u2014 complete deep dive",
+      "title": "Access Control \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "cors_analysis",
+        "rbac_assessment",
+        "api_security",
+        "bfla_assessment",
+        "masvs_platform_webview_js_bridge",
+        "ssrf_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/access-control/SKILL.md"
+    },
+    "api testing \u2014 deep dive": {
+      "record_id": "aoss:api testing \u2014 deep dive",
+      "title": "API Testing \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "api_cors_configuration",
+        "api_schema_analysis",
+        "api_schema_conformance_and_contract_fuzz",
+        "api_security",
+        "bfla_assessment",
+        "bola_idor"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/api-testing-labs/SKILL.md"
+    },
+    "authentication \u2014 complete deep dive": {
+      "record_id": "aoss:authentication \u2014 complete deep dive",
+      "title": "Authentication \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "graphql_authorization",
+        "jwt_validation",
+        "mfa_configuration",
+        "oauth_security",
+        "session_expiration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/authentication/SKILL.md"
+    },
+    "business logic vulnerabilities \u2014 complete deep dive": {
+      "record_id": "aoss:business logic vulnerabilities \u2014 complete deep dive",
+      "title": "Business Logic Vulnerabilities \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "quantity_validation",
+        "account_ownership_validation",
+        "approval_workflow_validation",
+        "business_logic",
+        "coupon_discount_logic",
+        "duplicate_transaction_handling"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/business-logic/SKILL.md"
+    },
+    "web cache deception \u2014 deep dive": {
+      "record_id": "aoss:web cache deception \u2014 deep dive",
+      "title": "Web Cache Deception \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "cache_poisoning_assessment",
+        "blind_sql_injection",
+        "cors_analysis",
+        "csrf_assessment",
+        "dom_xss",
+        "http_request_smuggling"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/cache-deception/SKILL.md"
+    },
+    "clickjacking \u2014 complete deep dive": {
+      "record_id": "aoss:clickjacking \u2014 complete deep dive",
+      "title": "Clickjacking \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05"
+      ],
+      "methodology_ids": [],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/clickjacking/SKILL.md"
+    },
+    "cors misconfiguration \u2014 complete deep dive": {
+      "record_id": "aoss:cors misconfiguration \u2014 complete deep dive",
+      "title": "CORS Misconfiguration \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "cors_analysis",
+        "misconfiguration_correlation",
+        "api_cors_configuration",
+        "kubernetes_config_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/cors/SKILL.md"
+    },
+    "csrf \u2014 complete deep dive": {
+      "record_id": "aoss:csrf \u2014 complete deep dive",
+      "title": "CSRF \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "csrf_assessment",
+        "oauth_security"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/csrf/SKILL.md"
+    },
+    "dom-based vulnerabilities \u2014 complete deep dive": {
+      "record_id": "aoss:dom-based vulnerabilities \u2014 complete deep dive",
+      "title": "DOM-based Vulnerabilities \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "dom_xss",
+        "sast_offline_js_ts_xss_ssrf_proto"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/dom-vulns/SKILL.md"
+    },
+    "essential skills \u2014 deep dive": {
+      "record_id": "aoss:essential skills \u2014 deep dive",
+      "title": "Essential Skills \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/essential-skills/SKILL.md"
+    },
+    "file upload vulnerabilities \u2014 deep dive": {
+      "record_id": "aoss:file upload vulnerabilities \u2014 deep dive",
+      "title": "File Upload Vulnerabilities \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "file_upload_security",
+        "masvs_platform_content_provider_injection",
+        "masvs_platform_webview_js_bridge"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/file-upload/SKILL.md"
+    },
+    "graphql api \u2014 deep dive": {
+      "record_id": "aoss:graphql api \u2014 deep dive",
+      "title": "GraphQL API \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "api_schema_analysis",
+        "api_schema_conformance_and_contract_fuzz",
+        "bola_idor",
+        "exposed_documentation_discovery",
+        "graphql_authorization",
+        "graphql_discovery"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/graphql-labs/SKILL.md"
+    },
+    "http host header attacks \u2014 deep dive": {
+      "record_id": "aoss:http host header attacks \u2014 deep dive",
+      "title": "HTTP Host Header Attacks \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "host_header_security",
+        "live_host_discovery",
+        "password_reset_security",
+        "virtual_host_discovery",
+        "http_request_smuggling",
+        "jwt_configuration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/host-header/SKILL.md"
+    },
+    "http request smuggling \u2014 complete deep dive": {
+      "record_id": "aoss:http request smuggling \u2014 complete deep dive",
+      "title": "HTTP Request Smuggling \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "http_request_smuggling",
+        "csrf_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/http-request-smuggling/SKILL.md"
+    },
+    "information disclosure \u2014 deep dive": {
+      "record_id": "aoss:information disclosure \u2014 deep dive",
+      "title": "Information Disclosure \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "info_disclosure",
+        "public_info_disclosure"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/info-disclosure/SKILL.md"
+    },
+    "insecure deserialization \u2014 complete deep dive": {
+      "record_id": "aoss:insecure deserialization \u2014 complete deep dive",
+      "title": "Insecure Deserialization \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "sast_offline_java_kotlin_android_sinks",
+        "sast_offline_python_injection_and_deser"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/insecure-deserialization/SKILL.md"
+    },
+    "jwt authentication \u2014 complete deep dive": {
+      "record_id": "aoss:jwt authentication \u2014 complete deep dive",
+      "title": "JWT Authentication \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "jwt_validation",
+        "session_expiration",
+        "graphql_authorization",
+        "jwt_configuration",
+        "mfa_configuration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/jwt-labs/SKILL.md"
+    },
+    "web llm attacks \u2014 deep dive": {
+      "record_id": "aoss:web llm attacks \u2014 deep dive",
+      "title": "Web LLM Attacks \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-15"
+      ],
+      "methodology_ids": [
+        "blind_sql_injection",
+        "cors_analysis",
+        "csrf_assessment",
+        "dom_xss",
+        "http_request_smuggling",
+        "reflected_xss"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/llm-attacks/SKILL.md"
+    },
+    "nosql injection \u2014 deep dive": {
+      "record_id": "aoss:nosql injection \u2014 deep dive",
+      "title": "NoSQL Injection \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "sast_offline_python_injection_and_deser",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/nosql-injection/SKILL.md"
+    },
+    "oauth authentication \u2014 deep dive": {
+      "record_id": "aoss:oauth authentication \u2014 deep dive",
+      "title": "OAuth Authentication \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "oauth_security",
+        "graphql_authorization",
+        "jwt_validation",
+        "masvs_auth_oauth_pkce_sessions",
+        "mfa_configuration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/oauth/SKILL.md"
+    },
+    "os command injection \u2014 complete deep dive": {
+      "record_id": "aoss:os command injection \u2014 complete deep dive",
+      "title": "OS Command Injection \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "command_injection_detection",
+        "sast_offline_python_injection_and_deser",
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/os-command-injection/SKILL.md"
+    },
+    "path traversal \u2014 complete deep dive": {
+      "record_id": "aoss:path traversal \u2014 complete deep dive",
+      "title": "Path Traversal \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "CTF-00",
+        "CTF-02"
+      ],
+      "methodology_ids": [
+        "file_upload_security",
+        "masvs_platform_content_provider_injection",
+        "path_traversal",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/path-traversal/SKILL.md"
+    },
+    "prototype pollution \u2014 complete deep dive": {
+      "record_id": "aoss:prototype pollution \u2014 complete deep dive",
+      "title": "Prototype Pollution \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "sast_offline_js_ts_xss_ssrf_proto"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/prototype-pollution/SKILL.md"
+    },
+    "race conditions \u2014 deep dive": {
+      "record_id": "aoss:race conditions \u2014 deep dive",
+      "title": "Race Conditions \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/race-conditions-labs/SKILL.md"
+    },
+    "sql injection \u2014 complete deep dive": {
+      "record_id": "aoss:sql injection \u2014 complete deep dive",
+      "title": "SQL Injection \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "sql_injection",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "sast_offline_python_injection_and_deser",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/sql-injection/SKILL.md"
+    },
+    "ssrf \u2014 complete deep dive": {
+      "record_id": "aoss:ssrf \u2014 complete deep dive",
+      "title": "SSRF \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "sast_offline_js_ts_xss_ssrf_proto",
+        "ssrf_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/ssrf/SKILL.md"
+    },
+    "server-side template injection \u2014 complete deep dive": {
+      "record_id": "aoss:server-side template injection \u2014 complete deep dive",
+      "title": "Server-Side Template Injection \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "template_injection_detection",
+        "local_file_inclusion",
+        "input_validation",
+        "masvs_auth_stepup_backend_enforcement",
+        "object_ownership_validation",
+        "privileged_endpoint_access"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/ssti/SKILL.md"
+    },
+    "web cache poisoning \u2014 complete deep dive": {
+      "record_id": "aoss:web cache poisoning \u2014 complete deep dive",
+      "title": "Web Cache Poisoning \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "cache_poisoning_assessment",
+        "blind_sql_injection",
+        "cors_analysis",
+        "csrf_assessment",
+        "dom_xss",
+        "http_request_smuggling"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/web-cache-poisoning/SKILL.md"
+    },
+    "websockets \u2014 deep dive": {
+      "record_id": "aoss:websockets \u2014 deep dive",
+      "title": "WebSockets \u2014 Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/websockets/SKILL.md"
+    },
+    "cross-site scripting (xss) \u2014 complete deep dive": {
+      "record_id": "aoss:cross-site scripting (xss) \u2014 complete deep dive",
+      "title": "Cross-Site Scripting (XSS) \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "reflected_xss",
+        "stored_xss",
+        "api_cors_configuration",
+        "cors_analysis",
+        "dom_xss",
+        "sast_offline_js_ts_xss_ssrf_proto"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/xss/SKILL.md"
+    },
+    "xxe injection \u2014 complete deep dive": {
+      "record_id": "aoss:xxe injection \u2014 complete deep dive",
+      "title": "XXE Injection \u2014 Complete Deep Dive",
+      "subdomain": "bug-hunting",
+      "category": "bug-hunting/deep-dive-labs",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "sast_offline_java_kotlin_android_sinks",
+        "sast_offline_python_injection_and_deser",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deep-dive-labs/xxe/SKILL.md"
+    },
+    "java-insecure-deserialization-ysoserial": {
+      "record_id": "aoss:java-insecure-deserialization-ysoserial",
+      "title": "Java Insecure Deserialization (`ysoserial`)",
+      "subdomain": "bug-hunting",
+      "category": "Deserialization",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "bug_bounty_report_formatting",
+        "sast_offline_java_kotlin_android_sinks",
+        "blind_sql_injection",
+        "cors_analysis",
+        "csrf_assessment",
+        "dom_xss"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deserialization/java-insecure-deserialization-ysoserial/SKILL.md"
+    },
+    "nodejs-deserialization-rce": {
+      "record_id": "aoss:nodejs-deserialization-rce",
+      "title": "Node.js Deserialization RCE (`node-serialize`)",
+      "subdomain": "bug-hunting",
+      "category": "Deserialization",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "sast_offline_java_kotlin_android_sinks",
+        "sast_offline_python_injection_and_deser"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/deserialization/nodejs-deserialization-rce/SKILL.md"
+    },
+    "2fa-multi-factor-bypass": {
+      "record_id": "aoss:2fa-multi-factor-bypass",
+      "title": "2FA / MFA Bypass",
+      "subdomain": "bug-hunting",
+      "category": "Logical Flaws",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-10"
+      ],
+      "methodology_ids": [
+        "auth_bypass_assessment",
+        "mfa_configuration",
+        "multi_account_authz_comparison",
+        "session_security",
+        "api_security",
+        "blind_sql_injection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/logic-flaws/2fa-bypass/SKILL.md"
+    },
+    "business-logic-bypass": {
+      "record_id": "aoss:business-logic-bypass",
+      "title": "Business Logic Flaws & Bypasses",
+      "subdomain": "bug-hunting",
+      "category": "Logic Flaws",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "price_manipulation_assessment",
+        "quantity_validation",
+        "race_condition_assessment",
+        "transaction_integrity",
+        "account_ownership_validation",
+        "approval_workflow_validation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/logic-flaws/business-logic-bypass/SKILL.md"
+    },
+    "oauth-state-parameter-abuse": {
+      "record_id": "aoss:oauth-state-parameter-abuse",
+      "title": "OAuth State Parameter Abuse",
+      "subdomain": "bug-hunting",
+      "category": "Logic Flaws",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "oauth_security",
+        "csrf_assessment",
+        "oauth_configuration",
+        "account_ownership_validation",
+        "duplicate_transaction_handling",
+        "payment_workflow_validation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/logic-flaws/oauth-state-parameter-abuse/SKILL.md"
+    },
+    "ai-pair-hunting-with-claude": {
+      "record_id": "aoss:ai-pair-hunting-with-claude",
+      "title": "AI Pair Hunting with Claude",
+      "subdomain": "bug-hunting",
+      "category": "Methodology",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09",
+        "AG-15"
+      ],
+      "methodology_ids": [
+        "mfa_configuration",
+        "output_encoding",
+        "masvs_code_aab_split_apk_consistency",
+        "masvs_code_android_dynamic_code_loading",
+        "masvs_code_android_signing_debuggable",
+        "masvs_platform_android_fileprovider_zipslip"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/methodology/ai-pair-hunting-with-claude/SKILL.md"
+    },
+    "ai-report-writing-guardrails": {
+      "record_id": "aoss:ai-report-writing-guardrails",
+      "title": "AI Report Writing Guardrails",
+      "subdomain": "bug-hunting",
+      "category": "Methodology",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-15"
+      ],
+      "methodology_ids": [
+        "bug_bounty_report_formatting",
+        "comprehensive_reporting",
+        "report_cwe_mapping",
+        "cors_analysis",
+        "ssrf_assessment"
+      ],
+      "cwe_ids": [
+        "CWE-352",
+        "CWE-639",
+        "CWE-79"
+      ],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/methodology/ai-report-writing-guardrails/SKILL.md"
+    },
+    "bug-bounty-workflow-funnel": {
+      "record_id": "aoss:bug-bounty-workflow-funnel",
+      "title": "Bug Bounty Workflow Funnel",
+      "subdomain": "bug-hunting",
+      "category": "Methodology",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-14"
+      ],
+      "methodology_ids": [
+        "bug_bounty_report_formatting",
+        "owasp_mapping_report",
+        "technical_findings_report",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/methodology/bug-bounty-workflow-funnel/SKILL.md"
+    },
+    "claude-skills-for-bug-bounty": {
+      "record_id": "aoss:claude-skills-for-bug-bounty",
+      "title": "Building Claude Skills for Bug Bounty Hunting",
+      "subdomain": "bug-hunting",
+      "category": "Methodology",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-15"
+      ],
+      "methodology_ids": [
+        "bug_bounty_report_formatting",
+        "masvs_code_aab_split_apk_consistency",
+        "masvs_code_android_dynamic_code_loading",
+        "masvs_code_android_signing_debuggable",
+        "mfa_configuration",
+        "sast_offline_ai_llm_prompt_and_agent_safety"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/methodology/claude-skills-for-bug-bounty/SKILL.md"
+    },
+    "hackerone-brain-mcp-server": {
+      "record_id": "aoss:hackerone-brain-mcp-server",
+      "title": "HackerOne Brain (H1 Brain) MCP Server",
+      "subdomain": "bug-hunting",
+      "category": "Methodology",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-15"
+      ],
+      "methodology_ids": [
+        "bug_bounty_report_formatting",
+        "masvs_platform_android_fileprovider_zipslip",
+        "masvs_platform_android_ipc_exported",
+        "masvs_platform_android_pending_intent_hijack",
+        "masvs_platform_android_tapjacking_overlay",
+        "masvs_platform_content_provider_injection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/methodology/hackerone-brain-mcp/SKILL.md"
+    },
+    "kaido-proxy-integration": {
+      "record_id": "aoss:kaido-proxy-integration",
+      "title": "Kaido (Caido) Proxy Integration Skill",
+      "subdomain": "bug-hunting",
+      "category": "Methodology",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "http_request_smuggling",
+        "config_infra_assessment",
+        "trust_boundary_analysis",
+        "api_schema_analysis",
+        "cors_analysis",
+        "csrf_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/methodology/kaido-proxy-integration/SKILL.md"
+    },
+    "remote-hunting-workflow": {
+      "record_id": "aoss:remote-hunting-workflow",
+      "title": "Remote Hunting Workflow",
+      "subdomain": "bug-hunting",
+      "category": "Methodology",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05",
+        "AG-14"
+      ],
+      "methodology_ids": [
+        "workflow_authorization",
+        "masvs_auth_oauth_pkce_sessions",
+        "masvs_network_mobile_grpc_graphql_ws"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Mobile-iOS-Testing",
+      "rel_path": "skills/bug-hunting/methodology/remote-hunting-workflow/SKILL.md"
+    },
+    "session-search-tool": {
+      "record_id": "aoss:session-search-tool",
+      "title": "Session Search Tool",
+      "subdomain": "bug-hunting",
+      "category": "Methodology",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "infra_dependency_review",
+        "masvs_auth_oauth_pkce_sessions",
+        "reflected_xss",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "session_expiration",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/methodology/session-search-tool/SKILL.md"
+    },
+    "zero-day-research-skill": {
+      "record_id": "aoss:zero-day-research-skill",
+      "title": "Zero Day Research Skill",
+      "subdomain": "bug-hunting",
+      "category": "Methodology",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09",
+        "CTF-00"
+      ],
+      "methodology_ids": [
+        "config_infra_assessment",
+        "cors_analysis",
+        "frontend_dependency_analysis",
+        "impact_validation",
+        "independent_verification",
+        "js_source_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/methodology/zero-day-research-skill/SKILL.md"
+    },
+    "web-application-recon-and-enumeration": {
+      "record_id": "aoss:web-application-recon-and-enumeration",
+      "title": "Web Application Recon & Enumeration",
+      "subdomain": "bug-hunting",
+      "category": "Recon & Enumeration",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "endpoint_discovery",
+        "active_subdomain_discovery",
+        "cloud_asset_discovery",
+        "path_traversal",
+        "subdomain_discovery",
+        "waf_identification"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1590",
+        "T1592",
+        "T1595"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/recon-enumeration/web-application-recon-and-enumeration/SKILL.md"
+    },
+    "semgrep-custom-rule-writing": {
+      "record_id": "aoss:semgrep-custom-rule-writing",
+      "title": "Semgrep Custom Rule Writing",
+      "subdomain": "bug-hunting",
+      "category": "Source Code Analysis",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "bug_bounty_report_formatting",
+        "cloud_config_review",
+        "container_config_assessment",
+        "coupon_discount_logic",
+        "frontend_dependency_analysis",
+        "js_source_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/source-code-analysis/semgrep-custom-rule-writing/SKILL.md"
+    },
+    "advanced-sql-injection-sqli": {
+      "record_id": "aoss:advanced-sql-injection-sqli",
+      "title": "Advanced SQL Injection (SQLi)",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "blind_sql_injection",
+        "owasp_mapping_report",
+        "owasp_top10",
+        "sql_injection",
+        "command_injection_detection",
+        "error_handling_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/advanced-sql-injection-sqli/SKILL.md"
+    },
+    "clickjacking-ui-redressing": {
+      "record_id": "aoss:clickjacking-ui-redressing",
+      "title": "Clickjacking (UI Redressing)",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "clickjacking_assessment",
+        "security_headers",
+        "output_encoding",
+        "blind_sql_injection",
+        "cors_analysis",
+        "csrf_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/clickjacking-ui-redressing/SKILL.md"
+    },
+    "command-injection-os-level": {
+      "record_id": "aoss:command-injection-os-level",
+      "title": "OS Command Injection",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "blind_sql_injection",
+        "command_injection_detection",
+        "sast_offline_python_injection_and_deser",
+        "sql_injection",
+        "template_injection_detection",
+        "bfla_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/command-injection-os-level/SKILL.md"
+    },
+    "cors-misconfiguration-exploitation": {
+      "record_id": "aoss:cors-misconfiguration-exploitation",
+      "title": "CORS Misconfiguration Exploitation",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "cors_analysis",
+        "api_cors_configuration",
+        "trust_boundary_analysis",
+        "csrf_assessment",
+        "dependency_inventory",
+        "excessive_data_exposure"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/cors-misconfiguration-exploitation/SKILL.md"
+    },
+    "csrf-token-bypass-techniques": {
+      "record_id": "aoss:csrf-token-bypass-techniques",
+      "title": "CSRF Token Bypass Techniques",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "csrf_assessment",
+        "session_security",
+        "bug_bounty_report_formatting",
+        "masvs_auth_oauth_pkce_sessions",
+        "blind_sql_injection",
+        "cors_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Mobile-iOS-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/csrf-token-bypass-techniques/SKILL.md"
+    },
+    "django-sql-injection": {
+      "record_id": "aoss:django-sql-injection",
+      "title": "Django SQL Injection",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09",
+        "AG-10"
+      ],
+      "methodology_ids": [
+        "blind_sql_injection",
+        "sql_injection",
+        "command_injection_detection",
+        "error_handling_assessment",
+        "masvs_platform_content_provider_injection",
+        "sast_offline_python_injection_and_deser"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/django-sql-injection/SKILL.md"
+    },
+    "dom-based-cross-site-scripting-xss": {
+      "record_id": "aoss:dom-based-cross-site-scripting-xss",
+      "title": "DOM-Based Cross-Site Scripting (XSS)",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "reflected_xss",
+        "stored_xss",
+        "dom_xss",
+        "owasp_mapping_report",
+        "owasp_top10",
+        "sast_offline_js_ts_xss_ssrf_proto"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/dom-based-cross-site-scripting-xss/SKILL.md"
+    },
+    "dom-based-xss": {
+      "record_id": "aoss:dom-based-xss",
+      "title": "DOM-Based XSS",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05",
+        "AG-15"
+      ],
+      "methodology_ids": [
+        "dom_xss",
+        "js_source_analysis",
+        "dom_security_analysis",
+        "frontend_dependency_analysis",
+        "postmessage_security",
+        "sast_offline_js_ts_xss_ssrf_proto"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/dom-based-xss/SKILL.md"
+    },
+    "host-header-injection-attacks": {
+      "record_id": "aoss:host-header-injection-attacks",
+      "title": "Host Header Injection Attacks",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "host_header_security",
+        "password_reset_security",
+        "cache_poisoning_assessment",
+        "virtual_host_discovery",
+        "blind_sql_injection",
+        "command_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/host-header-injection-attacks/SKILL.md"
+    },
+    "http-request-smuggling-desync": {
+      "record_id": "aoss:http-request-smuggling-desync",
+      "title": "HTTP Request Smuggling (Desync Attacks)",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "cache_poisoning_assessment",
+        "http_request_smuggling",
+        "csrf_assessment",
+        "service_configuration_assessment",
+        "service_version_identification",
+        "web_server_identification"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/http-request-smuggling-desync/SKILL.md"
+    },
+    "http-request-smuggling-te-te": {
+      "record_id": "aoss:http-request-smuggling-te-te",
+      "title": "HTTP Request Smuggling (TE.TE)",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "cache_poisoning_assessment",
+        "http_request_smuggling",
+        "csrf_assessment",
+        "service_configuration_assessment",
+        "service_version_identification",
+        "web_server_identification"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/http-request-smuggling-te-te/SKILL.md"
+    },
+    "idor-vulnerability-hunting": {
+      "record_id": "aoss:idor-vulnerability-hunting",
+      "title": "IDOR Vulnerability Hunting",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "bfla_assessment",
+        "bola_idor",
+        "cors_analysis",
+        "api_authorization",
+        "api_security",
+        "bug_bounty_report_formatting"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1530"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/idor-vulnerability-hunting/SKILL.md"
+    },
+    "javascript-prototype-pollution": {
+      "record_id": "aoss:javascript-prototype-pollution",
+      "title": "JavaScript Prototype Pollution",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "sast_offline_js_ts_xss_ssrf_proto",
+        "dom_xss",
+        "reflected_xss",
+        "stored_xss",
+        "blind_sql_injection",
+        "cors_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/javascript-prototype-pollution/SKILL.md"
+    },
+    "open-redirect-chaining-attacks": {
+      "record_id": "aoss:open-redirect-chaining-attacks",
+      "title": "Open Redirect & Chaining Attacks",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "open_redirect_assessment",
+        "oauth_configuration",
+        "ssrf_assessment",
+        "supply_chain_cve_mapping",
+        "api_security",
+        "blind_sql_injection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/open-redirect-chaining-attacks/SKILL.md"
+    },
+    "php-deserialization-rce": {
+      "record_id": "aoss:php-deserialization-rce",
+      "title": "PHP Deserialization to RCE",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09",
+        "CTF-00"
+      ],
+      "methodology_ids": [
+        "blind_sql_injection",
+        "command_injection_detection",
+        "sast_offline_python_injection_and_deser",
+        "sql_injection",
+        "template_injection_detection",
+        "bola_idor"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/php-deserialization-rce/SKILL.md"
+    },
+    "prototype-pollution-rce": {
+      "record_id": "aoss:prototype-pollution-rce",
+      "title": "Prototype Pollution to RCE (Node.js)",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "sast_offline_js_ts_xss_ssrf_proto",
+        "blind_sql_injection",
+        "cors_analysis",
+        "csrf_assessment",
+        "dom_xss",
+        "http_request_smuggling"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/prototype-pollution-rce/SKILL.md"
+    },
+    "race-condition-toctou-exploitation": {
+      "record_id": "aoss:race-condition-toctou-exploitation",
+      "title": "Race Condition (TOCTOU) Exploitation",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-14"
+      ],
+      "methodology_ids": [
+        "race_condition_assessment",
+        "account_ownership_validation",
+        "approval_workflow_validation",
+        "business_logic",
+        "coupon_discount_logic",
+        "duplicate_transaction_handling"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/race-condition-toctou-exploitation/SKILL.md"
+    },
+    "server-side-template-injection": {
+      "record_id": "aoss:server-side-template-injection",
+      "title": "Server-Side Template Injection (SSTI)",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "template_injection_detection",
+        "local_file_inclusion",
+        "input_validation",
+        "blind_sql_injection",
+        "bug_bounty_report_formatting",
+        "command_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/server-side-template-injection/SKILL.md"
+    },
+    "spring-boot-actuator-abuse": {
+      "record_id": "aoss:spring-boot-actuator-abuse",
+      "title": "Spring Boot Actuator Abuse",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09",
+        "AG-10"
+      ],
+      "methodology_ids": [
+        "info_disclosure",
+        "public_info_disclosure",
+        "web_server_identification",
+        "blind_sql_injection",
+        "cors_analysis",
+        "csrf_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/spring-boot-actuator-abuse/SKILL.md"
+    },
+    "sqli-manual-and-automated": {
+      "record_id": "aoss:sqli-manual-and-automated",
+      "title": "SQL Injection \u2014 Manual & Automated",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "blind_sql_injection",
+        "bug_bounty_report_formatting",
+        "sql_injection",
+        "auth_bypass_assessment",
+        "command_injection_detection",
+        "dependency_vuln_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1190"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/sqli-manual-and-automated/SKILL.md"
+    },
+    "ssrf-nextjs-server-actions": {
+      "record_id": "aoss:ssrf-nextjs-server-actions",
+      "title": "SSRF via Next.js Server Actions",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "input_validation",
+        "local_file_inclusion",
+        "service_version_identification",
+        "ssrf_assessment",
+        "technology_fingerprinting",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/ssrf-nextjs-server-actions/SKILL.md"
+    },
+    "ssrf-server-side-request-forgery": {
+      "record_id": "aoss:ssrf-server-side-request-forgery",
+      "title": "SSRF \u2014 Server-Side Request Forgery",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-09",
+        "AG-10"
+      ],
+      "methodology_ids": [
+        "privileged_endpoint_access",
+        "input_validation",
+        "local_file_inclusion",
+        "template_injection_detection",
+        "bug_bounty_report_formatting",
+        "cors_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1090",
+        "T1552.005"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/ssrf-server-side-request-forgery/SKILL.md"
+    },
+    "web-cache-poisoning-deception": {
+      "record_id": "aoss:web-cache-poisoning-deception",
+      "title": "Web Cache Poisoning",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-05",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "cache_poisoning_assessment",
+        "dom_xss",
+        "frontend_dependency_analysis",
+        "package_integrity_review",
+        "reflected_xss",
+        "stored_xss"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/web-cache-poisoning-deception/SKILL.md"
+    },
+    "websocket-hijacking-testing": {
+      "record_id": "aoss:websocket-hijacking-testing",
+      "title": "WebSocket Security and Hijacking",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "websocket_security",
+        "blind_sql_injection",
+        "dependency_inventory",
+        "owasp_mapping_report",
+        "api_cors_configuration",
+        "api_schema_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/websocket-hijacking-testing/SKILL.md"
+    },
+    "xss-reflected-stored-dom": {
+      "record_id": "aoss:xss-reflected-stored-dom",
+      "title": "XSS Detection and Exploitation",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "reflected_xss",
+        "stored_xss",
+        "dom_xss",
+        "sast_offline_js_ts_xss_ssrf_proto",
+        "blind_sql_injection",
+        "bug_bounty_report_formatting"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1059",
+        "T1059.007",
+        "T1189"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/xss-reflected-stored-dom/SKILL.md"
+    },
+    "xxe-xml-external-entity-injection": {
+      "record_id": "aoss:xxe-xml-external-entity-injection",
+      "title": "XML External Entity (XXE) Injection",
+      "subdomain": "bug-hunting",
+      "category": "Web Vulnerabilities",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-04",
+        "AG-06",
+        "AG-08",
+        "AG-12",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "xxe_detection",
+        "blind_sql_injection",
+        "command_injection_detection",
+        "cors_analysis",
+        "file_upload_security",
+        "info_disclosure"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/bug-hunting/web-vulnerabilities/xxe-xml-external-entity-injection/SKILL.md"
+    },
+    "buffer-overflow-stack": {
+      "record_id": "aoss:buffer-overflow-stack",
+      "title": "Buffer Overflow (Stack-Based)",
+      "subdomain": "exploit-development",
+      "category": "Exploit Development",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-09",
+        "CTF-02",
+        "CTF-03",
+        "CTF-00",
+        "AG-12"
+      ],
+      "methodology_ids": [],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/exploit-development/buffer-overflow-stack/SKILL.md"
+    },
+    "volatility-memory-forensics": {
+      "record_id": "aoss:volatility-memory-forensics",
+      "title": "Volatility Memory Forensics (RAM Analysis)",
+      "subdomain": "forensics-ir",
+      "category": "Memory Analysis",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-13",
+        "CTF-05",
+        "CTF-00",
+        "CTF-02",
+        "CTF-03",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "api_schema_analysis",
+        "blind_sql_injection",
+        "cors_analysis",
+        "masvs_platform_content_provider_injection",
+        "misconfiguration_correlation",
+        "sast_offline_ai_llm_prompt_and_agent_safety"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/forensics-ir/memory-analysis/volatility-memory-forensics/SKILL.md"
+    },
+    "macos-unified-log-analysis": {
+      "record_id": "aoss:macos-unified-log-analysis",
+      "title": "macOS Unified Log Analysis",
+      "subdomain": "incident-response",
+      "category": "Forensics",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-13",
+        "AG-14",
+        "AG-16",
+        "AG-07",
+        "AG-08",
+        "CTF-00"
+      ],
+      "methodology_ids": [
+        "exposed_service_correlation",
+        "api_schema_analysis",
+        "cors_analysis",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/incident-response/forensics/macos-unified-log-analysis/SKILL.md"
+    },
+    "sysmon-process-creation-analysis": {
+      "record_id": "aoss:sysmon-process-creation-analysis",
+      "title": "Sysmon Process Creation Analysis (Event ID 1)",
+      "subdomain": "incident-response",
+      "category": "Forensics",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-13",
+        "AG-14",
+        "AG-16",
+        "CTF-00",
+        "CTF-02",
+        "CTF-03"
+      ],
+      "methodology_ids": [
+        "api_schema_analysis",
+        "cors_analysis",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/incident-response/forensics/sysmon-process-creation-analysis/SKILL.md"
+    },
+    "windows-event-logs-analysis": {
+      "record_id": "aoss:windows-event-logs-analysis",
+      "title": "Windows Event Logs Analysis",
+      "subdomain": "incident-response",
+      "category": "Forensics",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-13",
+        "AG-14",
+        "AG-16",
+        "AG-08",
+        "AG-07",
+        "AG-03"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review",
+        "api_schema_analysis",
+        "cors_analysis",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/incident-response/forensics/windows-event-logs-analysis/SKILL.md"
+    },
+    "windows-prefetch-analysis": {
+      "record_id": "aoss:windows-prefetch-analysis",
+      "title": "Windows Prefetch Analysis",
+      "subdomain": "incident-response",
+      "category": "Forensics",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-13",
+        "AG-14",
+        "AG-16",
+        "CTF-00",
+        "CTF-02",
+        "CTF-03"
+      ],
+      "methodology_ids": [
+        "attack_path_correlation",
+        "evidence_collection",
+        "evidence_completeness",
+        "trust_boundary_analysis",
+        "vulnerability_chaining_analysis",
+        "api_schema_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/incident-response/forensics/windows-prefetch-analysis/SKILL.md"
+    },
+    "windows-registry-autorun-forensics": {
+      "record_id": "aoss:windows-registry-autorun-forensics",
+      "title": "Windows Registry Autorun Forensics",
+      "subdomain": "incident-response",
+      "category": "Forensics",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-13",
+        "AG-14",
+        "AG-16",
+        "CTF-00",
+        "CTF-02",
+        "CTF-03"
+      ],
+      "methodology_ids": [],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/incident-response/forensics/windows-registry-autorun-forensics/SKILL.md"
+    },
+    "windows-registry-forensics": {
+      "record_id": "aoss:windows-registry-forensics",
+      "title": "Windows Registry Forensics",
+      "subdomain": "incident-response",
+      "category": "Forensics",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-13",
+        "AG-14",
+        "AG-16",
+        "AG-03",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/incident-response/forensics/windows-registry-forensics/SKILL.md"
+    },
+    "zeek-conn-log-analysis": {
+      "record_id": "aoss:zeek-conn-log-analysis",
+      "title": "Zeek conn.log Analysis",
+      "subdomain": "incident-response",
+      "category": "Forensics",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-13",
+        "AG-14",
+        "AG-16",
+        "AG-03",
+        "AG-07",
+        "AG-09"
+      ],
+      "methodology_ids": [
+        "api_schema_analysis",
+        "cloud_config_review",
+        "cors_analysis",
+        "kubernetes_config_assessment",
+        "masvs_network_android_nsc_cleartext",
+        "masvs_network_ios_ats"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/incident-response/forensics/zeek-conn-log-analysis/SKILL.md"
+    },
+    "dynamic-malware-analysis": {
+      "record_id": "aoss:dynamic-malware-analysis",
+      "title": "Dynamic Malware Analysis",
+      "subdomain": "incident-response",
+      "category": "Malware Analysis",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-13",
+        "AG-14",
+        "AG-16",
+        "CTF-00",
+        "CTF-02",
+        "CTF-03"
+      ],
+      "methodology_ids": [
+        "api_schema_analysis",
+        "cors_analysis",
+        "masvs_code_android_dynamic_code_loading",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/incident-response/malware-analysis/dynamic-malware-analysis/SKILL.md"
+    },
+    "yara-rule-writing-malware": {
+      "record_id": "aoss:yara-rule-writing-malware",
+      "title": "YARA Rule Writing for Malware Detection",
+      "subdomain": "incident-response",
+      "category": "Threat Hunting",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-13",
+        "AG-14",
+        "AG-16",
+        "CTF-00",
+        "CTF-02",
+        "CTF-03"
+      ],
+      "methodology_ids": [
+        "api_schema_analysis",
+        "cloud_config_review",
+        "cors_analysis",
+        "kubernetes_config_assessment",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/incident-response/threat-hunting/yara-rule-writing-malware/SKILL.md"
+    },
+    "yara-rule-development": {
+      "record_id": "aoss:yara-rule-development",
+      "title": "YARA Rule Development for Malware Hunting",
+      "subdomain": "incident-response",
+      "category": "Threat Intelligence",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-13",
+        "AG-14",
+        "AG-16",
+        "AG-06",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "exposed_documentation_discovery",
+        "hidden_api_discovery",
+        "jwt_validation",
+        "masvs_code_android_signing_debuggable"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/incident-response/threat-intelligence/yara-rule-development/SKILL.md"
+    },
+    "portable-executable-analysis": {
+      "record_id": "aoss:portable-executable-analysis",
+      "title": "Portable Executable (PE) Analysis",
+      "subdomain": "malware-analysis",
+      "category": "Static Analysis",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-13",
+        "CTF-03",
+        "AG-06",
+        "AG-08",
+        "CTF-00",
+        "CTF-02"
+      ],
+      "methodology_ids": [
+        "cdn_identification",
+        "config_infra_assessment",
+        "api_cors_configuration",
+        "api_schema_analysis",
+        "cloud_config_review",
+        "cors_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/malware-analysis/static-analysis/portable-executable-analysis/SKILL.md"
+    },
+    "domain-and-asn-enumeration": {
+      "record_id": "aoss:domain-and-asn-enumeration",
+      "title": "Domain & ASN Enumeration",
+      "subdomain": "osint",
+      "category": "Corporate Infrastructure",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-02",
+        "AG-03",
+        "CTF-07",
+        "AG-05",
+        "AG-04",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "asn_hosting_intelligence",
+        "cdn_identification",
+        "certificate_transparency_analysis",
+        "dns_enumeration",
+        "domain_intelligence",
+        "subdomain_discovery"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/osint/corporate-infrastructure/domain-and-asn-enumeration/SKILL.md"
+    },
+    "ad-asreproast-attack": {
+      "record_id": "aoss:ad-asreproast-attack",
+      "title": "AS-REP Roasting Attack",
+      "subdomain": "penetration-testing",
+      "category": "Active Directory",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "bfla_assessment",
+        "cors_analysis",
+        "masvs_platform_webview_js_bridge"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/active-directory/ad-asreproast-attack/SKILL.md"
+    },
+    "ad-cs-esc1-abuse": {
+      "record_id": "aoss:ad-cs-esc1-abuse",
+      "title": "AD CS Abuse - ESC1 (Subject Alternative Name)",
+      "subdomain": "penetration-testing",
+      "category": "Active Directory",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "vulnerability_chaining_analysis",
+        "jwt_configuration",
+        "vertical_authz"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/active-directory/ad-cs-esc1-abuse/SKILL.md"
+    },
+    "ad-dcsync-attack": {
+      "record_id": "aoss:ad-dcsync-attack",
+      "title": "Active Directory DCSync Attack",
+      "subdomain": "penetration-testing",
+      "category": "Active Directory",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "vulnerability_chaining_analysis",
+        "privilege_boundary_analysis",
+        "misconfiguration_correlation",
+        "vertical_authz"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/active-directory/ad-dcsync-attack/SKILL.md"
+    },
+    "ad-pass-the-hash": {
+      "record_id": "aoss:ad-pass-the-hash",
+      "title": "Pass-the-Hash (PtH)",
+      "subdomain": "penetration-testing",
+      "category": "Active Directory",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review",
+        "api_security",
+        "bfla_assessment",
+        "cors_analysis",
+        "masvs_platform_webview_js_bridge"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1550"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/active-directory/ad-pass-the-hash/SKILL.md"
+    },
+    "kerberoasting-attack": {
+      "record_id": "aoss:kerberoasting-attack",
+      "title": "Kerberoasting Attack",
+      "subdomain": "penetration-testing",
+      "category": "Active Directory",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-05",
+        "AG-06"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "bfla_assessment",
+        "cors_analysis",
+        "masvs_platform_webview_js_bridge"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1558"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Mobile-iOS-Testing",
+      "rel_path": "skills/penetration-testing/active-directory/kerberoasting-attack/SKILL.md"
+    },
+    "zero-logon-exploitation": {
+      "record_id": "aoss:zero-logon-exploitation",
+      "title": "ZeroLogon Exploitation (CVE-2020-1472)",
+      "subdomain": "penetration-testing",
+      "category": "Active Directory",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "vulnerability_chaining_analysis",
+        "privilege_boundary_analysis",
+        "misconfiguration_correlation",
+        "vertical_authz"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/active-directory/zero-logon-exploitation/SKILL.md"
+    },
+    "aws-cognito-abuse": {
+      "record_id": "aoss:aws-cognito-abuse",
+      "title": "AWS Cognito Abuse",
+      "subdomain": "penetration-testing",
+      "category": "Cloud Security",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "cloud_dockerfile_root_and_supply_chain",
+        "cloud_terraform_iam_and_public_exposure",
+        "vulnerability_chaining_analysis",
+        "cloud_config_review",
+        "cloud_k8s_privileged_pod_capabilities",
+        "jwt_configuration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/cloud-security/aws-cognito-abuse/SKILL.md"
+    },
+    "aws-iam-privilege-escalation": {
+      "record_id": "aoss:aws-iam-privilege-escalation",
+      "title": "AWS IAM Privilege Escalation",
+      "subdomain": "penetration-testing",
+      "category": "Cloud Security",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "cloud_dockerfile_root_and_supply_chain",
+        "cloud_terraform_iam_and_public_exposure",
+        "vulnerability_chaining_analysis",
+        "cloud_config_review",
+        "cloud_k8s_privileged_pod_capabilities",
+        "cors_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1078.004"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/cloud-security/aws-iam-privilege-escalation/SKILL.md"
+    },
+    "aws-imdsv2-ssrf-bypass": {
+      "record_id": "aoss:aws-imdsv2-ssrf-bypass",
+      "title": "AWS IMDSv2 SSRF Bypass",
+      "subdomain": "penetration-testing",
+      "category": "Cloud Security",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-10",
+        "AG-11"
+      ],
+      "methodology_ids": [
+        "auth_bypass_assessment",
+        "cors_analysis",
+        "ssrf_assessment",
+        "api_security",
+        "bfla_assessment",
+        "blind_sql_injection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/cloud-security/aws-imdsv2-ssrf-bypass/SKILL.md"
+    },
+    "aws-metadata-ssrf": {
+      "record_id": "aoss:aws-metadata-ssrf",
+      "title": "AWS IMDS SSRF Exploitation",
+      "subdomain": "penetration-testing",
+      "category": "Cloud Security",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-10",
+        "AG-11"
+      ],
+      "methodology_ids": [
+        "cloud_terraform_iam_and_public_exposure",
+        "cloud_config_review",
+        "cloud_k8s_privileged_pod_capabilities",
+        "oauth_configuration",
+        "sast_offline_js_ts_xss_ssrf_proto",
+        "ssrf_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/cloud-security/aws-metadata-ssrf/SKILL.md"
+    },
+    "aws-metadata-ssrf-exploitation": {
+      "record_id": "aoss:aws-metadata-ssrf-exploitation",
+      "title": "AWS Metadata SSRF Exploitation (IMDS)",
+      "subdomain": "penetration-testing",
+      "category": "Cloud Security",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "cloud_dockerfile_root_and_supply_chain",
+        "cloud_terraform_iam_and_public_exposure",
+        "vulnerability_chaining_analysis",
+        "cloud_config_review",
+        "cloud_k8s_privileged_pod_capabilities",
+        "oauth_configuration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/cloud-security/aws-metadata-ssrf-exploitation/SKILL.md"
+    },
+    "azure-ad-illicit-consent-grant": {
+      "record_id": "aoss:azure-ad-illicit-consent-grant",
+      "title": "Azure AD Illicit Consent Grant Attack",
+      "subdomain": "penetration-testing",
+      "category": "Cloud Security",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "cloud_config_review",
+        "cloud_k8s_privileged_pod_capabilities",
+        "cloud_terraform_iam_and_public_exposure",
+        "masvs_auth_oauth_pkce_sessions",
+        "oauth_configuration"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/cloud-security/azure-ad-illicit-consent-grant/SKILL.md"
+    },
+    "azure-ad-lateral-movement": {
+      "record_id": "aoss:azure-ad-lateral-movement",
+      "title": "Microsoft Entra ID (Azure AD) Lateral Movement",
+      "subdomain": "penetration-testing",
+      "category": "Cloud Security",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-05",
+        "AG-06"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review",
+        "cloud_config_review",
+        "cloud_k8s_privileged_pod_capabilities",
+        "cloud_terraform_iam_and_public_exposure",
+        "masvs_platform_android_ipc_exported"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1078",
+        "T1098"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Mobile-iOS-Testing",
+      "rel_path": "skills/penetration-testing/cloud-security/azure-ad-lateral-movement/SKILL.md"
+    },
+    "azure-managed-identity-abuse": {
+      "record_id": "aoss:azure-managed-identity-abuse",
+      "title": "Azure Managed Identity Abuse",
+      "subdomain": "penetration-testing",
+      "category": "Cloud Security",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review",
+        "cloud_config_review",
+        "cloud_k8s_privileged_pod_capabilities",
+        "cloud_terraform_iam_and_public_exposure",
+        "jwt_configuration",
+        "jwt_validation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/cloud-security/azure-managed-identity-abuse/SKILL.md"
+    },
+    "kubernetes-rbac-exploitation": {
+      "record_id": "aoss:kubernetes-rbac-exploitation",
+      "title": "Kubernetes RBAC Exploitation",
+      "subdomain": "penetration-testing",
+      "category": "Cloud Security",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "cloud_k8s_privileged_pod_capabilities",
+        "cloud_dockerfile_root_and_supply_chain",
+        "vulnerability_chaining_analysis",
+        "cloud_config_review",
+        "cloud_terraform_iam_and_public_exposure",
+        "infra_dependency_review"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/cloud-security/kubernetes-rbac-exploitation/SKILL.md"
+    },
+    "ssrf-aws-metadata-abuse": {
+      "record_id": "aoss:ssrf-aws-metadata-abuse",
+      "title": "SSRF to AWS Metadata Abuse",
+      "subdomain": "penetration-testing",
+      "category": "Cloud Security",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-10",
+        "AG-11"
+      ],
+      "methodology_ids": [
+        "cloud_terraform_iam_and_public_exposure",
+        "cloud_config_review",
+        "cloud_k8s_privileged_pod_capabilities",
+        "jwt_configuration",
+        "oauth_configuration",
+        "sast_offline_js_ts_xss_ssrf_proto"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/penetration-testing/cloud-security/ssrf-aws-metadata-abuse/SKILL.md"
+    },
+    "aws-cloud-penetration-testing": {
+      "record_id": "aoss:aws-cloud-penetration-testing",
+      "title": "AWS Cloud Penetration Testing",
+      "subdomain": "penetration-testing",
+      "category": "Infrastructure",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "cloud_asset_discovery",
+        "cloud_config_review",
+        "cloud_dockerfile_root_and_supply_chain",
+        "cloud_storage_exposure",
+        "cloud_terraform_iam_and_public_exposure",
+        "infrastructure_secrets_exposure"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/infrastructure/aws-cloud-penetration-testing/SKILL.md"
+    },
+    "docker-container-escape": {
+      "record_id": "aoss:docker-container-escape",
+      "title": "Docker Container Escape",
+      "subdomain": "penetration-testing",
+      "category": "Infrastructure",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "cloud_k8s_privileged_pod_capabilities",
+        "infra_dependency_review",
+        "container_config_assessment",
+        "kubernetes_config_assessment",
+        "cloud_config_review",
+        "masvs_storage_ios_pasteboard_appgroups"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/infrastructure/docker-container-escape/SKILL.md"
+    },
+    "linux-privilege-escalation": {
+      "record_id": "aoss:linux-privilege-escalation",
+      "title": "Linux Privilege Escalation",
+      "subdomain": "penetration-testing",
+      "category": "Infrastructure",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "cloud_dockerfile_root_and_supply_chain",
+        "vulnerability_chaining_analysis",
+        "cloud_config_review",
+        "infra_dependency_review",
+        "jwt_configuration",
+        "kubernetes_config_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1053.003",
+        "T1068",
+        "T1548.001"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/infrastructure/linux-privilege-escalation/SKILL.md"
+    },
+    "windows-privilege-escalation": {
+      "record_id": "aoss:windows-privilege-escalation",
+      "title": "Windows Privilege Escalation",
+      "subdomain": "penetration-testing",
+      "category": "Infrastructure",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "vulnerability_chaining_analysis",
+        "exposed_service_correlation",
+        "identity_attack_surface_mapping",
+        "network_service_exposure",
+        "privilege_boundary_analysis",
+        "service_configuration_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1068",
+        "T1134",
+        "T1574.001"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/infrastructure/windows-privilege-escalation/SKILL.md"
+    },
+    "android-apk-reverse-engineering": {
+      "record_id": "aoss:android-apk-reverse-engineering",
+      "title": "Android APK Reverse Engineering",
+      "subdomain": "penetration-testing",
+      "category": "Mobile Security",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-05",
+        "AG-06"
+      ],
+      "methodology_ids": [
+        "masvs_code_android_signing_debuggable",
+        "masvs_code_aab_split_apk_consistency",
+        "masvs_code_android_dynamic_code_loading",
+        "masvs_code_sdk_dependency_cves",
+        "masvs_platform_android_fileprovider_zipslip",
+        "masvs_platform_android_ipc_exported"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Mobile-iOS-Testing",
+      "rel_path": "skills/penetration-testing/mobile/android-apk-reverse-engineering/SKILL.md"
+    },
+    "ios-application-hooking-frida": {
+      "record_id": "aoss:ios-application-hooking-frida",
+      "title": "iOS Application Hooking (Frida)",
+      "subdomain": "penetration-testing",
+      "category": "Mobile Security",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-05",
+        "AG-06"
+      ],
+      "methodology_ids": [
+        "command_injection_detection",
+        "info_disclosure",
+        "masvs_resilience_integrity_runtime_controls",
+        "remote_file_inclusion",
+        "template_injection_detection",
+        "waf_identification"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Mobile-iOS-Testing",
+      "rel_path": "skills/penetration-testing/mobile/ios-application-hooking-frida/SKILL.md"
+    },
+    "active-directory-asreproasting": {
+      "record_id": "aoss:active-directory-asreproasting",
+      "title": "Active Directory AS-REP Roasting",
+      "subdomain": "penetration-testing",
+      "category": "Network",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "firewall_config_assessment",
+        "ftp_security_config",
+        "port_configuration_assessment",
+        "port_service_assessment",
+        "api_security",
+        "bfla_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1558",
+        "T1558.004"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/network/active-directory-asreproasting/SKILL.md"
+    },
+    "active-directory-full-attack-chain": {
+      "record_id": "aoss:active-directory-full-attack-chain",
+      "title": "Active Directory \u2014 Full Attack Chain",
+      "subdomain": "penetration-testing",
+      "category": "Network",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review",
+        "certificate_validation",
+        "dependency_inventory",
+        "port_configuration_assessment",
+        "port_service_assessment",
+        "bfla_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1003",
+        "T1021",
+        "T1087",
+        "T1558"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/network/active-directory-full-attack-chain/SKILL.md"
+    },
+    "active-directory-kerberoasting": {
+      "record_id": "aoss:active-directory-kerberoasting",
+      "title": "Active Directory Kerberoasting",
+      "subdomain": "penetration-testing",
+      "category": "Network",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-05",
+        "AG-06"
+      ],
+      "methodology_ids": [
+        "port_configuration_assessment",
+        "port_service_assessment",
+        "vulnerability_chaining_analysis",
+        "cloud_config_review",
+        "kubernetes_config_assessment",
+        "masvs_network_android_nsc_cleartext"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1558.003"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Mobile-iOS-Testing",
+      "rel_path": "skills/penetration-testing/network/active-directory-kerberoasting/SKILL.md"
+    },
+    "bgp-hijacking-concepts": {
+      "record_id": "aoss:bgp-hijacking-concepts",
+      "title": "Border Gateway Protocol (BGP) Hijacking",
+      "subdomain": "penetration-testing",
+      "category": "Network",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "CTF-00",
+        "CTF-02"
+      ],
+      "methodology_ids": [
+        "ssh_configuration",
+        "certificate_validation",
+        "cloud_config_review",
+        "cloud_storage_exposure",
+        "config_infra_assessment",
+        "container_config_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/penetration-testing/network/bgp-hijacking-concepts/SKILL.md"
+    },
+    "ipv6-dns-takeover-mitm": {
+      "record_id": "aoss:ipv6-dns-takeover-mitm",
+      "title": "IPv6 DNS Takeover (mitm6)",
+      "subdomain": "penetration-testing",
+      "category": "Network Security",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "active_subdomain_discovery",
+        "dns_security",
+        "port_configuration_assessment",
+        "port_service_assessment",
+        "smtp_security_config",
+        "cloud_config_review"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/network/ipv6-dns-takeover-mitm/SKILL.md"
+    },
+    "ipv6-dns-takeover-mitm6": {
+      "record_id": "aoss:ipv6-dns-takeover-mitm6",
+      "title": "IPv6 DNS Takeover via mitm6",
+      "subdomain": "penetration-testing",
+      "category": "Network",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "active_subdomain_discovery",
+        "dns_security",
+        "port_configuration_assessment",
+        "port_service_assessment",
+        "smtp_security_config",
+        "cloud_config_review"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/network/ipv6-dns-takeover-mitm6/SKILL.md"
+    },
+    "nmap-advanced-network-scanning": {
+      "record_id": "aoss:nmap-advanced-network-scanning",
+      "title": "Nmap Advanced Network Scanning",
+      "subdomain": "penetration-testing",
+      "category": "Network",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "port_service_assessment",
+        "network_service_exposure",
+        "port_configuration_assessment",
+        "service_configuration_assessment",
+        "cloud_config_review",
+        "kubernetes_config_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1046",
+        "T1595.001"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/network/nmap-advanced-network-scanning/SKILL.md"
+    },
+    "ntlm-relay-smb-signing-bypass": {
+      "record_id": "aoss:ntlm-relay-smb-signing-bypass",
+      "title": "NTLM Relay & SMB Signing Bypass Architecture",
+      "subdomain": "penetration-testing",
+      "category": "Network Security",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review",
+        "port_configuration_assessment",
+        "port_service_assessment",
+        "smtp_security_config",
+        "cloud_config_review",
+        "kubernetes_config_assessment"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/penetration-testing/network/ntlm-relay-smb-signing-bypass/SKILL.md"
+    },
+    "smtp-open-relay-abuse": {
+      "record_id": "aoss:smtp-open-relay-abuse",
+      "title": "SMTP Open Relay Abuse",
+      "subdomain": "penetration-testing",
+      "category": "Network",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "smtp_security_config",
+        "cloud_config_review",
+        "jwt_configuration",
+        "kubernetes_config_assessment",
+        "masvs_network_android_nsc_cleartext",
+        "masvs_network_ios_ats"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/network/smtp-open-relay-abuse/SKILL.md"
+    },
+    "vlan-hopping-and-trunking": {
+      "record_id": "aoss:vlan-hopping-and-trunking",
+      "title": "VLAN Hopping & Trunking Attacks",
+      "subdomain": "penetration-testing",
+      "category": "Network",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-06",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review",
+        "cloud_config_review",
+        "kubernetes_config_assessment",
+        "masvs_network_android_nsc_cleartext",
+        "masvs_network_ios_ats",
+        "masvs_network_mobile_grpc_graphql_ws"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/network/vlan-hopping-and-trunking/SKILL.md"
+    },
+    "vlan-hopping-attacks": {
+      "record_id": "aoss:vlan-hopping-attacks",
+      "title": "VLAN Hopping Attacks",
+      "subdomain": "penetration-testing",
+      "category": "Network",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review",
+        "cloud_config_review",
+        "kubernetes_config_assessment",
+        "masvs_network_android_nsc_cleartext",
+        "masvs_network_ios_ats",
+        "masvs_network_mobile_grpc_graphql_ws"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/network/vlan-hopping-attacks/SKILL.md"
+    },
+    "dll-hijacking-privesc": {
+      "record_id": "aoss:dll-hijacking-privesc",
+      "title": "DLL Hijacking for Privilege Escalation",
+      "subdomain": "penetration-testing",
+      "category": "Privilege Escalation",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "vulnerability_chaining_analysis",
+        "cloud_config_review",
+        "infra_dependency_review",
+        "kubernetes_config_assessment",
+        "masvs_storage_android_local",
+        "vertical_authz"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1574"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/privilege-escalation/dll-hijacking-privesc/SKILL.md"
+    },
+    "docker-daemon-privesc": {
+      "record_id": "aoss:docker-daemon-privesc",
+      "title": "Docker Daemon Privilege Escalation",
+      "subdomain": "penetration-testing",
+      "category": "Privilege Escalation",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "container_config_assessment",
+        "container_image_vulnerabilities",
+        "infra_dependency_review",
+        "vulnerability_chaining_analysis",
+        "cloud_config_review",
+        "cloud_k8s_privileged_pod_capabilities"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/privilege-escalation/docker-daemon-privesc/SKILL.md"
+    },
+    "linux-capabilities-privesc": {
+      "record_id": "aoss:linux-capabilities-privesc",
+      "title": "Linux Capabilities Privilege Escalation",
+      "subdomain": "penetration-testing",
+      "category": "Privilege Escalation",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-08",
+        "AG-07"
+      ],
+      "methodology_ids": [
+        "vulnerability_chaining_analysis",
+        "cloud_config_review",
+        "cloud_k8s_privileged_pod_capabilities",
+        "infra_dependency_review",
+        "kubernetes_config_assessment",
+        "masvs_storage_android_local"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/privilege-escalation/linux-capabilities-privesc/SKILL.md"
+    },
+    "burp-suite-advanced-methodology": {
+      "record_id": "aoss:burp-suite-advanced-methodology",
+      "title": "Burp Suite Advanced Methodology",
+      "subdomain": "penetration-testing",
+      "category": "Web Application",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "http_request_smuggling",
+        "blind_sql_injection",
+        "bug_bounty_report_formatting",
+        "cache_poisoning_assessment",
+        "clickjacking_assessment",
+        "command_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/web-application/burp-suite-advanced-methodology/SKILL.md"
+    },
+    "http-request-smuggling": {
+      "record_id": "aoss:http-request-smuggling",
+      "title": "HTTP Request Smuggling (Desync Attacks)",
+      "subdomain": "penetration-testing",
+      "category": "Web Vulnerabilities",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "http_request_smuggling",
+        "cache_poisoning_assessment",
+        "config_infra_assessment",
+        "csrf_assessment",
+        "service_configuration_assessment",
+        "service_version_identification"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/penetration-testing/web-vulnerabilities/http-request-smuggling/SKILL.md"
+    },
+    "rogue-access-point-evil-twin": {
+      "record_id": "aoss:rogue-access-point-evil-twin",
+      "title": "Rogue Access Point (Evil Twin)",
+      "subdomain": "penetration-testing",
+      "category": "Wireless",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12",
+        "AG-07",
+        "AG-08"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "bfla_assessment",
+        "cors_analysis",
+        "masvs_platform_webview_js_bridge"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/wireless/rogue-access-point-evil-twin/SKILL.md"
+    },
+    "wifi-penetration-testing": {
+      "record_id": "aoss:wifi-penetration-testing",
+      "title": "WiFi Penetration Testing",
+      "subdomain": "penetration-testing",
+      "category": "Wireless & IoT",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-04",
+        "AG-09",
+        "AG-12"
+      ],
+      "methodology_ids": [],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/penetration-testing/wireless-iot/wifi-penetration-testing/SKILL.md"
+    },
+    "shodan-dorking": {
+      "record_id": "aoss:shodan-dorking",
+      "title": "Shodan Dorking",
+      "subdomain": "reconnaissance",
+      "category": "Hunting",
+      "difficulty": "beginner",
+      "specialists": [
+        "AG-02",
+        "AG-03",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "cloud_asset_discovery",
+        "endpoint_discovery",
+        "subdomain_discovery",
+        "active_subdomain_discovery",
+        "certificate_transparency_analysis",
+        "exposed_documentation_discovery"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/reconnaissance/hunting/shodan-dorking/SKILL.md"
+    },
+    "cobalt-strike-beacon-operations": {
+      "record_id": "aoss:cobalt-strike-beacon-operations",
+      "title": "Cobalt Strike Beacon Operations",
+      "subdomain": "red-teaming",
+      "category": "C2 Frameworks",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "attack_path_correlation",
+        "business_impact_analysis",
+        "exposed_service_correlation",
+        "external_attack_surface_mapping",
+        "identity_attack_surface_mapping",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1055",
+        "T1059.003",
+        "T1071.001"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/c2-frameworks/cobalt-strike-beacon-operations/SKILL.md"
+    },
+    "cobalt-strike-malleable-c2": {
+      "record_id": "aoss:cobalt-strike-malleable-c2",
+      "title": "Cobalt Strike Malleable C2 Profiles",
+      "subdomain": "red-teaming",
+      "category": "Evasion",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/command-and-control/cobalt-strike-malleable-c2/SKILL.md"
+    },
+    "active-directory-dcsync-attack": {
+      "record_id": "aoss:active-directory-dcsync-attack",
+      "title": "Active Directory DCSync Attack",
+      "subdomain": "red-teaming",
+      "category": "Credential Access",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-08",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "bfla_assessment",
+        "cors_analysis",
+        "masvs_platform_webview_js_bridge",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1003"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/credential-access/active-directory-dcsync-attack/SKILL.md"
+    },
+    "kerberoasting-active-directory": {
+      "record_id": "aoss:kerberoasting-active-directory",
+      "title": "Kerberoasting Active Directory",
+      "subdomain": "red-teaming",
+      "category": "Credential Access",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-05",
+        "AG-06"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "bfla_assessment",
+        "cors_analysis",
+        "masvs_platform_webview_js_bridge",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1558"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Mobile-iOS-Testing",
+      "rel_path": "skills/red-teaming/credential-access/kerberoasting-active-directory/SKILL.md"
+    },
+    "amsi-bypass": {
+      "record_id": "aoss:amsi-bypass",
+      "title": "AMSI Bypass",
+      "subdomain": "red-teaming",
+      "category": "Evasion",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/evasion/amsi-bypass/SKILL.md"
+    },
+    "av-edr-evasion-techniques": {
+      "record_id": "aoss:av-edr-evasion-techniques",
+      "title": "AV/EDR Evasion Techniques",
+      "subdomain": "red-teaming",
+      "category": "Evasion",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "attack_path_correlation",
+        "business_impact_analysis",
+        "exposed_service_correlation",
+        "external_attack_surface_mapping",
+        "identity_attack_surface_mapping",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1027",
+        "T1055",
+        "T1218",
+        "T1562.001"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/evasion/av-edr-evasion-techniques/SKILL.md"
+    },
+    "process-hollowing": {
+      "record_id": "aoss:process-hollowing",
+      "title": "Process Hollowing",
+      "subdomain": "red-teaming",
+      "category": "Evasion",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "blind_sql_injection",
+        "masvs_platform_content_provider_injection",
+        "misconfiguration_correlation",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "sast_offline_python_injection_and_deser",
+        "template_injection_detection"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1055"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/evasion/process-hollowing/SKILL.md"
+    },
+    "wmi-execution": {
+      "record_id": "aoss:wmi-execution",
+      "title": "Windows Management Instrumentation (WMI) Execution",
+      "subdomain": "red-teaming",
+      "category": "Execution",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "CTF-00",
+        "CTF-02"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review",
+        "misconfiguration_correlation",
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1047"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/red-teaming/execution/wmi-execution/SKILL.md"
+    },
+    "phishing-and-social-engineering-campaigns": {
+      "record_id": "aoss:phishing-and-social-engineering-campaigns",
+      "title": "Phishing & Social Engineering Campaigns",
+      "subdomain": "red-teaming",
+      "category": "Initial Access",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "attack_path_correlation",
+        "business_impact_analysis",
+        "exposed_service_correlation",
+        "external_attack_surface_mapping",
+        "identity_attack_surface_mapping",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1566",
+        "T1566.001",
+        "T1566.002",
+        "T1598"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/initial-access/phishing-and-social-engineering-campaigns/SKILL.md"
+    },
+    "phishing-payload-generation": {
+      "record_id": "aoss:phishing-payload-generation",
+      "title": "Phishing Payload Generation",
+      "subdomain": "red-teaming",
+      "category": "Initial Access",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-04",
+        "AG-15"
+      ],
+      "methodology_ids": [
+        "api_security",
+        "bfla_assessment",
+        "cors_analysis",
+        "http_request_smuggling",
+        "masvs_platform_webview_js_bridge",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1204.002",
+        "T1566",
+        "T1566.001"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/initial-access/phishing-payload-generation/SKILL.md"
+    },
+    "pass-the-hash-and-ticket": {
+      "record_id": "aoss:pass-the-hash-and-ticket",
+      "title": "Pass the Hash (PtH) and Pass the Ticket (PtT)",
+      "subdomain": "red-teaming",
+      "category": "Lateral Movement",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-08",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "attack_path_correlation",
+        "business_impact_analysis",
+        "exposed_service_correlation",
+        "external_attack_surface_mapping",
+        "identity_attack_surface_mapping",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1550",
+        "T1550.002",
+        "T1550.003"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/lateral-movement/pass-the-hash-and-ticket/SKILL.md"
+    },
+    "psexec-lateral-movement": {
+      "record_id": "aoss:psexec-lateral-movement",
+      "title": "Lateral Movement via PsExec",
+      "subdomain": "red-teaming",
+      "category": "Lateral Movement",
+      "difficulty": "intermediate",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "network_segmentation_review",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/lateral-movement/psexec-lateral-movement/SKILL.md"
+    },
+    "certutil-download-execution": {
+      "record_id": "aoss:certutil-download-execution",
+      "title": "Payload Download and Decoding via Certutil",
+      "subdomain": "red-teaming",
+      "category": "Living off the Land",
+      "difficulty": "basic",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "CTF-00",
+        "CTF-02"
+      ],
+      "methodology_ids": [
+        "sast_offline_ai_llm_prompt_and_agent_safety",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1105"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/red-teaming/living-off-the-land/certutil-download-execution/SKILL.md"
+    },
+    "active-directory-golden-ticket": {
+      "record_id": "aoss:active-directory-golden-ticket",
+      "title": "Active Directory Persistence: Golden Ticket",
+      "subdomain": "red-teaming",
+      "category": "Persistence",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-08",
+        "AG-05"
+      ],
+      "methodology_ids": [
+        "privilege_boundary_analysis",
+        "attack_path_correlation",
+        "business_impact_analysis",
+        "exposed_service_correlation",
+        "external_attack_surface_mapping",
+        "identity_attack_surface_mapping"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1558",
+        "T1558.001"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/persistence/active-directory-golden-ticket/SKILL.md"
+    },
+    "wmi-event-subscription": {
+      "record_id": "aoss:wmi-event-subscription",
+      "title": "WMI Event Subscription \u2014 CONSOLIDATED",
+      "subdomain": "red-teaming",
+      "category": "Persistence",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-12"
+      ],
+      "methodology_ids": [],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1546"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/persistence/wmi-event-subscription/SKILL.md"
+    },
+    "wmi-event-subscription-persistence": {
+      "record_id": "aoss:wmi-event-subscription-persistence",
+      "title": "WMI Event Subscription Persistence \u2014 CONSOLIDATED",
+      "subdomain": "red-teaming",
+      "category": "Persistence",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-12"
+      ],
+      "methodology_ids": [],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1546"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/persistence/wmi-event-subscription-persistence/SKILL.md"
+    },
+    "wmi-event-subscriptions": {
+      "record_id": "aoss:wmi-event-subscriptions",
+      "title": "WMI Event Subscriptions (Persistence)",
+      "subdomain": "red-teaming",
+      "category": "Persistence",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "CTF-00",
+        "CTF-02"
+      ],
+      "methodology_ids": [
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1546",
+        "T1546.003"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/red-teaming/persistence/wmi-event-subscriptions/SKILL.md"
+    },
+    "cve-2023-36884-office-rce": {
+      "record_id": "aoss:cve-2023-36884-office-rce",
+      "title": "Exploiting CVE-2023-36884 (Office RCE)",
+      "subdomain": "red-teaming",
+      "category": "Phishing",
+      "difficulty": "expert",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-08",
+        "AG-04"
+      ],
+      "methodology_ids": [
+        "infra_ssh_kex_terrapin_crypto_audit",
+        "misconfiguration_correlation",
+        "vulnerability_chaining_analysis"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/phishing/cve-2023-36884-office-rce/SKILL.md"
+    },
+    "data-exfiltration-techniques": {
+      "record_id": "aoss:data-exfiltration-techniques",
+      "title": "Data Exfiltration Techniques",
+      "subdomain": "red-teaming",
+      "category": "Post-Exploitation",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-10",
+        "AG-11"
+      ],
+      "methodology_ids": [
+        "attack_path_correlation",
+        "business_impact_analysis",
+        "exposed_service_correlation",
+        "external_attack_surface_mapping",
+        "identity_attack_surface_mapping",
+        "misconfiguration_correlation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [],
+      "mitre_atlas_ids": [],
+      "report_category": "CTF-Findings",
+      "rel_path": "skills/red-teaming/post-exploitation/data-exfiltration-techniques/SKILL.md"
+    },
+    "windows-token-impersonation": {
+      "record_id": "aoss:windows-token-impersonation",
+      "title": "Windows Token Impersonation",
+      "subdomain": "red-teaming",
+      "category": "Privilege Escalation",
+      "difficulty": "advanced",
+      "specialists": [
+        "AG-03",
+        "AG-07",
+        "AG-09",
+        "AG-14",
+        "AG-08",
+        "AG-12"
+      ],
+      "methodology_ids": [
+        "vulnerability_chaining_analysis",
+        "identity_attack_surface_mapping",
+        "privilege_boundary_analysis",
+        "csrf_assessment",
+        "jwt_configuration",
+        "jwt_validation"
+      ],
+      "cwe_ids": [],
+      "mitre_attack_ids": [
+        "T1134"
+      ],
+      "mitre_atlas_ids": [],
+      "report_category": "Web-Testing",
+      "rel_path": "skills/red-teaming/privilege-escalation/windows-token-impersonation/SKILL.md"
+    }
+  }
+}

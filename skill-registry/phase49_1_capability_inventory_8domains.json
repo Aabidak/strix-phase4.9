@@ -1,0 +1,283 @@
+{
+  "1_methodologies": {
+    "executable_active_or_passive": 180,
+    "reference_only_standards_mapped": 24,
+    "total_mapped_in_12_standards_kb": 204,
+    "handler_classifications": {
+      "ACTIVE_SECURITY_TEST": 3,
+      "CONFIGURATION_AUDIT": 20,
+      "PASSIVE_ANALYSIS": 10,
+      "REPORTING_ONLY": 4,
+      "STATIC_ANALYSIS": 8,
+      "SURFACE_DISCOVERY": 12
+    },
+    "broken_or_unmapped_count": 0
+  },
+  "2_ttp_records": {
+    "mitre_attack_records": 706,
+    "mitre_capec_records": 615,
+    "mitre_atlas_records": 278,
+    "defensive_methodology_ttp_bindings": 204,
+    "autonomous_attack_chain_conversion_permitted": false,
+    "disposition": "ACTIVE_DEFENSIVE_THREAT_MODELING_AND_COVERAGE_ONLY"
+  },
+  "3_specialist_agents": {
+    "total_registered_specialists": 62,
+    "team_leads": 16,
+    "leaf_subagents": 46,
+    "mapped_with_capabilities_and_tools": 62,
+    "unmapped_or_broken": 0,
+    "section18_instruction_integrated_count": 62,
+    "dispositions": {
+      "ACTIVE_ON_DEMAND_BY_TARGET_SURFACE": 62,
+      "BROKEN_INTEGRATION": 0
+    }
+  },
+  "4_cli_tools": {
+    "total_registered_cli_tools": 81,
+    "installed_count": 73,
+    "status_counts": {
+      "DEPRECATED": 6,
+      "DISABLED_BY_POLICY": 1,
+      "INSTALLED": 64,
+      "MISSING": 7,
+      "REQUIRES_API_KEY": 2,
+      "REQUIRES_PRIVILEGE": 1
+    },
+    "tools_by_disposition": {
+      "DEPRECATED": [
+        "assetfinder",
+        "joomscan",
+        "subjack",
+        "waybackurls",
+        "wfuzz",
+        "xsstrike"
+      ],
+      "DISABLED_BY_POLICY": [
+        "gitdumper"
+      ],
+      "INSTALLED": [
+        "alterx",
+        "amass",
+        "anew",
+        "arjun",
+        "bandit",
+        "commix",
+        "crlfuzz",
+        "curl",
+        "dalfox",
+        "dirsearch",
+        "dnsrecon",
+        "dnsx",
+        "feroxbuster",
+        "ffuf",
+        "findomain",
+        "gau",
+        "gf",
+        "gitleaks",
+        "gitxray",
+        "gobuster",
+        "gospider",
+        "grpcurl",
+        "grype",
+        "hakrawler",
+        "httpie",
+        "httpx",
+        "interactsh",
+        "jq",
+        "jwt_tool",
+        "katana",
+        "kiterunner",
+        "mitmdump",
+        "naabu",
+        "nikto",
+        "nmap",
+        "nuclei",
+        "osv_scanner",
+        "paramspider",
+        "puredns",
+        "python3",
+        "qsreplace",
+        "ripgrep",
+        "s3scanner",
+        "schemathesis",
+        "searchsploit",
+        "seclists",
+        "semgrep",
+        "sploitscan",
+        "sqlmap",
+        "sstimap",
+        "subfinder",
+        "testssl",
+        "tinja",
+        "tmux",
+        "trivy",
+        "trufflehog",
+        "unfurl",
+        "urlfinder",
+        "uro",
+        "wafw00f",
+        "wapiti",
+        "whatweb",
+        "wpscan",
+        "xnlinkfinder"
+      ],
+      "MISSING": [
+        "corscanner",
+        "dumpsterdiver",
+        "githound",
+        "graphql_cop",
+        "inql",
+        "linkfinder",
+        "secretfinder"
+      ],
+      "REQUIRES_API_KEY": [
+        "chaos",
+        "notify"
+      ],
+      "REQUIRES_PRIVILEGE": [
+        "masscan"
+      ]
+    },
+    "kb_20_field_enriched_count": 81,
+    "tools_requiring_review": []
+  },
+  "5_mcp_tools": {
+    "total_public_mcp_tools": 26,
+    "vapt_active_public_mcp_tools": 22,
+    "ctf_mode_scoped_public_mcp_tools": 4,
+    "private_internal_advisory_handlers": 3,
+    "servers": {
+      "mcp_live_intel_server": {
+        "public_tools": [
+          "strix_get_domain_intelligence",
+          "strix_investigate_finding",
+          "strix_coordinate_specialist_work",
+          "strix_check_methodology_coverage",
+          "strix_reason_attack_surface",
+          "strix_get_specialist_dispatch_plan",
+          "strix_get_specialist_context",
+          "strix_manage_attack_chains",
+          "strix_verify_finding_independently",
+          "strix_manage_endpoint_inventory",
+          "strix_check_budget_and_depth"
+        ],
+        "private_advisory_handlers": [],
+        "disposition": "ACTIVE_VAPT_AND_BOUNTY_RUNTIME"
+      },
+      "mcp_kb_server": {
+        "public_tools": [
+          "strix_kb_search",
+          "strix_kb_lookup_id",
+          "strix_route_skills",
+          "strix_methodology_lookup",
+          "strix_vrt_lookup",
+          "strix_cve_lookup",
+          "strix_dual_kb_query"
+        ],
+        "private_advisory_handlers": [],
+        "disposition": "ACTIVE_VAPT_AND_BOUNTY_RUNTIME"
+      },
+      "mcp_tool_intel_server": {
+        "public_tools": [
+          "strix_kali_tools_discover",
+          "strix_select_tools",
+          "strix_plan_finding_investigation",
+          "strix_check_missing_tools"
+        ],
+        "private_advisory_handlers": [
+          "strix_optimize_tool_parameters",
+          "strix_classify_tool_error",
+          "strix_tool_effectiveness_summary"
+        ],
+        "disposition": "ACTIVE_VAPT_RUNTIME_PLUS_3_INTENTIONALLY_PRIVATE_INTERNAL_ADVISORY_HANDLERS"
+      },
+      "mcp_ctf_server": {
+        "public_tools": [
+          "ctf_status",
+          "ctf_discover_tools",
+          "ctf_query_knowledge",
+          "ctf_solve_challenge"
+        ],
+        "private_advisory_handlers": [],
+        "disposition": "LEGITIMATE_MODE_SCOPED_CTF_ONLY_NOT_LOADED_IN_VAPT"
+      }
+    }
+  },
+  "6_skills": {
+    "installed_markdown_skills": 139,
+    "registered_skills_in_registry_json": 139,
+    "enabled_skills": 139,
+    "indexed_anthropic_and_burpai_reference_records": 826,
+    "disposition": "ACTIVE_CONTEXT_ROUTED_ON_DEMAND_NEVER_FORCE_LOADED"
+  },
+  "7_knowledge_base_records": {
+    "strix_kb_curated_docs": 9425,
+    "strix_kb_by_kind": {
+      "anthropic_cybersec_skill": 819,
+      "anthropic_security_review": 5,
+      "bug_bounty_methodology": 6,
+      "bugcrowd_vrt": 438,
+      "cloudflare_security_audit": 16,
+      "mitre_atlas": 278,
+      "mitre_attack": 706,
+      "mitre_capec": 615,
+      "mitre_cwe": 984,
+      "nuclei_template": 2458,
+      "owasp_api": 23,
+      "owasp_asvs": 49,
+      "owasp_cheatsheet": 143,
+      "owasp_llm_top10": 10,
+      "owasp_pytm_threat": 115,
+      "owasp_threat_model": 14,
+      "owasp_wstg": 186,
+      "redhat_prodsec_skill": 187,
+      "semgrep_rule": 1373,
+      "strix_skill": 139,
+      "threat_model_catalog": 5,
+      "trailofbits_reference": 757,
+      "trailofbits_skill": 99
+    },
+    "dual_kb_records": 38220,
+    "dual_kb_relationships": 193820,
+    "bugcrowd_vrt_memory_records": 581,
+    "offline_cve_osv_cache_records": 16,
+    "phase49_1_tool_kb_records": 81,
+    "phase49_1_standards_methodology_records": 204
+  },
+  "8_model_router_slots": {
+    "reachable": true,
+    "active_model": "groq-k2/openai/gpt-oss-120b",
+    "total_configured_slots": 125,
+    "state_summary": {
+      "READY": 67,
+      "UNVERIFIED": 5,
+      "STANDBY": 31,
+      "QUARANTINED": 12,
+      "COOLDOWN": 10
+    },
+    "availability_13_counts": {
+      "configured": 125,
+      "enabled": 113,
+      "ready_for_selection": 103,
+      "historically_successful": 59,
+      "availability_unknown": 36,
+      "temporarily_rate_limited": 13,
+      "cooling_down": 10,
+      "authentication_failure": 0,
+      "invalid_model_identifier": 4,
+      "deprecated_configuration": 1,
+      "credit_exhausted": 7,
+      "disabled": 0,
+      "standby": 91
+    },
+    "quarantined_slots_count": 12,
+    "quarantined_causes": [
+      "exhausted_account_credits_http_402",
+      "provider_account_scoped_model_unavailability_http_404",
+      "removed_or_invalid_upstream_model_identifier_http_404",
+      "retired_upstream_endpoint_http_410"
+    ],
+    "disposition": "ACTIVE_FAILOVER_CIRCUIT_BREAKER_WITH_EXPLICIT_QUARANTINE_ACCOUNTING"
+  }
+}

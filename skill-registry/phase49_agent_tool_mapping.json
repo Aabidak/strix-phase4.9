@@ -1,0 +1,2303 @@
+{
+  "schema_version": "4.9.0",
+  "generated_at": "2026-12-08T10:21:13.233754+00:00",
+  "total_registered_agents": 62,
+  "total_team_leads": 16,
+  "total_subagents": 46,
+  "total_correctly_mapped_agents": 62,
+  "total_unmapped_agents": 0,
+  "capabilities_total": 29,
+  "capability_matrix": {
+    "passive_recon": {
+      "label": "Passive recon",
+      "primary_tools": [
+        "subfinder",
+        "amass"
+      ],
+      "secondary_tools": [
+        "assetfinder",
+        "findomain",
+        "chaos"
+      ],
+      "assigned_agents": [
+        "AG-02",
+        "AG-02-A",
+        "AG-02-E"
+      ]
+    },
+    "dns_analysis": {
+      "label": "DNS analysis",
+      "primary_tools": [
+        "dnsx",
+        "dnsrecon"
+      ],
+      "secondary_tools": [
+        "puredns",
+        "alterx"
+      ],
+      "assigned_agents": [
+        "AG-02-A",
+        "AG-03",
+        "AG-03-C"
+      ]
+    },
+    "http_fingerprinting": {
+      "label": "HTTP fingerprinting",
+      "primary_tools": [
+        "httpx",
+        "whatweb"
+      ],
+      "secondary_tools": [
+        "wafw00f"
+      ],
+      "assigned_agents": [
+        "AG-02",
+        "AG-02-B",
+        "AG-02-C"
+      ]
+    },
+    "network_assessment": {
+      "label": "Network assessment",
+      "primary_tools": [
+        "nmap"
+      ],
+      "secondary_tools": [
+        "naabu",
+        "masscan"
+      ],
+      "assigned_agents": [
+        "AG-03",
+        "AG-03-A"
+      ]
+    },
+    "tls_assessment": {
+      "label": "TLS assessment",
+      "primary_tools": [
+        "testssl"
+      ],
+      "secondary_tools": [
+        "nmap"
+      ],
+      "assigned_agents": [
+        "AG-03",
+        "AG-03-B"
+      ]
+    },
+    "web_crawling": {
+      "label": "Web crawling",
+      "primary_tools": [
+        "katana"
+      ],
+      "secondary_tools": [
+        "hakrawler",
+        "gospider"
+      ],
+      "assigned_agents": [
+        "AG-02",
+        "AG-02-D",
+        "AG-05"
+      ]
+    },
+    "historical_url_analysis": {
+      "label": "Historical URL analysis",
+      "primary_tools": [
+        "gau",
+        "waybackurls"
+      ],
+      "secondary_tools": [
+        "urlfinder"
+      ],
+      "assigned_agents": [
+        "AG-02-E",
+        "AG-02"
+      ]
+    },
+    "javascript_analysis": {
+      "label": "JavaScript analysis",
+      "primary_tools": [
+        "linkfinder",
+        "xnlinkfinder"
+      ],
+      "secondary_tools": [
+        "secretfinder"
+      ],
+      "assigned_agents": [
+        "AG-05",
+        "AG-05-A",
+        "AG-05-C"
+      ]
+    },
+    "parameter_analysis": {
+      "label": "Parameter analysis",
+      "primary_tools": [
+        "arjun",
+        "paramspider"
+      ],
+      "secondary_tools": [
+        "unfurl",
+        "qsreplace"
+      ],
+      "assigned_agents": [
+        "AG-02-D",
+        "AG-04-A",
+        "AG-06-A",
+        "AG-06-C"
+      ]
+    },
+    "content_discovery": {
+      "label": "Content discovery",
+      "primary_tools": [
+        "ffuf",
+        "feroxbuster"
+      ],
+      "secondary_tools": [
+        "gobuster",
+        "dirsearch",
+        "wfuzz",
+        "seclists"
+      ],
+      "assigned_agents": [
+        "AG-02-D",
+        "AG-04",
+        "AG-04-B"
+      ]
+    },
+    "api_assessment": {
+      "label": "API assessment",
+      "primary_tools": [
+        "schemathesis",
+        "curl"
+      ],
+      "secondary_tools": [
+        "httpie",
+        "kiterunner",
+        "grpcurl",
+        "mitmdump"
+      ],
+      "assigned_agents": [
+        "AG-06",
+        "AG-06-A",
+        "AG-06-B",
+        "AG-06-C",
+        "AG-06-E",
+        "AG-04-C"
+      ]
+    },
+    "graphql_assessment": {
+      "label": "GraphQL assessment",
+      "primary_tools": [
+        "graphql_cop",
+        "inql"
+      ],
+      "secondary_tools": [
+        "curl"
+      ],
+      "assigned_agents": [
+        "AG-06-D",
+        "AG-06"
+      ]
+    },
+    "jwt_assessment": {
+      "label": "JWT assessment",
+      "primary_tools": [
+        "jwt_tool"
+      ],
+      "secondary_tools": [
+        "python3"
+      ],
+      "assigned_agents": [
+        "AG-07",
+        "AG-07-C",
+        "AG-06-B"
+      ]
+    },
+    "general_vulnerability_assessment": {
+      "label": "General vulnerability assessment",
+      "primary_tools": [
+        "nuclei"
+      ],
+      "secondary_tools": [
+        "nikto",
+        "wapiti",
+        "interactsh"
+      ],
+      "assigned_agents": [
+        "AG-04",
+        "AG-04-E",
+        "AG-11-C"
+      ]
+    },
+    "sql_injection_assessment": {
+      "label": "SQL injection assessment",
+      "primary_tools": [
+        "sqlmap"
+      ],
+      "secondary_tools": [
+        "curl",
+        "python3"
+      ],
+      "assigned_agents": [
+        "AG-11",
+        "AG-11-A"
+      ]
+    },
+    "xss_assessment": {
+      "label": "XSS assessment",
+      "primary_tools": [
+        "dalfox"
+      ],
+      "secondary_tools": [
+        "xsstrike"
+      ],
+      "assigned_agents": [
+        "AG-04-D",
+        "AG-05",
+        "AG-05-B"
+      ]
+    },
+    "template_injection_assessment": {
+      "label": "Template injection assessment",
+      "primary_tools": [
+        "sstimap",
+        "tinja"
+      ],
+      "secondary_tools": [
+        "curl",
+        "python3"
+      ],
+      "assigned_agents": [
+        "AG-11-B",
+        "AG-11"
+      ]
+    },
+    "command_injection_assessment": {
+      "label": "Command injection assessment",
+      "primary_tools": [
+        "commix"
+      ],
+      "secondary_tools": [
+        "curl",
+        "python3"
+      ],
+      "assigned_agents": [
+        "AG-11-B",
+        "AG-11"
+      ]
+    },
+    "http_configuration_assessment": {
+      "label": "HTTP configuration assessment",
+      "primary_tools": [
+        "corscanner",
+        "crlfuzz"
+      ],
+      "secondary_tools": [
+        "curl"
+      ],
+      "assigned_agents": [
+        "AG-04-E",
+        "AG-04"
+      ]
+    },
+    "cms_assessment": {
+      "label": "CMS assessment",
+      "primary_tools": [
+        "wpscan",
+        "joomscan"
+      ],
+      "secondary_tools": [
+        "nuclei"
+      ],
+      "assigned_agents": [
+        "AG-04-E",
+        "AG-04"
+      ]
+    },
+    "cloud_configuration_assessment": {
+      "label": "Cloud configuration assessment",
+      "primary_tools": [
+        "s3scanner"
+      ],
+      "secondary_tools": [
+        "trivy"
+      ],
+      "assigned_agents": [
+        "AG-10",
+        "AG-10-A"
+      ]
+    },
+    "dns_takeover_assessment": {
+      "label": "DNS takeover assessment",
+      "primary_tools": [
+        "subjack"
+      ],
+      "secondary_tools": [
+        "dnsx"
+      ],
+      "assigned_agents": [
+        "AG-02-A"
+      ]
+    },
+    "repository_security": {
+      "label": "Repository security",
+      "primary_tools": [
+        "gitleaks",
+        "trufflehog"
+      ],
+      "secondary_tools": [
+        "gitdumper",
+        "githound",
+        "gitxray",
+        "dumpsterdiver"
+      ],
+      "assigned_agents": [
+        "AG-10",
+        "AG-10-C"
+      ]
+    },
+    "source_code_security": {
+      "label": "Source code security",
+      "primary_tools": [
+        "semgrep",
+        "bandit"
+      ],
+      "secondary_tools": [
+        "ripgrep"
+      ],
+      "assigned_agents": [
+        "AG-10",
+        "AG-10-B"
+      ]
+    },
+    "dependency_security": {
+      "label": "Dependency security",
+      "primary_tools": [
+        "trivy",
+        "grype"
+      ],
+      "secondary_tools": [
+        "osv_scanner"
+      ],
+      "assigned_agents": [
+        "AG-10",
+        "AG-10-B"
+      ]
+    },
+    "cve_intelligence": {
+      "label": "CVE intelligence",
+      "primary_tools": [
+        "searchsploit",
+        "sploitscan"
+      ],
+      "secondary_tools": [
+        "jq",
+        "python3"
+      ],
+      "assigned_agents": [
+        "AG-14",
+        "AG-14-A"
+      ]
+    },
+    "evidence_processing": {
+      "label": "Evidence processing",
+      "primary_tools": [
+        "jq",
+        "uro",
+        "anew"
+      ],
+      "secondary_tools": [
+        "python3",
+        "gf",
+        "tmux"
+      ],
+      "assigned_agents": [
+        "AG-13",
+        "AG-13-A",
+        "AG-13-B",
+        "AG-14-B",
+        "AG-15",
+        "AG-15-A"
+      ]
+    },
+    "independent_verification": {
+      "label": "Independent verification",
+      "primary_tools": [
+        "curl",
+        "httpie"
+      ],
+      "secondary_tools": [
+        "python3",
+        "httpx"
+      ],
+      "assigned_agents": [
+        "AG-12",
+        "AG-12-A",
+        "AG-12-B",
+        "AG-12-C",
+        "AG-07-A",
+        "AG-07-B",
+        "AG-08",
+        "AG-08-A",
+        "AG-08-B",
+        "AG-08-C",
+        "AG-09",
+        "AG-09-A",
+        "AG-09-B",
+        "AG-09-C"
+      ]
+    },
+    "reporting": {
+      "label": "Reporting",
+      "primary_tools": [
+        "python3",
+        "jq"
+      ],
+      "secondary_tools": [
+        "notify"
+      ],
+      "assigned_agents": [
+        "AG-01",
+        "AG-16",
+        "AG-16-A",
+        "AG-16-B"
+      ]
+    }
+  },
+  "agents": {
+    "AG-01": {
+      "agent_id": "AG-01",
+      "agent_name": "Root Agent",
+      "team_id": "AG-01",
+      "is_subagent": false,
+      "specialty": "root_orchestration",
+      "assigned_capabilities": [
+        "reporting"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpx"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpx"
+      ],
+      "methodology_count": 0
+    },
+    "AG-02": {
+      "agent_id": "AG-02",
+      "agent_name": "Recon-Team-Lead",
+      "team_id": "AG-02",
+      "is_subagent": false,
+      "specialty": "recon_attack_surface",
+      "assigned_capabilities": [
+        "passive_recon",
+        "http_fingerprinting",
+        "web_crawling",
+        "historical_url_analysis"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpx",
+        "katana",
+        "whatweb",
+        "ffuf",
+        "subfinder",
+        "amass",
+        "dnsx",
+        "dig"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpx",
+        "katana",
+        "whatweb",
+        "ffuf",
+        "subfinder",
+        "amass",
+        "dnsx",
+        "dig"
+      ],
+      "methodology_count": 16
+    },
+    "AG-02-A": {
+      "agent_id": "AG-02-A",
+      "agent_name": "Recon-DNS-Subdomain-Subagent",
+      "team_id": "AG-02",
+      "is_subagent": true,
+      "specialty": "dns_subdomain_discovery",
+      "assigned_capabilities": [
+        "passive_recon",
+        "dns_analysis",
+        "dns_takeover_assessment"
+      ],
+      "configured_tools": [
+        "dig",
+        "host",
+        "subfinder",
+        "amass",
+        "dnsx",
+        "assetfinder",
+        "findomain",
+        "chaos",
+        "alterx",
+        "puredns",
+        "dnsrecon",
+        "subjack"
+      ],
+      "installed_tools": [
+        "dig",
+        "host",
+        "subfinder",
+        "amass",
+        "dnsx",
+        "assetfinder",
+        "findomain",
+        "chaos",
+        "alterx",
+        "puredns",
+        "dnsrecon",
+        "subjack"
+      ],
+      "methodology_count": 7
+    },
+    "AG-02-B": {
+      "agent_id": "AG-02-B",
+      "agent_name": "Recon-HTTP-Fingerprint-Subagent",
+      "team_id": "AG-02",
+      "is_subagent": true,
+      "specialty": "http_fingerprinting",
+      "assigned_capabilities": [
+        "http_fingerprinting"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpx",
+        "whatweb",
+        "wafw00f"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpx",
+        "whatweb",
+        "wafw00f"
+      ],
+      "methodology_count": 2
+    },
+    "AG-02-C": {
+      "agent_id": "AG-02-C",
+      "agent_name": "Recon-Tech-ID-Subagent",
+      "team_id": "AG-02",
+      "is_subagent": true,
+      "specialty": "technology_identification",
+      "assigned_capabilities": [
+        "http_fingerprinting"
+      ],
+      "configured_tools": [
+        "whatweb",
+        "wafw00f",
+        "curl",
+        "httpx",
+        "amass"
+      ],
+      "installed_tools": [
+        "whatweb",
+        "wafw00f",
+        "curl",
+        "httpx",
+        "amass"
+      ],
+      "methodology_count": 4
+    },
+    "AG-02-D": {
+      "agent_id": "AG-02-D",
+      "agent_name": "Recon-JS-Endpoint-Subagent",
+      "team_id": "AG-02",
+      "is_subagent": true,
+      "specialty": "js_endpoint_discovery",
+      "assigned_capabilities": [
+        "web_crawling",
+        "parameter_analysis",
+        "content_discovery"
+      ],
+      "configured_tools": [
+        "katana",
+        "hakrawler",
+        "gospider",
+        "ffuf",
+        "feroxbuster",
+        "gobuster",
+        "dirsearch",
+        "wfuzz",
+        "arjun",
+        "paramspider",
+        "unfurl",
+        "seclists",
+        "jsluice",
+        "curl"
+      ],
+      "installed_tools": [
+        "katana",
+        "hakrawler",
+        "gospider",
+        "ffuf",
+        "feroxbuster",
+        "gobuster",
+        "dirsearch",
+        "wfuzz",
+        "arjun",
+        "paramspider",
+        "unfurl",
+        "seclists",
+        "jsluice",
+        "curl"
+      ],
+      "methodology_count": 2
+    },
+    "AG-02-E": {
+      "agent_id": "AG-02-E",
+      "agent_name": "Recon-VHost-Service-Subagent",
+      "team_id": "AG-02",
+      "is_subagent": true,
+      "specialty": "vhost_osint_inventory",
+      "assigned_capabilities": [
+        "passive_recon",
+        "historical_url_analysis"
+      ],
+      "configured_tools": [
+        "curl",
+        "gau",
+        "waybackurls",
+        "urlfinder",
+        "httpx",
+        "amass"
+      ],
+      "installed_tools": [
+        "curl",
+        "gau",
+        "waybackurls",
+        "urlfinder",
+        "httpx",
+        "amass"
+      ],
+      "methodology_count": 1
+    },
+    "AG-03": {
+      "agent_id": "AG-03",
+      "agent_name": "Network-Transport-Team-Lead",
+      "team_id": "AG-03",
+      "is_subagent": false,
+      "specialty": "dns_tls_infrastructure",
+      "assigned_capabilities": [
+        "dns_analysis",
+        "network_assessment",
+        "tls_assessment"
+      ],
+      "configured_tools": [
+        "nmap",
+        "testssl",
+        "dig",
+        "host",
+        "amass",
+        "curl",
+        "httpx"
+      ],
+      "installed_tools": [
+        "nmap",
+        "testssl",
+        "dig",
+        "host",
+        "amass",
+        "curl",
+        "httpx"
+      ],
+      "methodology_count": 23
+    },
+    "AG-03-A": {
+      "agent_id": "AG-03-A",
+      "agent_name": "Net-Port-Service-Subagent",
+      "team_id": "AG-03",
+      "is_subagent": true,
+      "specialty": "port_service_enum",
+      "assigned_capabilities": [
+        "network_assessment"
+      ],
+      "configured_tools": [
+        "nmap",
+        "naabu",
+        "masscan"
+      ],
+      "installed_tools": [
+        "nmap",
+        "naabu",
+        "masscan"
+      ],
+      "methodology_count": 16
+    },
+    "AG-03-B": {
+      "agent_id": "AG-03-B",
+      "agent_name": "Net-TLS-Cert-Subagent",
+      "team_id": "AG-03",
+      "is_subagent": true,
+      "specialty": "tls_certificate_audit",
+      "assigned_capabilities": [
+        "tls_assessment"
+      ],
+      "configured_tools": [
+        "testssl",
+        "nmap",
+        "curl"
+      ],
+      "installed_tools": [
+        "testssl",
+        "nmap",
+        "curl"
+      ],
+      "methodology_count": 3
+    },
+    "AG-03-C": {
+      "agent_id": "AG-03-C",
+      "agent_name": "Net-Protocol-SSH-Mail-Subagent",
+      "team_id": "AG-03",
+      "is_subagent": true,
+      "specialty": "protocol_dns_security",
+      "assigned_capabilities": [
+        "dns_analysis"
+      ],
+      "configured_tools": [
+        "dig",
+        "dnsrecon",
+        "dnsx",
+        "nmap",
+        "host"
+      ],
+      "installed_tools": [
+        "dig",
+        "dnsrecon",
+        "dnsx",
+        "nmap",
+        "host"
+      ],
+      "methodology_count": 4
+    },
+    "AG-04": {
+      "agent_id": "AG-04",
+      "agent_name": "WebApp-Team-Lead",
+      "team_id": "AG-04",
+      "is_subagent": false,
+      "specialty": "web_application_security",
+      "assigned_capabilities": [
+        "content_discovery",
+        "general_vulnerability_assessment",
+        "http_configuration_assessment",
+        "cms_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "ffuf",
+        "nuclei",
+        "dalfox",
+        "httpx",
+        "nikto"
+      ],
+      "installed_tools": [
+        "curl",
+        "ffuf",
+        "nuclei",
+        "dalfox",
+        "httpx",
+        "nikto"
+      ],
+      "methodology_count": 19
+    },
+    "AG-04-A": {
+      "agent_id": "AG-04-A",
+      "agent_name": "Web-Endpoint-Param-Subagent",
+      "team_id": "AG-04",
+      "is_subagent": true,
+      "specialty": "web_input_validation",
+      "assigned_capabilities": [
+        "parameter_analysis"
+      ],
+      "configured_tools": [
+        "curl",
+        "arjun",
+        "paramspider",
+        "unfurl",
+        "qsreplace",
+        "ffuf",
+        "nuclei"
+      ],
+      "installed_tools": [
+        "curl",
+        "arjun",
+        "paramspider",
+        "unfurl",
+        "qsreplace",
+        "ffuf",
+        "nuclei"
+      ],
+      "methodology_count": 6
+    },
+    "AG-04-B": {
+      "agent_id": "AG-04-B",
+      "agent_name": "Web-File-Path-Subagent",
+      "team_id": "AG-04",
+      "is_subagent": true,
+      "specialty": "file_upload_processing",
+      "assigned_capabilities": [
+        "content_discovery"
+      ],
+      "configured_tools": [
+        "curl",
+        "ffuf",
+        "nuclei",
+        "wapiti"
+      ],
+      "installed_tools": [
+        "curl",
+        "ffuf",
+        "nuclei",
+        "wapiti"
+      ],
+      "methodology_count": 4
+    },
+    "AG-04-C": {
+      "agent_id": "AG-04-C",
+      "agent_name": "Web-Session-Cookie-Subagent",
+      "team_id": "AG-04",
+      "is_subagent": true,
+      "specialty": "web_csrf_clickjacking",
+      "assigned_capabilities": [
+        "api_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpx",
+        "mitmdump"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpx",
+        "mitmdump"
+      ],
+      "methodology_count": 2
+    },
+    "AG-04-D": {
+      "agent_id": "AG-04-D",
+      "agent_name": "Web-Client-XSS-Subagent",
+      "team_id": "AG-04",
+      "is_subagent": true,
+      "specialty": "reflected_stored_xss",
+      "assigned_capabilities": [
+        "xss_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "dalfox",
+        "xsstrike",
+        "qsreplace",
+        "nuclei"
+      ],
+      "installed_tools": [
+        "curl",
+        "dalfox",
+        "xsstrike",
+        "qsreplace",
+        "nuclei"
+      ],
+      "methodology_count": 2
+    },
+    "AG-04-E": {
+      "agent_id": "AG-04-E",
+      "agent_name": "Web-Headers-Config-Subagent",
+      "team_id": "AG-04",
+      "is_subagent": true,
+      "specialty": "web_headers_cors_disclosure",
+      "assigned_capabilities": [
+        "general_vulnerability_assessment",
+        "http_configuration_assessment",
+        "cms_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpx",
+        "nuclei",
+        "nikto",
+        "wapiti",
+        "corscanner",
+        "crlfuzz",
+        "wpscan",
+        "joomscan"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpx",
+        "nuclei",
+        "nikto",
+        "wapiti",
+        "crlfuzz",
+        "wpscan",
+        "joomscan"
+      ],
+      "methodology_count": 5
+    },
+    "AG-05": {
+      "agent_id": "AG-05",
+      "agent_name": "Frontend-JS-Team-Lead",
+      "team_id": "AG-05",
+      "is_subagent": false,
+      "specialty": "xss_client_side",
+      "assigned_capabilities": [
+        "web_crawling",
+        "javascript_analysis",
+        "xss_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "jsluice",
+        "dalfox",
+        "katana",
+        "httpx"
+      ],
+      "installed_tools": [
+        "curl",
+        "jsluice",
+        "dalfox",
+        "katana",
+        "httpx"
+      ],
+      "methodology_count": 15
+    },
+    "AG-05-A": {
+      "agent_id": "AG-05-A",
+      "agent_name": "JS-Bundle-Sourcemap-Subagent",
+      "team_id": "AG-05",
+      "is_subagent": true,
+      "specialty": "js_bundle_sourcemap",
+      "assigned_capabilities": [
+        "javascript_analysis"
+      ],
+      "configured_tools": [
+        "curl",
+        "jsluice",
+        "linkfinder",
+        "xnlinkfinder",
+        "katana"
+      ],
+      "installed_tools": [
+        "curl",
+        "jsluice",
+        "xnlinkfinder",
+        "katana"
+      ],
+      "methodology_count": 4
+    },
+    "AG-05-B": {
+      "agent_id": "AG-05-B",
+      "agent_name": "JS-DOM-Storage-Subagent",
+      "team_id": "AG-05",
+      "is_subagent": true,
+      "specialty": "xss_dom_csp_storage",
+      "assigned_capabilities": [
+        "xss_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "dalfox",
+        "xsstrike",
+        "nuclei"
+      ],
+      "installed_tools": [
+        "curl",
+        "dalfox",
+        "xsstrike",
+        "nuclei"
+      ],
+      "methodology_count": 8
+    },
+    "AG-05-C": {
+      "agent_id": "AG-05-C",
+      "agent_name": "JS-Client-Secrets-Subagent",
+      "team_id": "AG-05",
+      "is_subagent": true,
+      "specialty": "frontend_secrets_exposure",
+      "assigned_capabilities": [
+        "javascript_analysis"
+      ],
+      "configured_tools": [
+        "curl",
+        "jsluice",
+        "secretfinder",
+        "gitleaks"
+      ],
+      "installed_tools": [
+        "curl",
+        "jsluice",
+        "gitleaks"
+      ],
+      "methodology_count": 3
+    },
+    "AG-06": {
+      "agent_id": "AG-06",
+      "agent_name": "API-Team-Lead",
+      "team_id": "AG-06",
+      "is_subagent": false,
+      "specialty": "api_security",
+      "assigned_capabilities": [
+        "api_assessment",
+        "graphql_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "arjun",
+        "httpx",
+        "ffuf",
+        "nuclei",
+        "katana"
+      ],
+      "installed_tools": [
+        "curl",
+        "arjun",
+        "httpx",
+        "ffuf",
+        "nuclei",
+        "katana"
+      ],
+      "methodology_count": 19
+    },
+    "AG-06-A": {
+      "agent_id": "AG-06-A",
+      "agent_name": "API-Discovery-Schema-Subagent",
+      "team_id": "AG-06",
+      "is_subagent": true,
+      "specialty": "api_schema_discovery",
+      "assigned_capabilities": [
+        "parameter_analysis",
+        "api_assessment"
+      ],
+      "configured_tools": [
+        "schemathesis",
+        "curl",
+        "httpie",
+        "kiterunner",
+        "grpcurl",
+        "httpx",
+        "katana",
+        "arjun"
+      ],
+      "installed_tools": [
+        "schemathesis",
+        "curl",
+        "httpie",
+        "kiterunner",
+        "grpcurl",
+        "httpx",
+        "katana",
+        "arjun"
+      ],
+      "methodology_count": 4
+    },
+    "AG-06-B": {
+      "agent_id": "AG-06-B",
+      "agent_name": "API-Auth-AuthZ-Subagent",
+      "team_id": "AG-06",
+      "is_subagent": true,
+      "specialty": "api_auth_authz",
+      "assigned_capabilities": [
+        "api_assessment",
+        "jwt_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpie",
+        "httpx",
+        "jwt_tool"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpie",
+        "httpx",
+        "jwt_tool"
+      ],
+      "methodology_count": 4
+    },
+    "AG-06-C": {
+      "agent_id": "AG-06-C",
+      "agent_name": "API-Object-Access-Subagent",
+      "team_id": "AG-06",
+      "is_subagent": true,
+      "specialty": "api_data_mass_assignment",
+      "assigned_capabilities": [
+        "parameter_analysis",
+        "api_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpie",
+        "arjun",
+        "jq"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpie",
+        "arjun",
+        "jq"
+      ],
+      "methodology_count": 3
+    },
+    "AG-06-D": {
+      "agent_id": "AG-06-D",
+      "agent_name": "API-Input-RateLimit-Subagent",
+      "team_id": "AG-06",
+      "is_subagent": true,
+      "specialty": "graphql_websocket",
+      "assigned_capabilities": [
+        "graphql_assessment"
+      ],
+      "configured_tools": [
+        "graphql_cop",
+        "inql",
+        "curl",
+        "httpie",
+        "httpx",
+        "ffuf"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpie",
+        "httpx",
+        "ffuf"
+      ],
+      "methodology_count": 5
+    },
+    "AG-06-E": {
+      "agent_id": "AG-06-E",
+      "agent_name": "API-Spec-Compliance-Subagent",
+      "team_id": "AG-06",
+      "is_subagent": true,
+      "specialty": "api_contract_drift",
+      "assigned_capabilities": [
+        "api_assessment"
+      ],
+      "configured_tools": [
+        "schemathesis",
+        "curl",
+        "httpie",
+        "kiterunner",
+        "grpcurl",
+        "arjun",
+        "httpx"
+      ],
+      "installed_tools": [
+        "schemathesis",
+        "curl",
+        "httpie",
+        "kiterunner",
+        "grpcurl",
+        "arjun",
+        "httpx"
+      ],
+      "methodology_count": 3
+    },
+    "AG-07": {
+      "agent_id": "AG-07",
+      "agent_name": "Auth-Session-Team-Lead",
+      "team_id": "AG-07",
+      "is_subagent": false,
+      "specialty": "authentication_session",
+      "assigned_capabilities": [
+        "jwt_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpx",
+        "nuclei",
+        "python3"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpx",
+        "nuclei",
+        "python3"
+      ],
+      "methodology_count": 18
+    },
+    "AG-07-A": {
+      "agent_id": "AG-07-A",
+      "agent_name": "Auth-Login-Recovery-Subagent",
+      "team_id": "AG-07",
+      "is_subagent": true,
+      "specialty": "auth_login_recovery",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpx"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpx"
+      ],
+      "methodology_count": 6
+    },
+    "AG-07-B": {
+      "agent_id": "AG-07-B",
+      "agent_name": "Auth-Session-Cookie-Subagent",
+      "team_id": "AG-07",
+      "is_subagent": true,
+      "specialty": "session_cookie_lifecycle",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpx"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpx"
+      ],
+      "methodology_count": 6
+    },
+    "AG-07-C": {
+      "agent_id": "AG-07-C",
+      "agent_name": "Auth-JWT-OAuth-MFA-Subagent",
+      "team_id": "AG-07",
+      "is_subagent": true,
+      "specialty": "jwt_oauth_oidc_mfa",
+      "assigned_capabilities": [
+        "jwt_assessment"
+      ],
+      "configured_tools": [
+        "jwt_tool",
+        "curl",
+        "httpie",
+        "python3"
+      ],
+      "installed_tools": [
+        "jwt_tool",
+        "curl",
+        "httpie",
+        "python3"
+      ],
+      "methodology_count": 6
+    },
+    "AG-08": {
+      "agent_id": "AG-08",
+      "agent_name": "AuthZ-IDOR-Team-Lead",
+      "team_id": "AG-08",
+      "is_subagent": false,
+      "specialty": "authorization_idor_bola",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpx",
+        "python3"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpx",
+        "python3"
+      ],
+      "methodology_count": 10
+    },
+    "AG-08-A": {
+      "agent_id": "AG-08-A",
+      "agent_name": "AuthZ-BOLA-IDOR-Subagent",
+      "team_id": "AG-08",
+      "is_subagent": true,
+      "specialty": "bola_idor_ownership",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "python3"
+      ],
+      "installed_tools": [
+        "curl",
+        "python3"
+      ],
+      "methodology_count": 4
+    },
+    "AG-08-B": {
+      "agent_id": "AG-08-B",
+      "agent_name": "AuthZ-BFLA-RBAC-Subagent",
+      "team_id": "AG-08",
+      "is_subagent": true,
+      "specialty": "bfla_rbac_admin",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpx"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpx"
+      ],
+      "methodology_count": 4
+    },
+    "AG-08-C": {
+      "agent_id": "AG-08-C",
+      "agent_name": "AuthZ-Tenant-Isolation-Subagent",
+      "team_id": "AG-08",
+      "is_subagent": true,
+      "specialty": "multi_tenant_isolation",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "python3"
+      ],
+      "installed_tools": [
+        "curl",
+        "python3"
+      ],
+      "methodology_count": 2
+    },
+    "AG-09": {
+      "agent_id": "AG-09",
+      "agent_name": "BusinessLogic-Team-Lead",
+      "team_id": "AG-09",
+      "is_subagent": false,
+      "specialty": "business_logic_workflow",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "python3",
+        "httpx"
+      ],
+      "installed_tools": [
+        "curl",
+        "python3",
+        "httpx"
+      ],
+      "methodology_count": 12
+    },
+    "AG-09-A": {
+      "agent_id": "AG-09-A",
+      "agent_name": "BizLogic-Workflow-State-Subagent",
+      "team_id": "AG-09",
+      "is_subagent": true,
+      "specialty": "workflow_state_integrity",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "python3"
+      ],
+      "installed_tools": [
+        "curl",
+        "python3"
+      ],
+      "methodology_count": 5
+    },
+    "AG-09-B": {
+      "agent_id": "AG-09-B",
+      "agent_name": "BizLogic-Billing-Plan-Subagent",
+      "team_id": "AG-09",
+      "is_subagent": true,
+      "specialty": "billing_price_coupon_logic",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "python3"
+      ],
+      "installed_tools": [
+        "curl",
+        "python3"
+      ],
+      "methodology_count": 6
+    },
+    "AG-09-C": {
+      "agent_id": "AG-09-C",
+      "agent_name": "BizLogic-Race-Idempotency-Subagent",
+      "team_id": "AG-09",
+      "is_subagent": true,
+      "specialty": "race_concurrency_quota",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "python3",
+        "curl"
+      ],
+      "installed_tools": [
+        "python3",
+        "curl"
+      ],
+      "methodology_count": 1
+    },
+    "AG-10": {
+      "agent_id": "AG-10",
+      "agent_name": "Infra-SupplyChain-Team-Lead",
+      "team_id": "AG-10",
+      "is_subagent": false,
+      "specialty": "cloud_container_config",
+      "assigned_capabilities": [
+        "cloud_configuration_assessment",
+        "repository_security",
+        "source_code_security",
+        "dependency_security"
+      ],
+      "configured_tools": [
+        "curl",
+        "gitleaks",
+        "trivy",
+        "semgrep",
+        "nuclei",
+        "httpx"
+      ],
+      "installed_tools": [
+        "curl",
+        "gitleaks",
+        "trivy",
+        "semgrep",
+        "nuclei",
+        "httpx"
+      ],
+      "methodology_count": 17
+    },
+    "AG-10-A": {
+      "agent_id": "AG-10-A",
+      "agent_name": "Infra-Cloud-Proxy-Subagent",
+      "team_id": "AG-10",
+      "is_subagent": true,
+      "specialty": "cloud_container_config",
+      "assigned_capabilities": [
+        "cloud_configuration_assessment"
+      ],
+      "configured_tools": [
+        "s3scanner",
+        "trivy",
+        "curl",
+        "nuclei"
+      ],
+      "installed_tools": [
+        "s3scanner",
+        "trivy",
+        "curl",
+        "nuclei"
+      ],
+      "methodology_count": 5
+    },
+    "AG-10-B": {
+      "agent_id": "AG-10-B",
+      "agent_name": "SupplyChain-Deps-Lockfile-Subagent",
+      "team_id": "AG-10",
+      "is_subagent": true,
+      "specialty": "supply_chain_dependencies",
+      "assigned_capabilities": [
+        "source_code_security",
+        "dependency_security"
+      ],
+      "configured_tools": [
+        "trivy",
+        "grype",
+        "osv_scanner",
+        "semgrep",
+        "bandit",
+        "ripgrep",
+        "curl"
+      ],
+      "installed_tools": [
+        "trivy",
+        "grype",
+        "osv_scanner",
+        "semgrep",
+        "bandit",
+        "ripgrep",
+        "curl"
+      ],
+      "methodology_count": 10
+    },
+    "AG-10-C": {
+      "agent_id": "AG-10-C",
+      "agent_name": "Secrets-Exposure-Subagent",
+      "team_id": "AG-10",
+      "is_subagent": true,
+      "specialty": "secrets_info_disclosure",
+      "assigned_capabilities": [
+        "repository_security"
+      ],
+      "configured_tools": [
+        "gitleaks",
+        "trufflehog",
+        "gitdumper",
+        "githound",
+        "gitxray",
+        "dumpsterdiver",
+        "secretfinder",
+        "curl",
+        "jsluice",
+        "nuclei"
+      ],
+      "installed_tools": [
+        "gitleaks",
+        "trufflehog",
+        "gitxray",
+        "curl",
+        "jsluice",
+        "nuclei"
+      ],
+      "methodology_count": 2
+    },
+    "AG-11": {
+      "agent_id": "AG-11",
+      "agent_name": "Injection-Team-Lead",
+      "team_id": "AG-11",
+      "is_subagent": false,
+      "specialty": "injection_vulnerabilities",
+      "assigned_capabilities": [
+        "sql_injection_assessment",
+        "template_injection_assessment",
+        "command_injection_assessment"
+      ],
+      "configured_tools": [
+        "curl",
+        "sqlmap",
+        "nuclei",
+        "ffuf",
+        "python3"
+      ],
+      "installed_tools": [
+        "curl",
+        "sqlmap",
+        "nuclei",
+        "ffuf",
+        "python3"
+      ],
+      "methodology_count": 9
+    },
+    "AG-11-A": {
+      "agent_id": "AG-11-A",
+      "agent_name": "Inj-SQL-NoSQL-Subagent",
+      "team_id": "AG-11",
+      "is_subagent": true,
+      "specialty": "sql_nosql_injection",
+      "assigned_capabilities": [
+        "sql_injection_assessment"
+      ],
+      "configured_tools": [
+        "sqlmap",
+        "curl",
+        "nuclei",
+        "python3"
+      ],
+      "installed_tools": [
+        "sqlmap",
+        "curl",
+        "nuclei",
+        "python3"
+      ],
+      "methodology_count": 2
+    },
+    "AG-11-B": {
+      "agent_id": "AG-11-B",
+      "agent_name": "Inj-Cmd-Template-XML-Subagent",
+      "team_id": "AG-11",
+      "is_subagent": true,
+      "specialty": "cmd_ssti_xxe_injection",
+      "assigned_capabilities": [
+        "template_injection_assessment",
+        "command_injection_assessment"
+      ],
+      "configured_tools": [
+        "sstimap",
+        "tinja",
+        "commix",
+        "curl",
+        "nuclei",
+        "python3"
+      ],
+      "installed_tools": [
+        "sstimap",
+        "tinja",
+        "commix",
+        "curl",
+        "nuclei",
+        "python3"
+      ],
+      "methodology_count": 4
+    },
+    "AG-11-C": {
+      "agent_id": "AG-11-C",
+      "agent_name": "Inj-SSRF-Smuggling-Cache-Subagent",
+      "team_id": "AG-11",
+      "is_subagent": true,
+      "specialty": "ssrf_request_routing",
+      "assigned_capabilities": [
+        "general_vulnerability_assessment"
+      ],
+      "configured_tools": [
+        "interactsh",
+        "curl",
+        "nuclei",
+        "python3"
+      ],
+      "installed_tools": [
+        "interactsh",
+        "curl",
+        "nuclei",
+        "python3"
+      ],
+      "methodology_count": 3
+    },
+    "AG-12": {
+      "agent_id": "AG-12",
+      "agent_name": "Verification-Team-Lead",
+      "team_id": "AG-12",
+      "is_subagent": false,
+      "specialty": "independent_verification",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpie",
+        "python3",
+        "httpx"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpie",
+        "python3",
+        "httpx"
+      ],
+      "methodology_count": 6
+    },
+    "AG-12-A": {
+      "agent_id": "AG-12-A",
+      "agent_name": "Verif-Repro-Diff-Subagent",
+      "team_id": "AG-12",
+      "is_subagent": true,
+      "specialty": "independent_reproduction",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpie",
+        "python3"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpie",
+        "python3"
+      ],
+      "methodology_count": 4
+    },
+    "AG-12-B": {
+      "agent_id": "AG-12-B",
+      "agent_name": "Verif-AntiFP-Canary-Subagent",
+      "team_id": "AG-12",
+      "is_subagent": true,
+      "specialty": "anti_fp_canary_check",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpie",
+        "httpx"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpie",
+        "httpx"
+      ],
+      "methodology_count": 1
+    },
+    "AG-12-C": {
+      "agent_id": "AG-12-C",
+      "agent_name": "Verif-Remediation-Subagent",
+      "team_id": "AG-12",
+      "is_subagent": true,
+      "specialty": "remediation_retest",
+      "assigned_capabilities": [
+        "independent_verification"
+      ],
+      "configured_tools": [
+        "curl",
+        "httpie"
+      ],
+      "installed_tools": [
+        "curl",
+        "httpie"
+      ],
+      "methodology_count": 1
+    },
+    "AG-13": {
+      "agent_id": "AG-13",
+      "agent_name": "AttackPath-Team-Lead",
+      "team_id": "AG-13",
+      "is_subagent": false,
+      "specialty": "attack_path_correlation",
+      "assigned_capabilities": [
+        "evidence_processing"
+      ],
+      "configured_tools": [
+        "jq",
+        "python3",
+        "curl"
+      ],
+      "installed_tools": [
+        "jq",
+        "python3",
+        "curl"
+      ],
+      "methodology_count": 7
+    },
+    "AG-13-A": {
+      "agent_id": "AG-13-A",
+      "agent_name": "AttackPath-Boundary-Subagent",
+      "team_id": "AG-13",
+      "is_subagent": true,
+      "specialty": "trust_boundary_mapping",
+      "assigned_capabilities": [
+        "evidence_processing"
+      ],
+      "configured_tools": [
+        "jq",
+        "python3"
+      ],
+      "installed_tools": [
+        "jq",
+        "python3"
+      ],
+      "methodology_count": 4
+    },
+    "AG-13-B": {
+      "agent_id": "AG-13-B",
+      "agent_name": "AttackPath-Chaining-Subagent",
+      "team_id": "AG-13",
+      "is_subagent": true,
+      "specialty": "vulnerability_chaining",
+      "assigned_capabilities": [
+        "evidence_processing"
+      ],
+      "configured_tools": [
+        "jq",
+        "python3"
+      ],
+      "installed_tools": [
+        "jq",
+        "python3"
+      ],
+      "methodology_count": 3
+    },
+    "AG-14": {
+      "agent_id": "AG-14",
+      "agent_name": "Risk-Team-Lead",
+      "team_id": "AG-14",
+      "is_subagent": false,
+      "specialty": "risk_prioritization",
+      "assigned_capabilities": [
+        "cve_intelligence"
+      ],
+      "configured_tools": [
+        "searchsploit",
+        "sploitscan",
+        "jq",
+        "python3"
+      ],
+      "installed_tools": [
+        "searchsploit",
+        "sploitscan",
+        "jq",
+        "python3"
+      ],
+      "methodology_count": 4
+    },
+    "AG-14-A": {
+      "agent_id": "AG-14-A",
+      "agent_name": "Risk-CVSS-VRT-Subagent",
+      "team_id": "AG-14",
+      "is_subagent": true,
+      "specialty": "cvss_cwe_vrt_scoring",
+      "assigned_capabilities": [
+        "cve_intelligence"
+      ],
+      "configured_tools": [
+        "searchsploit",
+        "sploitscan",
+        "jq",
+        "python3"
+      ],
+      "installed_tools": [
+        "searchsploit",
+        "sploitscan",
+        "jq",
+        "python3"
+      ],
+      "methodology_count": 2
+    },
+    "AG-14-B": {
+      "agent_id": "AG-14-B",
+      "agent_name": "Risk-Business-Impact-Subagent",
+      "team_id": "AG-14",
+      "is_subagent": true,
+      "specialty": "business_impact_analysis",
+      "assigned_capabilities": [
+        "evidence_processing"
+      ],
+      "configured_tools": [
+        "jq",
+        "python3"
+      ],
+      "installed_tools": [
+        "jq",
+        "python3"
+      ],
+      "methodology_count": 2
+    },
+    "AG-15": {
+      "agent_id": "AG-15",
+      "agent_name": "IndependentReview-Team-Lead",
+      "team_id": "AG-15",
+      "is_subagent": false,
+      "specialty": "final_coverage_evidence_review",
+      "assigned_capabilities": [
+        "evidence_processing"
+      ],
+      "configured_tools": [
+        "jq",
+        "uro",
+        "anew",
+        "python3",
+        "gf",
+        "curl"
+      ],
+      "installed_tools": [
+        "jq",
+        "uro",
+        "anew",
+        "python3",
+        "gf",
+        "curl"
+      ],
+      "methodology_count": 3
+    },
+    "AG-15-A": {
+      "agent_id": "AG-15-A",
+      "agent_name": "QA-Evidence-Challenge-Subagent",
+      "team_id": "AG-15",
+      "is_subagent": true,
+      "specialty": "evidence_conflict_audit",
+      "assigned_capabilities": [
+        "evidence_processing"
+      ],
+      "configured_tools": [
+        "jq",
+        "uro",
+        "anew",
+        "python3",
+        "gf",
+        "curl"
+      ],
+      "installed_tools": [
+        "jq",
+        "uro",
+        "anew",
+        "python3",
+        "gf",
+        "curl"
+      ],
+      "methodology_count": 3
+    },
+    "AG-16": {
+      "agent_id": "AG-16",
+      "agent_name": "Reporting-Team-Lead",
+      "team_id": "AG-16",
+      "is_subagent": false,
+      "specialty": "reporting_remediation",
+      "assigned_capabilities": [
+        "reporting"
+      ],
+      "configured_tools": [
+        "python3",
+        "jq",
+        "notify"
+      ],
+      "installed_tools": [
+        "python3",
+        "jq",
+        "notify"
+      ],
+      "methodology_count": 2
+    },
+    "AG-16-A": {
+      "agent_id": "AG-16-A",
+      "agent_name": "Report-Deliverables-Subagent",
+      "team_id": "AG-16",
+      "is_subagent": true,
+      "specialty": "report_compilation",
+      "assigned_capabilities": [
+        "reporting"
+      ],
+      "configured_tools": [
+        "python3",
+        "jq",
+        "notify"
+      ],
+      "installed_tools": [
+        "python3",
+        "jq",
+        "notify"
+      ],
+      "methodology_count": 1
+    },
+    "AG-16-B": {
+      "agent_id": "AG-16-B",
+      "agent_name": "Report-Remediation-Subagent",
+      "team_id": "AG-16",
+      "is_subagent": true,
+      "specialty": "remediation_guidance",
+      "assigned_capabilities": [
+        "reporting"
+      ],
+      "configured_tools": [
+        "python3",
+        "jq"
+      ],
+      "installed_tools": [
+        "python3",
+        "jq"
+      ],
+      "methodology_count": 1
+    }
+  },
+  "gap_analysis": {
+    "agents_without_tools": [],
+    "tools_without_assigned_capabilities": [],
+    "degraded_or_fallback_capabilities": [
+      {
+        "capability": "graphql_assessment",
+        "primary_tools": [
+          "graphql_cop",
+          "inql"
+        ],
+        "installed_primary": [],
+        "installed_secondary_fallbacks": [
+          "curl"
+        ],
+        "status": "fallback_only"
+      }
+    ],
+    "duplicate_or_hierarchical_responsibilities": [
+      {
+        "capability": "passive_recon",
+        "team_leads": [
+          "AG-02"
+        ],
+        "specialist_subagents": [
+          "AG-02-A",
+          "AG-02-E"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "dns_analysis",
+        "team_leads": [
+          "AG-03"
+        ],
+        "specialist_subagents": [
+          "AG-02-A",
+          "AG-03-C"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "http_fingerprinting",
+        "team_leads": [
+          "AG-02"
+        ],
+        "specialist_subagents": [
+          "AG-02-B",
+          "AG-02-C"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "network_assessment",
+        "team_leads": [
+          "AG-03"
+        ],
+        "specialist_subagents": [
+          "AG-03-A"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "tls_assessment",
+        "team_leads": [
+          "AG-03"
+        ],
+        "specialist_subagents": [
+          "AG-03-B"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "web_crawling",
+        "team_leads": [
+          "AG-02",
+          "AG-05"
+        ],
+        "specialist_subagents": [
+          "AG-02-D"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "historical_url_analysis",
+        "team_leads": [
+          "AG-02"
+        ],
+        "specialist_subagents": [
+          "AG-02-E"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "javascript_analysis",
+        "team_leads": [
+          "AG-05"
+        ],
+        "specialist_subagents": [
+          "AG-05-A",
+          "AG-05-C"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "content_discovery",
+        "team_leads": [
+          "AG-04"
+        ],
+        "specialist_subagents": [
+          "AG-02-D",
+          "AG-04-B"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "api_assessment",
+        "team_leads": [
+          "AG-06"
+        ],
+        "specialist_subagents": [
+          "AG-06-A",
+          "AG-06-B",
+          "AG-06-C",
+          "AG-06-E",
+          "AG-04-C"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "graphql_assessment",
+        "team_leads": [
+          "AG-06"
+        ],
+        "specialist_subagents": [
+          "AG-06-D"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "jwt_assessment",
+        "team_leads": [
+          "AG-07"
+        ],
+        "specialist_subagents": [
+          "AG-07-C",
+          "AG-06-B"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "general_vulnerability_assessment",
+        "team_leads": [
+          "AG-04"
+        ],
+        "specialist_subagents": [
+          "AG-04-E",
+          "AG-11-C"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "sql_injection_assessment",
+        "team_leads": [
+          "AG-11"
+        ],
+        "specialist_subagents": [
+          "AG-11-A"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "xss_assessment",
+        "team_leads": [
+          "AG-05"
+        ],
+        "specialist_subagents": [
+          "AG-04-D",
+          "AG-05-B"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "template_injection_assessment",
+        "team_leads": [
+          "AG-11"
+        ],
+        "specialist_subagents": [
+          "AG-11-B"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "command_injection_assessment",
+        "team_leads": [
+          "AG-11"
+        ],
+        "specialist_subagents": [
+          "AG-11-B"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "http_configuration_assessment",
+        "team_leads": [
+          "AG-04"
+        ],
+        "specialist_subagents": [
+          "AG-04-E"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "cms_assessment",
+        "team_leads": [
+          "AG-04"
+        ],
+        "specialist_subagents": [
+          "AG-04-E"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "cloud_configuration_assessment",
+        "team_leads": [
+          "AG-10"
+        ],
+        "specialist_subagents": [
+          "AG-10-A"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "repository_security",
+        "team_leads": [
+          "AG-10"
+        ],
+        "specialist_subagents": [
+          "AG-10-C"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "source_code_security",
+        "team_leads": [
+          "AG-10"
+        ],
+        "specialist_subagents": [
+          "AG-10-B"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "dependency_security",
+        "team_leads": [
+          "AG-10"
+        ],
+        "specialist_subagents": [
+          "AG-10-B"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "cve_intelligence",
+        "team_leads": [
+          "AG-14"
+        ],
+        "specialist_subagents": [
+          "AG-14-A"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "evidence_processing",
+        "team_leads": [
+          "AG-13",
+          "AG-15"
+        ],
+        "specialist_subagents": [
+          "AG-13-A",
+          "AG-13-B",
+          "AG-14-B",
+          "AG-15-A"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "independent_verification",
+        "team_leads": [
+          "AG-12",
+          "AG-08",
+          "AG-09"
+        ],
+        "specialist_subagents": [
+          "AG-12-A",
+          "AG-12-B",
+          "AG-12-C",
+          "AG-07-A",
+          "AG-07-B",
+          "AG-08-A",
+          "AG-08-B",
+          "AG-08-C",
+          "AG-09-A",
+          "AG-09-B",
+          "AG-09-C"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      },
+      {
+        "capability": "reporting",
+        "team_leads": [
+          "AG-01",
+          "AG-16"
+        ],
+        "specialist_subagents": [
+          "AG-16-A",
+          "AG-16-B"
+        ],
+        "coordination_rule": "Team Lead delegates to leaf subagents via specialists_are_compatible() + scheduler dedup_key suppression."
+      }
+    ],
+    "redundant_agent_mappings": [],
+    "missing_verification_capabilities": []
+  }
+}

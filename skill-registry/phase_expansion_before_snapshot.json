@@ -1,0 +1,74 @@
+{
+  "snapshot_taken_at_utc": "2026-12-11T16:32:25Z",
+  "disk_free_gb": 241.2,
+  "methods_before": {
+    "core_methodology_catalog": 180,
+    "phase49_reference": 24,
+    "mobile_masvs": 36,
+    "cloud_sast": 12,
+    "online_extended_200": 0
+  },
+  "ttps_before": {
+    "strix_kb_total_docs": 9425,
+    "strix_kb_mitre_attack": 706,
+    "strix_kb_mitre_atlas": 278,
+    "strix_kb_mitre_capec": 615,
+    "strix_kb_mitre_cwe": 984,
+    "dual_kb_records": 38220,
+    "dual_kb_unresolved_refs": 27751,
+    "operational_200_ttp_playbooks": 0
+  },
+  "mcp_before": {
+    "core_servers_in_root": [
+      "mcp_ctf_server.py",
+      "mcp_kb_server.py",
+      "mcp_live_intel_server.py",
+      "mcp_tool_intel_server.py"
+    ],
+    "mcp_config_servers": 2,
+    "mcp_servers_json_count": 2,
+    "extended_20_ecosystem_mcp_tools": 0
+  },
+  "skills_before": {
+    "custom_md_files": 143,
+    "curated_500_total": 500,
+    "curated_500_empty_cwe": 488,
+    "curated_500_empty_attack": 500,
+    "curated_500_title_goal_bug": 46,
+    "curated_500_offtopic_or_placeholder": 47
+  },
+  "github_repos_before": {
+    "phase49_manifest_count": 155,
+    "repos_73_live_audit_count": 73,
+    "curated_skill_source_repos": 0,
+    "unified_best_200_github_repos": 0,
+    "skill_sources_dirs": 27
+  },
+  "host_cli_tools_before": {
+    "semgrep": "~/.local/bin/semgrep",
+    "trivy": "/usr/bin/trivy",
+    "gitleaks": "/usr/bin/gitleaks",
+    "trufflehog": "/usr/bin/trufflehog",
+    "nuclei": "/usr/bin/nuclei",
+    "nmap": "/usr/bin/nmap",
+    "httpx": "/usr/bin/httpx",
+    "subfinder": "/usr/bin/subfinder",
+    "dnsx": "/usr/bin/dnsx",
+    "katana": "/usr/bin/katana",
+    "bandit": "~/.local/bin/bandit",
+    "osv-scanner": "~/.local/bin/osv-scanner",
+    "checkov": "~/.local/bin/checkov",
+    "yara": "/usr/bin/yara",
+    "apktool": "/usr/bin/apktool",
+    "jadx": "/usr/bin/jadx",
+    "ffuf": "/usr/bin/ffuf",
+    "sqlmap": "/usr/bin/sqlmap",
+    "opengrep": null,
+    "hadolint": null,
+    "kubesec": null,
+    "mcp-scan": null,
+    "dalfox": "/usr/bin/dalfox",
+    "subjack": "/usr/bin/subjack",
+    "amass": "/usr/bin/amass"
+  }
+}

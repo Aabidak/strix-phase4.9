@@ -1,0 +1,152 @@
+{
+  "schema_version": "4.9.1-final-accountability",
+  "generated_at": "2026-12-08T11:44:43Z",
+  "suites_executed": 17,
+  "total_tests_ran": 168,
+  "total_tests_passed": 168,
+  "total_tests_failed": 0,
+  "pass_rate": 1.0,
+  "orphaned_projects_added": [],
+  "immutable_binary_sha256": {
+    "strix": "4ff42e3e8cf16c7f61db73471a5acab166fb4322ac5800caedba66bb1ff11e5a",
+    "strix.real": "4d1c8f24e191098c3c575fea34cea663cae3b6c557823927161e89cd0ef483e8"
+  },
+  "suites": [
+    {
+      "suite": "test_phase49_1_strict_accountability_and_quality_gates.py",
+      "exit_code": 0,
+      "tests_ran": 3,
+      "tests_passed": 3,
+      "tests_failed": 0,
+      "duration_sec": 2.36
+    },
+    {
+      "suite": "test_phase49_1_dynamic_reasoning_engine.py",
+      "exit_code": 0,
+      "tests_ran": 8,
+      "tests_passed": 8,
+      "tests_failed": 0,
+      "duration_sec": 7.88
+    },
+    {
+      "suite": "test_phase5_0_intelligence_optimization.py",
+      "exit_code": 0,
+      "tests_ran": 12,
+      "tests_passed": 12,
+      "tests_failed": 0,
+      "duration_sec": 15.42
+    },
+    {
+      "suite": "test_phase49_unified_cli_tool_engine.py",
+      "exit_code": 0,
+      "tests_ran": 18,
+      "tests_passed": 18,
+      "tests_failed": 0,
+      "duration_sec": 58.99
+    },
+    {
+      "suite": "test_phase49_1_acceptance_assurance.py",
+      "exit_code": 0,
+      "tests_ran": 32,
+      "tests_passed": 32,
+      "tests_failed": 0,
+      "duration_sec": 7.44
+    },
+    {
+      "suite": "test_kali_tool_intelligence.py",
+      "exit_code": 0,
+      "tests_ran": 1,
+      "tests_passed": 1,
+      "tests_failed": 0,
+      "duration_sec": 37.07
+    },
+    {
+      "suite": "test_amass_strix_integration.py",
+      "exit_code": 0,
+      "tests_ran": 5,
+      "tests_passed": 5,
+      "tests_failed": 0,
+      "duration_sec": 1.59
+    },
+    {
+      "suite": "test_burpai_and_anthropic818_integration.py",
+      "exit_code": 0,
+      "tests_ran": 12,
+      "tests_passed": 12,
+      "tests_failed": 0,
+      "duration_sec": 2.3
+    },
+    {
+      "suite": "test_brain_activity_and_module_utilization.py",
+      "exit_code": 0,
+      "tests_ran": 12,
+      "tests_passed": 12,
+      "tests_failed": 0,
+      "duration_sec": 9.3
+    },
+    {
+      "suite": "test_exhaustive_strix_system_overhaul.py",
+      "exit_code": 0,
+      "tests_ran": 20,
+      "tests_passed": 20,
+      "tests_failed": 0,
+      "duration_sec": 20.0
+    },
+    {
+      "suite": "test_180_methodology_utilization.py",
+      "exit_code": 0,
+      "tests_ran": 1,
+      "tests_passed": 1,
+      "tests_failed": 0,
+      "duration_sec": 1.82
+    },
+    {
+      "suite": "test_hierarchical_multi_agent.py",
+      "exit_code": 0,
+      "tests_ran": 1,
+      "tests_passed": 1,
+      "tests_failed": 0,
+      "duration_sec": 29.4
+    },
+    {
+      "suite": "test_phase48_intelligence_upgrade.py",
+      "exit_code": 0,
+      "tests_ran": 8,
+      "tests_passed": 8,
+      "tests_failed": 0,
+      "duration_sec": 2.5
+    },
+    {
+      "suite": "test_phase48_1_integration_closure.py",
+      "exit_code": 0,
+      "tests_ran": 8,
+      "tests_passed": 8,
+      "tests_failed": 0,
+      "duration_sec": 2.72
+    },
+    {
+      "suite": "test_phase48_3_lifecycle_reconciliation.py",
+      "exit_code": 0,
+      "tests_ran": 1,
+      "tests_passed": 1,
+      "tests_failed": 0,
+      "duration_sec": 19.44
+    },
+    {
+      "suite": "test_phase48_4_verification_integrity.py",
+      "exit_code": 0,
+      "tests_ran": 16,
+      "tests_passed": 16,
+      "tests_failed": 0,
+      "duration_sec": 2.03
+    },
+    {
+      "suite": "test_phase48_5_final_assurance.py",
+      "exit_code": 0,
+      "tests_ran": 10,
+      "tests_passed": 10,
+      "tests_failed": 0,
+      "duration_sec": 9.88
+    }
+  ]
+}

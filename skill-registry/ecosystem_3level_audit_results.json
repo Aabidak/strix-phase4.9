@@ -1,0 +1,284 @@
+{
+  "audited_at_utc": "2026-12-11T23:01:13.682007+00:00",
+  "levels": {
+    "level_1": {
+      "level": 1,
+      "passed_all": true,
+      "passed": 10,
+      "total": 10,
+      "checks": [
+        {
+          "check": "extended_methods_exact_200",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "check": "extended_ttps_exact_200",
+          "passed": true,
+          "detail": 200
+        },
+        {
+          "check": "ecosystem_mcp_tools_exact_20",
+          "passed": true,
+          "detail": 20
+        },
+        {
+          "check": "methods_zero_empty_or_invalid_refs",
+          "passed": true,
+          "detail": []
+        },
+        {
+          "check": "ttps_zero_unresolved_refs",
+          "passed": true,
+          "detail": []
+        },
+        {
+          "check": "curated_500_exact_count_and_qc",
+          "passed": true,
+          "detail": {
+            "total": 500,
+            "quick_check": "ok"
+          }
+        },
+        {
+          "check": "curated_500_zero_empty_cwe_attack",
+          "passed": true,
+          "detail": {
+            "empty_cwe": 0,
+            "empty_attack": 0
+          }
+        },
+        {
+          "check": "curated_500_clean_titles_and_no_noise",
+          "passed": true,
+          "detail": {
+            "goal": 0,
+            "noise": 0,
+            "cjk_or_emoji_titles": 0
+          }
+        },
+        {
+          "check": "github_repos_200_exact_unique_and_verified",
+          "passed": true,
+          "detail": {
+            "total": 200,
+            "unique": 200,
+            "upstream_verified": 200,
+            "quick_check": "ok"
+          }
+        },
+        {
+          "check": "extended_200_db_quick_check",
+          "passed": true,
+          "detail": "ok"
+        }
+      ]
+    },
+    "level_2": {
+      "level": 2,
+      "passed_all": true,
+      "passed": 9,
+      "total": 9,
+      "checks": [
+        {
+          "check": "mcp_servers_zero_poisoning_or_shell_true",
+          "passed": true,
+          "detail": {
+            "ok": true,
+            "configs_checked": [
+              "~/.strix/mcp-config.json",
+              "~/.strix/mcp-servers.json",
+              "~/.strix/mcp-ecosystem-20-config.json",
+              "~/.strix/mcp-mobile-300-config.json"
+            ],
+            "servers_checked": [
+              "~/.strix/mcp_ctf_server.py",
+              "~/.strix/mcp_kb_server.py",
+              "~/.strix/mcp_live_intel_server.py",
+              "~/.strix/mcp_tool_intel_server.py",
+              "~/.strix/mcp_ecosystem/strix_ecosystem_mcp_server.py",
+              "~/.strix/mcp_mobile/mcp_mobile_server.py"
+            ],
+            "schema_digests": {
+              "mcp_ctf_server.py": "a4bdc8c018a19925",
+              "mcp_kb_server.py": "0fb3ee703bdfd476",
+              "mcp_live_intel_server.py": "b9ae6dc870fbc735",
+              "mcp_tool_intel_server.py": "d1bef0a5be4fd04c",
+              "strix_ecosystem_mcp_server.py": "1fb406809797d782",
+              "mcp_mobile_server.py": "b86dcd94dd786ce8"
+            },
+            "findings_count": 0,
+            "findings": [],
+            "scanner_package_available": {
+              "detect_secrets": true,
+              "pip_audit": true,
+              "opengrep": true,
+              "semgrep": true
+            }
+          }
+        },
+        {
+          "check": "curated_500_prompt_injection_clean",
+          "passed": true,
+          "detail": []
+        },
+        {
+          "check": "curated_500_zero_live_secret_leaks",
+          "passed": true,
+          "detail": []
+        },
+        {
+          "check": "mcp_20_malformed_fuzz_resilient",
+          "passed": true,
+          "detail": []
+        },
+        {
+          "check": "policy_block_cloud_imds_even_in_lab",
+          "passed": true,
+          "detail": {
+            "ok": false,
+            "error": "Cloud metadata address blocked by policy: 169.254.169.254",
+            "policy_blocked": true
+          }
+        },
+        {
+          "check": "policy_block_private_ip_without_lab_flag",
+          "passed": true,
+          "detail": {
+            "ok": false,
+            "error": "Private/reserved IP 10.0.0.5 blocked unless allow_local_lab=true with explicit lab scope.",
+            "policy_blocked": true
+          }
+        },
+        {
+          "check": "policy_block_out_of_scope_domain",
+          "passed": true,
+          "detail": {
+            "ok": false,
+            "error": "Target 'unauthorized.example.com' is outside declared authorized_scope ['authorized-only.example.org'].",
+            "policy_blocked": true
+          }
+        },
+        {
+          "check": "policy_block_system_etc_scan",
+          "passed": true,
+          "detail": {
+            "ok": false,
+            "error": "Scanning unrestricted system root path is disallowed: /etc"
+          }
+        },
+        {
+          "check": "jwt_audit_flags_alg_none_and_redacts_secret",
+          "passed": true,
+          "detail": {
+            "ok": true,
+            "header": {
+              "alg": "none",
+              "typ": "JWT"
+            },
+            "claims_redacted": {
+              "sub": "1234567890",
+              "secret": "<REDACTED>"
+            },
+            "issues": [
+              "CRITICAL: JWT header specifies 'alg=none' (unsigned token risk; verify backend refusal).",
+              "MEDIUM: Token lacks `exp` expiration claim."
+            ],
+            "signature_redacted": "<REDACTED_SIGNATURE>"
+          }
+        }
+      ]
+    },
+    "level_3": {
+      "level": 3,
+      "passed_all": true,
+      "passed": 13,
+      "total": 13,
+      "checks": [
+        {
+          "check": "stdio_mcp_tools_list_20",
+          "passed": true,
+          "detail": 20
+        },
+        {
+          "check": "live_hadolint_catches_latest",
+          "passed": true,
+          "detail": 4
+        },
+        {
+          "check": "live_kubesec_flags_privileged_pod",
+          "passed": true,
+          "detail": 1
+        },
+        {
+          "check": "live_bandit_catches_shell_true",
+          "passed": true,
+          "detail": 3
+        },
+        {
+          "check": "live_gitleaks_redacts_secret",
+          "passed": true,
+          "detail": 1
+        },
+        {
+          "check": "sarif_correlates_methods_and_ttps",
+          "passed": true,
+          "detail": {
+            "m": 5,
+            "t": 5
+          }
+        },
+        {
+          "check": "navigator_hits_all_4_stores",
+          "passed": true,
+          "detail": {
+            "extended_methods": 4,
+            "extended_ttps": 4,
+            "curated_500_skills": 4,
+            "github_repos_200": 4
+          }
+        },
+        {
+          "check": "mcp_kb_methodology_lookup_returns_200_extended",
+          "passed": true,
+          "detail": 728
+        },
+        {
+          "check": "mcp_tool_intel_delegates_eco_tool",
+          "passed": true,
+          "detail": {
+            "jwt_ok": true,
+            "net_gate": "sec_tier_denied"
+          }
+        },
+        {
+          "check": "correlator_returns_extended_ttps_and_repos",
+          "passed": true,
+          "detail": {
+            "ttps": 4,
+            "repos": 4
+          }
+        },
+        {
+          "check": "brain_graph_has_all_5_ecosystem_nodes",
+          "passed": true,
+          "detail": 290
+        },
+        {
+          "check": "visual_brain_telemetry_exposes_5_pillars",
+          "passed": true,
+          "detail": 20
+        },
+        {
+          "check": "live_dashboard_9095_9096_parity",
+          "passed": true,
+          "detail": {
+            "http://127.0.0.1:9095/api/extended-ecosystem?query=kubernetes&limit=3": true,
+            "http://127.0.0.1:9096/api/brain/extended-ecosystem?query=kubernetes&limit=3": true
+          }
+        }
+      ]
+    }
+  },
+  "all_passed": true
+}

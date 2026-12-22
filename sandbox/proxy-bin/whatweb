@@ -1,0 +1,59 @@
+#!/bin/sh
+# STRIX enforced sandbox proxy & bounded-execution shim
+# 1. Routes CLI tools automatically through $HTTP_PROXY (egress_guard)
+# 2. Enforces configurable per-tool timeout (${STRIX_TOOL_TIMEOUT_SEC:-20}s) with process-group cleanup
+_NAME="$(basename "$0")"
+_REAL=""
+_OLD_IFS="$IFS"
+IFS=":"
+for _d in $PATH /home/pentester/go/bin /home/pentester/.local/bin /app/.venv/bin /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+    [ -z "$_d" ] && continue
+    [ "$_d" = "/run/strix-proxy-bin" ] && continue
+    [ "$_d" = "$STRIX_CTF_HOME/sandbox/proxy-bin" ] && continue
+    if [ -x "$_d/$_NAME" ]; then
+        _REAL="$_d/$_NAME"
+        break
+    fi
+done
+IFS="$_OLD_IFS"
+if [ -z "$_REAL" ]; then
+    echo "strix-proxy-shim: $_NAME not found in PATH" >&2
+    exit 127
+fi
+
+_run_bounded() {
+    _TO="${STRIX_TOOL_TIMEOUT_SEC:-20}"
+    case "$_TO" in
+        ""|*[!0-9]*) _TO="20" ;;
+    esac
+    if [ "$_TO" -gt 0 ] && command -v timeout >/dev/null 2>&1; then
+        timeout --kill-after=5 "$_TO" "$@"
+        _RC=$?
+        if [ "$_RC" -eq 124 ] || [ "$_RC" -eq 137 ]; then
+            echo "[strix-tool-timeout] $_NAME exceeded ${_TO}s execution budget (rc=$_RC); partial output preserved" >&2
+        fi
+        exit $_RC
+    fi
+    exec "$@"
+}
+
+for _a in "$@"; do
+    case "$_a" in
+        -h|--help|-version|--version|-V)
+            exec "$_REAL" "$@"
+            ;;
+    esac
+done
+
+if [ -z "${HTTP_PROXY:-}" ]; then
+    _run_bounded "$_REAL" "$@"
+fi
+
+for _a in "$@"; do
+    case "$_a" in
+        --proxy|--proxy=*) _run_bounded "$_REAL" "$@" ;;
+    esac
+done
+_PX="${HTTP_PROXY#http://}"
+_PX="${_PX#https://}"
+_run_bounded "$_REAL" --proxy "$_PX" "$@"

@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""
+strix-js-intel — Automated Frontend JS Bundle, Sourcemap Unpacker & Attack-Surface Extractor
+
+Usage:
+  strix-js-intel [recon_dir] [target_url]
+
+Reads /workspace/recon/06_js_and_sourcemaps.txt (or discovers JS from target_url),
+downloads up to 40 JS bundles into /workspace/recon/js/, unpacks any verified
+exposed .js.map sourcemaps into /workspace/sourcemap-src/, and extracts:
+  - Backend REST/GraphQL/WebSocket API routes -> 07_api_endpoints.txt
+  - Cloud storage URLs, DOM sinks, role/privilege/feature-flag identifiers
+  - Secret candidates via gitleaks/regex with automatic public-client-key FP filtering
+  - Complete structured report -> 07_js_intelligence.md
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.parse
+from pathlib import Path
+
+API_ROUTE_RX = re.compile(
+    r"""['"`]((?:/api|/v[1-9]|/rest|/graphql|/admin|/auth|/internal|/oauth|/webhook|/billing|/checkout|/users?)[A-Za-z0-9_./:${}-]{1,120})['"`]"""
+)
+ABS_API_RX = re.compile(r"""https?://[A-Za-z0-9._-]+\.[A-Za-z]{2,}(?:/[A-Za-z0-9_./:${}-]{0,120})""")
+WS_RX = re.compile(r"""wss?://[A-Za-z0-9._:-]+(?:/[A-Za-z0-9_./:-]{0,100})?""")
+CLOUD_RX = re.compile(
+    r"""https?://[A-Za-z0-9._-]*(?:s3[.-][A-Za-z0-9.-]*amazonaws\.com|storage\.googleapis\.com|blob\.core\.windows\.net|r2\.cloudflarestorage\.com|cloudfront\.net|firebasestorage\.googleapis\.com)[A-Za-z0-9_./-]*""",
+    re.I,
+)
+DOM_SINK_RX = re.compile(
+    r"""\b(dangerouslySetInnerHTML|innerHTML|outerHTML|document\.write|insertAdjacentHTML|eval\s*\(|new\s+Function|postMessage|v-html|bypassSecurityTrust\w+)\b"""
+)
+ROLE_FLAG_RX = re.compile(
+    r"""\b(is_?admin|isAdmin|super_?admin|tenant_?id|tenantId|org_?id|orgId|role|permissions?|entitlements?|subscription|feature_?flag|demo_?mode|impersonat\w+)\b"""
+)
+
+# High-signal secret patterns vs known public client-side identifiers (reduces FPs)
+SECRET_PATTERNS = [
+    ("AWS Access Key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("Private Key PEM", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
+    ("Stripe Secret Key", re.compile(r"\bsk_(?:live|test)_[0-9a-zA-Z]{20,}\b")),
+    ("GitHub Token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b")),
+    ("Slack Token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{20,}\b")),
+    ("Generic Bearer/JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{15,}\.eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{15,}\b")),
+    ("Database Connection URI", re.compile(r"\b(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis)://[^/\s'\"`]+:[^@\s'\"`]+@[^\s'\"`]+")),
+]
+PUBLIC_CLIENT_PATTERNS = [
+    ("Stripe Publishable Key (Public)", re.compile(r"\bpk_(?:live|test)_[0-9a-zA-Z]{20,}\b")),
+    ("Google/Firebase Web API Key (Public Client ID)", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
+    ("Google Analytics / GTM ID (Public)", re.compile(r"\b(?:G-[A-Z0-9]{8,12}|GTM-[A-Z0-9]{6,10}|UA-\d+-\d+)\b")),
+]
+
+
+def redact_val(val: str) -> str:
+    if len(val) <= 12:
+        return val[:4] + "****"
+    return val[:6] + "…REDACTED…" + val[-4:]
+
+
+def safe_rel_path(raw: str) -> Path:
+    s = re.sub(r"^(?:webpack:///?|file:///?|\./|\.\./)+", "", raw.strip())
+    s = s.replace("\\", "/")
+    parts = [p for p in s.split("/") if p and p not in (".", "..")]
+    clean = [re.sub(r"[^A-Za-z0-9._-]", "_", p)[:80] for p in parts[:10]]
+    return Path(*clean) if clean else Path("unknown_source.js")
+
+
+def fetch_text(url: str, max_bytes: int = 4_000_000) -> tuple[str, int, str]:
+    import httpx
+
+    try:
+        with httpx.Client(verify=False, follow_redirects=True, timeout=15.0) as client:
+            r = client.get(url)
+            if r.status_code != 200:
+                return url, r.status_code, ""
+            if len(r.content) > max_bytes:
+                return url, r.status_code, r.content[:max_bytes].decode("utf-8", errors="ignore")
+            return url, r.status_code, r.text
+    except Exception:
+        return url, 0, ""
+
+
+def discover_js_from_url(target_url: str) -> list[str]:
+    _, sc, html = fetch_text(target_url, max_bytes=1_000_000)
+    if sc != 200 or not html:
+        return []
+    found: set[str] = set()
+    for m in re.findall(r"""src=["']([^"']+\.m?js(?:\?[^"']*)?)["']""", html, re.I):
+        found.add(urllib.parse.urljoin(target_url, m))
+    return sorted(found)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        prog="strix-js-intel",
+        description="Automated Frontend JS Bundle, Sourcemap Unpacker & Attack-Surface Extractor",
+    )
+    ap.add_argument("arg1", nargs="?", default="", help="Recon directory OR target URL (auto-detected)")
+    ap.add_argument("arg2", nargs="?", default="", help="Optional target URL OR recon directory")
+    ap.add_argument("--target", "-t", default="", help="Target URL to discover JS bundles from")
+    ap.add_argument("--recon-dir", default="", help="Directory for JS recon artifacts (default: /workspace/recon)")
+    ap.add_argument("-o", "--output", default="", help="Optional JSON output file path or output directory")
+    ap.add_argument("--rate-limit", type=int, default=5, help="Max requests per second")
+    ap.add_argument("--concurrent", type=int, default=4, help="Max concurrent bundle downloads")
+    ap.add_argument("--timeout", type=int, default=90, help="Overall timeout hint in seconds")
+    args = ap.parse_args()
+
+    # Auto-detect URL vs directory regardless of positional order (prevents reversed-arg 0-bundle failures!)
+    def _is_url(val: str) -> bool:
+        return bool(re.match(r"^https?://", (val or "").strip(), re.I))
+
+    target_url = args.target.strip()
+    recon_dir_raw = args.recon_dir.strip()
+    output_json_file: Path | None = None
+
+    for pos in (args.arg1.strip(), args.arg2.strip()):
+        if not pos:
+            continue
+        if _is_url(pos) and not target_url:
+            target_url = pos
+        elif not _is_url(pos) and not recon_dir_raw:
+            recon_dir_raw = pos
+
+    if args.output:
+        cand_o = Path(args.output)
+        if cand_o.suffix.lower() == ".json":
+            output_json_file = cand_o
+            if not recon_dir_raw:
+                recon_dir_raw = str(cand_o.parent)
+        elif not recon_dir_raw:
+            recon_dir_raw = str(cand_o)
+
+    recon_dir = Path(recon_dir_raw or "/workspace/recon")
+    recon_dir.mkdir(parents=True, exist_ok=True)
+    if output_json_file is not None:
+        output_json_file.parent.mkdir(parents=True, exist_ok=True)
+    js_dir = recon_dir / "js"
+    js_dir.mkdir(parents=True, exist_ok=True)
+    src_dir = recon_dir / "sourcemap-src" if str(recon_dir) != "/workspace/recon" else Path("/workspace/sourcemap-src")
+    max_workers = max(1, min(8, int(args.concurrent or 4)))
+
+    js_urls: list[str] = []
+    exposed_maps: list[str] = []
+
+    js_manifest = recon_dir / "06_js_and_sourcemaps.txt"
+    if js_manifest.is_file():
+        for line in js_manifest.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not line or line.startswith("#"):
+                continue
+            parts = line.split("\t")
+            if len(parts) >= 4:
+                status, _, _, map_url = parts[0], parts[1], parts[2], parts[3].strip()
+                if status == "EXPOSED_SOURCEMAP":
+                    exposed_maps.append(map_url)
+                if map_url.endswith(".map"):
+                    js_urls.append(map_url[:-4])
+
+    urls_file = recon_dir / "05_urls.txt"
+    if urls_file.is_file():
+        for line in urls_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            u = line.strip()
+            if re.search(r"\.m?js(\?|$)", u, re.I):
+                js_urls.append(u)
+
+    if target_url:
+        js_urls.extend(discover_js_from_url(target_url))
+
+    # Deduplicate & cap at 40 bundles
+    js_urls = sorted(set(js_urls))[:40]
+    exposed_maps = sorted(set(exposed_maps))[:20]
+
+    # 1. Download JS bundles in parallel
+    downloaded_files: list[Path] = []
+    if js_urls:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as ex:
+            for idx, (u, sc, txt) in enumerate(ex.map(fetch_text, js_urls), 1):
+                if sc == 200 and txt and "<html" not in txt[:200].lower():
+                    fname = re.sub(r"[^A-Za-z0-9._-]", "_", urllib.parse.urlparse(u).path.rsplit("/", 1)[-1] or f"bundle_{idx}.js")[:80]
+                    fp = js_dir / f"{idx:02d}_{fname}"
+                    fp.write_text(txt, encoding="utf-8", errors="ignore")
+                    downloaded_files.append(fp)
+
+    # 2. Unpack any verified exposed .js.map sourcemaps automatically
+    unpacked_count = 0
+    if exposed_maps:
+        src_dir.mkdir(parents=True, exist_ok=True)
+        for m_url in exposed_maps:
+            _, sc, raw_map = fetch_text(m_url, max_bytes=12_000_000)
+            if sc != 200 or not raw_map:
+                continue
+            try:
+                sm = json.loads(raw_map)
+                sources = sm.get("sources") or []
+                contents = sm.get("sourcesContent") or []
+                for s_name, s_body in zip(sources, contents):
+                    if not isinstance(s_body, str) or not s_body.strip():
+                        continue
+                    rel = safe_rel_path(str(s_name))
+                    if "node_modules" in rel.parts:
+                        continue
+                    out_f = src_dir / rel
+                    out_f.parent.mkdir(parents=True, exist_ok=True)
+                    out_f.write_text(s_body, encoding="utf-8", errors="ignore")
+                    unpacked_count += 1
+            except Exception:
+                continue
+
+    # 3. Analyze downloaded JS + unpacked sourcemaps
+    files_to_scan = list(downloaded_files)
+    if src_dir.is_dir():
+        files_to_scan.extend(sorted(p for p in src_dir.rglob("*") if p.is_file() and p.stat().st_size <= 2_000_000)[:250])
+
+    rel_routes: set[str] = set()
+    abs_urls: set[str] = set()
+    ws_urls: set[str] = set()
+    cloud_urls: set[str] = set()
+    dom_sinks: list[tuple[str, str]] = []
+    role_flags: set[str] = set()
+    secret_hits: list[tuple[str, str, str]] = []
+    public_keys: list[tuple[str, str, str]] = []
+
+    for fp in files_to_scan:
+        try:
+            text = fp.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        label = str(fp.relative_to("/workspace")) if str(fp).startswith("/workspace") else fp.name
+        for r in API_ROUTE_RX.findall(text):
+            if len(r) > 2 and not r.endswith((".png", ".jpg", ".svg", ".css", ".woff", ".woff2")):
+                rel_routes.add(r)
+        for u in ABS_API_RX.findall(text):
+            if not any(skip in u.lower() for skip in ("w3.org", "mozilla.org", "reactjs.org", "github.com/facebook", "fonts.googleapis.com", "schema.org", "example.com")):
+                abs_urls.add(u)
+        for w in WS_RX.findall(text):
+            ws_urls.add(w)
+        for c in CLOUD_RX.findall(text):
+            cloud_urls.add(c)
+        for sink in set(DOM_SINK_RX.findall(text)):
+            dom_sinks.append((sink.strip(), label))
+        for rf in set(ROLE_FLAG_RX.findall(text)):
+            role_flags.add(rf)
+        for s_name, s_rx in SECRET_PATTERNS:
+            for match in s_rx.findall(text)[:3]:
+                secret_hits.append((s_name, redact_val(match), label))
+        for p_name, p_rx in PUBLIC_CLIENT_PATTERNS:
+            for match in p_rx.findall(text)[:2]:
+                public_keys.append((p_name, redact_val(match), label))
+
+    # Write deduplicated API endpoints file
+    api_out = sorted(rel_routes) + sorted(u for u in abs_urls if any(k in u.lower() for k in ("/api", "api.", "graphql", "/v1", "/v2", "/rest", "/auth")))
+    (recon_dir / "07_api_endpoints.txt").write_text("\n".join(sorted(set(api_out))) + ("\n" if api_out else ""), encoding="utf-8")
+
+    # Write structured intelligence markdown
+    md = [
+        "# Frontend JS & Sourcemap Intelligence Report",
+        "",
+        f"- **JS Bundles Downloaded:** `{len(downloaded_files)}` (`{js_dir}`)",
+        f"- **Exposed `.js.map` Sourcemaps:** `{len(exposed_maps)}` | **Original Source Files Unpacked:** `{unpacked_count}` (`{src_dir}`)",
+        f"- **Relative API Routes Extracted:** `{len(rel_routes)}` (`07_api_endpoints.txt`)",
+        f"- **WebSocket Endpoints:** `{len(ws_urls)}` | **Cloud Storage URLs:** `{len(cloud_urls)}`",
+        f"- **DOM Sink Occurrences:** `{len(dom_sinks)}` | **Potential High-Signal Secrets:** `{len(secret_hits)}` | **Public Client Keys Filtered (Non-Secret):** `{len(public_keys)}`",
+        "",
+        "## Extracted API Routes (Top 60)",
+    ]
+    for r in sorted(rel_routes)[:60]:
+        md.append(f"- `{r}`")
+    if not rel_routes:
+        md.append("- _None extracted._")
+
+    md.append("\n## External / Backend Service URLs (Top 40)")
+    for u in sorted(abs_urls)[:40]:
+        md.append(f"- `{u}`")
+    if not abs_urls:
+        md.append("- _None extracted._")
+
+    if ws_urls:
+        md.append("\n## WebSocket / Realtime Endpoints")
+        for w in sorted(ws_urls)[:20]:
+            md.append(f"- `{w}`")
+
+    if cloud_urls:
+        md.append("\n## Cloud Storage / CDN Bucket URLs")
+        for c in sorted(cloud_urls)[:25]:
+            md.append(f"- `{c}`")
+
+    md.append("\n## Role / Multi-Tenant / Entitlement Identifiers Found in Client Code")
+    md.append(", ".join(f"`{rf}`" for rf in sorted(role_flags)[:35]) or "_None detected._")
+
+    if dom_sinks:
+        md.append("\n## Client-Side DOM Sinks (Prioritize for Stage G DOM-XSS Verification)")
+        for sink, lbl in sorted(set(dom_sinks))[:35]:
+            md.append(f"- `{sink}` in `{lbl}`")
+
+    md.append("\n## High-Signal Secret Candidates (Redacted — Verify Live Before Filing)")
+    if secret_hits:
+        for s_name, red, lbl in secret_hits[:25]:
+            md.append(f"- **{s_name}:** `{red}` in `{lbl}`")
+    else:
+        md.append("- _No high-signal backend secret patterns detected._")
+
+    if public_keys:
+        md.append("\n## Public Client-Side Keys Filtered Out (DO NOT Report as High/Critical Secret Leaks)")
+        for p_name, red, lbl in public_keys[:20]:
+            md.append(f"- `[PUBLIC_CLIENT_KEY]` **{p_name}:** `{red}` in `{lbl}`")
+
+    (recon_dir / "07_js_intelligence.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    js_json_payload = {
+        "target_url": target_url,
+        "recon_dir": str(recon_dir),
+        "bundles_downloaded": len(downloaded_files),
+        "exposed_sourcemaps": exposed_maps,
+        "unpacked_source_files": unpacked_count,
+        "api_routes": sorted(rel_routes),
+        "external_urls": sorted(abs_urls)[:60],
+        "websocket_urls": sorted(ws_urls),
+        "cloud_urls": sorted(cloud_urls),
+        "role_flags": sorted(role_flags),
+        "dom_sinks": [{"sink": s, "source": lbl} for s, lbl in sorted(set(dom_sinks))[:50]],
+        "secret_candidates_redacted": [{"kind": k, "redacted": r, "source": l} for k, r, l in secret_hits[:30]],
+        "public_keys_filtered": [{"kind": k, "redacted": r, "source": l} for k, r, l in public_keys[:25]],
+    }
+    (recon_dir / "07_js_intelligence.json").write_text(json.dumps(js_json_payload, indent=2) + "\n", encoding="utf-8")
+    if output_json_file is not None:
+        output_json_file.write_text(json.dumps(js_json_payload, indent=2) + "\n", encoding="utf-8")
+    print(
+        f"OK: JS intel complete -> {recon_dir}/07_js_intelligence.md "
+        f"(bundles={len(downloaded_files)}, unpacked_src={unpacked_count}, routes={len(rel_routes)}, "
+        f"sinks={len(dom_sinks)}, secrets={len(secret_hits)}, public_keys_filtered={len(public_keys)})",
+        flush=True,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

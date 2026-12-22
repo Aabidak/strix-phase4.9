@@ -1,0 +1,122 @@
+{
+  "checked_at": "2026-12-05T18:16:44.844106+00:00",
+  "repositories": [
+    {
+      "repo_dir": "anthropic-cybersec-skills",
+      "source_url": "https://github.com/mukul975/Anthropic-Cybersecurity-Skills.git",
+      "branch": "main",
+      "local_commit": "54a798831d22",
+      "remote_commit": "54a798831d22",
+      "update_available": false,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "anthropic-security-review",
+      "source_url": "https://github.com/anthropics/claude-code-security-review.git",
+      "branch": "main",
+      "local_commit": "0c6a49f1fa56",
+      "remote_commit": "0c6a49f1fa56",
+      "update_available": false,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "bugcrowd-vrt",
+      "source_url": "https://github.com/bugcrowd/vulnerability-rating-taxonomy.git",
+      "branch": "master",
+      "local_commit": "75f888a997a1",
+      "remote_commit": "75f888a997a1",
+      "update_available": false,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "cloudflare-security-audit",
+      "source_url": "https://github.com/cloudflare/security-audit-skill.git",
+      "branch": "main",
+      "local_commit": "c1c8a8c14710",
+      "remote_commit": "c1c8a8c14710",
+      "update_available": false,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "mitre-attack-stix",
+      "source_url": "https://github.com/mitre-attack/attack-stix-data.git",
+      "branch": "master",
+      "local_commit": "a8db2f52eb93",
+      "remote_commit": "a8db2f52eb93",
+      "update_available": false,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "nuclei-templates",
+      "source_url": "https://github.com/projectdiscovery/nuclei-templates.git",
+      "branch": "main",
+      "local_commit": "bde1e3a50ff6",
+      "remote_commit": "2f6378612787",
+      "update_available": true,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "owasp-api-security",
+      "source_url": "https://github.com/OWASP/API-Security.git",
+      "branch": "master",
+      "local_commit": "33cea37b2ffd",
+      "remote_commit": "33cea37b2ffd",
+      "update_available": false,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "owasp-asvs",
+      "source_url": "https://github.com/OWASP/ASVS.git",
+      "branch": "master",
+      "local_commit": "621f8e2cce5c",
+      "remote_commit": "621f8e2cce5c",
+      "update_available": false,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "owasp-cheatsheets",
+      "source_url": "https://github.com/OWASP/CheatSheetSeries.git",
+      "branch": "master",
+      "local_commit": "96a8e7f2d564",
+      "remote_commit": "83c625b11adf",
+      "update_available": true,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "owasp-wstg",
+      "source_url": "https://github.com/OWASP/wstg.git",
+      "branch": "master",
+      "local_commit": "9cf6efc6af40",
+      "remote_commit": "e89dbd9da300",
+      "update_available": true,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "redhat-prodsec-skills",
+      "source_url": "https://github.com/RedHatProductSecurity/prodsec-skills.git",
+      "branch": "main",
+      "local_commit": "d7014af4efae",
+      "remote_commit": "d7014af4efae",
+      "update_available": false,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "semgrep-rules",
+      "source_url": "https://github.com/semgrep/semgrep-rules.git",
+      "branch": "develop",
+      "local_commit": "a5ad1714f00c",
+      "remote_commit": "a5ad1714f00c",
+      "update_available": false,
+      "requires_approval": true
+    },
+    {
+      "repo_dir": "trailofbits-skills",
+      "source_url": "https://github.com/trailofbits/skills.git",
+      "branch": "main",
+      "local_commit": "149d7b21f406",
+      "remote_commit": "149d7b21f406",
+      "update_available": false,
+      "requires_approval": true
+    }
+  ]
+}

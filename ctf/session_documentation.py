@@ -1,0 +1,776 @@
+#!/usr/bin/env python3
+"""
+Operator-Defined Session Naming & Evidence-Backed Desktop Documentation (`ctf/session_documentation.py`).
+
+Implements Sections 8, 9, and 10 of the Native Hybrid STRIX CTF Architecture Reconstruction:
+  - Default storage layout:
+      ~/Desktop/Strix_ctf-<PHASENUM>/<SESSION_NAME>/
+          ├── Challenge1_<ActualAgentName>.md
+          ├── Challenge2_<ActualAgentName>.md
+          ├── Session_Summary.md
+          ├── Session_Report.html
+          ├── Session_Report.pdf
+          ├── Evidence_Manifest.json
+          ├── Evidence/
+          └── Logs/
+  - Strict sanitization of session names and filenames (prevents traversal, symlinks, overwrites, cross-session mixing).
+  - Operator-defined session name independent of any target hostname.
+  - All 17 Section-9 fields on every individual Markdown flag report (zero fabricated commands/outputs/PoCs/flags).
+  - Interruption recovery (in-flight challenges marked INTERRUPTED without losing evidence).
+  - Disclosure-controlled flag presentation (`masked` by default, `redacted`, or explicit `plaintext`).
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import os
+import re
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from strix_paths import APP_NAME, APP_PHASE, APP_VERSION
+from ctf.verification_7state import (
+    AppendOnlyVerificationLedger,
+    VERIFICATION_STATES_7,
+    mask_flag,
+    sha256_text,
+    verify_challenge_outcome,
+)
+
+_RESERVED_WIN_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+})
+_SAFE_TOKEN_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,79}$")
+_URL_HOST_LIKE_RX = re.compile(r"^(?:https?://|[0-9]{1,3}(?:\.[0-9]{1,3}){3}$)", re.IGNORECASE)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def resolve_desktop_dir(override: str | Path | None = None) -> Path:
+    """Resolve Desktop dynamically (`override` -> `$STRIX_CTF_DESKTOP_DIR` -> `xdg-user-dir DESKTOP` -> `~/Desktop`)."""
+    raw = str(override or os.environ.get("STRIX_CTF_DESKTOP_DIR") or "").strip()
+    if raw:
+        p = Path(raw).expanduser().resolve()
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    try:
+        out = subprocess.check_output(
+            ["xdg-user-dir", "DESKTOP"], text=True, stderr=subprocess.DEVNULL, timeout=2
+        ).strip()
+        if out and Path(out).is_absolute():
+            p = Path(out).expanduser()
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+    except Exception:
+        pass
+    p = Path.home() / "Desktop"
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def sanitize_identifier(raw: str, *, kind: str = "session", fallback: str = "") -> str:
+    """
+    Strictly sanitize a session name, phase number, or contributor identifier.
+
+    Raises ValueError on directory traversal, separators, NUL/control characters,
+    reserved device names, or empty input (unless fallback is provided).
+    """
+    val = str(raw or "").strip()
+    if not val:
+        if fallback:
+            return fallback
+        raise ValueError(f"Empty {kind} name is not allowed.")
+    if "\x00" in val or any(ord(c) < 32 or ord(c) == 127 for c in val):
+        raise ValueError(f"Invalid control character in {kind} name.")
+    if "/" in val or "\\" in val or ".." in val:
+        raise ValueError(f"Path separator or traversal sequence rejected in {kind} name: {val!r}")
+    if kind == "session" and _URL_HOST_LIKE_RX.match(val):
+        raise ValueError(
+            f"Session name {val!r} looks like a URL or IP address. "
+            "Use an operator-chosen session name independent of any target hostname."
+        )
+    cleaned = re.sub(r"\s+", "_", val)
+    cleaned = re.sub(r"[^A-Za-z0-9._\-]", "", cleaned)
+    cleaned = cleaned.strip("._-")
+    if not cleaned or cleaned in (".", ".."):
+        raise ValueError(f"Sanitized {kind} name is empty for input {val!r}.")
+    if cleaned.upper().split(".")[0] in _RESERVED_WIN_NAMES:
+        cleaned = f"{cleaned}_s"
+    if len(cleaned) > 80:
+        cleaned = cleaned[:80].rstrip("._-")
+    if not _SAFE_TOKEN_RX.match(cleaned):
+        raise ValueError(f"Sanitized {kind} name {cleaned!r} failed strict validation.")
+    return cleaned
+
+
+def _atomic_write_text(path: Path, content: str, *, mode: int = 0o600) -> None:
+    if path.is_symlink():
+        raise ValueError(f"Refusing to write through symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, str(path))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_json(path: Path, data: Any, *, mode: int = 0o600) -> None:
+    _atomic_write_text(path, json.dumps(data, indent=2, sort_keys=False) + "\n", mode=mode)
+
+
+def _ensure_safe_subdir(root: Path, child: Path) -> Path:
+    if child.is_symlink():
+        raise ValueError(f"Refusing symlink directory: {child}")
+    child.mkdir(parents=True, exist_ok=True)
+    if child.resolve().parent != root.resolve() and root.resolve() not in child.resolve().parents:
+        raise ValueError(f"Path escaped session boundary: {child}")
+    return child
+
+
+def _render_flag_display(flag_value: str, mode: str) -> str:
+    if not flag_value:
+        return "NOT_FOUND"
+    m = str(mode or "masked").lower()
+    if m == "redacted":
+        return "[REDACTED_BY_POLICY]"
+    if m == "plaintext":
+        return flag_value
+    return mask_flag(flag_value)
+
+
+def _render_pdf_from_html(html_text: str, pdf_path: Path, fallback_lines: list[str]) -> dict[str, Any]:
+    """Generate a verified PDF report using WeasyPrint (primary) or ReportLab (fallback)."""
+    if pdf_path.is_symlink():
+        raise ValueError(f"Refusing to write PDF through symlink: {pdf_path}")
+    tmp_pdf = pdf_path.with_suffix(".pdf.tmp")
+    engine_used = ""
+    try:
+        import weasyprint  # type: ignore
+
+        weasyprint.HTML(string=html_text).write_pdf(str(tmp_pdf))
+        engine_used = "weasyprint"
+    except Exception:
+        try:
+            from reportlab.lib.pagesizes import letter  # type: ignore
+            from reportlab.pdfgen import canvas  # type: ignore
+
+            c = canvas.Canvas(str(tmp_pdf), pagesize=letter)
+            width, height = letter
+            y = height - 48
+            c.setFont("Helvetica-Bold", 13)
+            for idx, ln in enumerate(fallback_lines):
+                if y < 48:
+                    c.showPage()
+                    y = height - 48
+                    c.setFont("Helvetica", 9)
+                if idx > 0:
+                    c.setFont("Helvetica", 9)
+                c.drawString(40, y, str(ln)[:110])
+                y -= 13
+            c.save()
+            engine_used = "reportlab"
+        except Exception as exc:
+            raise RuntimeError(f"PDF generation failed (neither weasyprint nor reportlab succeeded): {exc}") from exc
+    os.chmod(tmp_pdf, 0o600)
+    os.replace(tmp_pdf, pdf_path)
+    raw = pdf_path.read_bytes()
+    return {
+        "engine": engine_used,
+        "bytes": len(raw),
+        "header_valid": raw.startswith(b"%PDF-"),
+        "sha256": _sha256_bytes(raw),
+    }
+
+
+class CTFSessionDocumentationManager:
+    """Manages operator-named CTF sessions and evidence-backed documentation on Desktop."""
+
+    def __init__(
+        self,
+        *,
+        desktop_dir: str | Path | None = None,
+        phase_num: str | None = None,
+    ) -> None:
+        self.desktop_dir = resolve_desktop_dir(desktop_dir)
+        self.phase_num = sanitize_identifier(phase_num or APP_PHASE, kind="phase")
+        self.phase_root = _ensure_safe_subdir(
+            self.desktop_dir,
+            self.desktop_dir / f"Strix_ctf-{self.phase_num}",
+        )
+
+    def create_or_resume_session(
+        self,
+        session_name: str,
+        *,
+        operator_note: str = "",
+        resume_existing: bool = True,
+        allow_create_unique_on_collision: bool = False,
+        disclosure_mode: str = "masked",
+    ) -> dict[str, Any]:
+        safe_name = sanitize_identifier(session_name, kind="session")
+        if disclosure_mode not in ("masked", "redacted", "plaintext"):
+            disclosure_mode = "masked"
+        session_dir = self.phase_root / safe_name
+        if session_dir.exists():
+            if session_dir.is_symlink():
+                raise ValueError(f"Refusing symlink session directory: {session_dir}")
+            if not resume_existing:
+                if not allow_create_unique_on_collision:
+                    raise FileExistsError(
+                        f"Session '{safe_name}' already exists at {session_dir}. "
+                        "Use resume_existing=True or allow_create_unique_on_collision=True to avoid overwriting."
+                    )
+                suffix = 2
+                while (self.phase_root / f"{safe_name}_{suffix:02d}").exists():
+                    suffix += 1
+                safe_name = f"{safe_name}_{suffix:02d}"
+                session_dir = self.phase_root / safe_name
+
+        _ensure_safe_subdir(self.phase_root, session_dir)
+        _ensure_safe_subdir(session_dir, session_dir / "Evidence")
+        _ensure_safe_subdir(session_dir, session_dir / "Logs")
+        os.chmod(session_dir, 0o700)
+
+        manifest_path = session_dir / "Evidence_Manifest.json"
+        now = _utc_now()
+        if manifest_path.is_file():
+            manifest = self._load_manifest(session_dir)
+            manifest["resumed_at_utc"] = now
+            manifest["resume_count"] = int(manifest.get("resume_count", 0)) + 1
+            manifest["status"] = "ACTIVE"
+        else:
+            session_id = f"SES-{_sha256_bytes(f'{safe_name}:{now}:{os.getpid()}'.encode())[:12].upper()}"
+            manifest = {
+                "schema_version": "strix-ctf-session-manifest-v1",
+                "app_name": APP_NAME,
+                "app_version": APP_VERSION,
+                "phase_num": self.phase_num,
+                "session_id": session_id,
+                "session_name": safe_name,
+                "session_dir": str(session_dir),
+                "operator_note": operator_note.strip()[:500],
+                "disclosure_mode": disclosure_mode,
+                "status": "ACTIVE",
+                "created_at_utc": now,
+                "updated_at_utc": now,
+                "resume_count": 0,
+                "next_challenge_number": 1,
+                "challenges": [],
+                "evidence_files": [],
+                "log_files": [],
+            }
+        self._save_manifest(session_dir, manifest)
+        # Append session lifecycle log entry
+        self._append_log(session_dir, f"[{now}] session_ready name={safe_name} id={manifest['session_id']} resumes={manifest['resume_count']}")
+        return manifest
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if not self.phase_root.is_dir():
+            return out
+        for child in sorted(self.phase_root.iterdir()):
+            if not child.is_dir() or child.is_symlink():
+                continue
+            mp = child / "Evidence_Manifest.json"
+            if not mp.is_file():
+                continue
+            try:
+                m = json.loads(mp.read_text(encoding="utf-8"))
+                chals = m.get("challenges") or []
+                counts: dict[str, int] = {s: 0 for s in VERIFICATION_STATES_7}
+                for ch in chals:
+                    st = str(ch.get("verification_status") or "UNSOLVED")
+                    if st in counts:
+                        counts[st] += 1
+                out.append({
+                    "session_id": m.get("session_id"),
+                    "session_name": m.get("session_name") or child.name,
+                    "session_dir": str(child),
+                    "phase_num": m.get("phase_num") or self.phase_num,
+                    "status": m.get("status", "ACTIVE"),
+                    "disclosure_mode": m.get("disclosure_mode", "masked"),
+                    "created_at_utc": m.get("created_at_utc"),
+                    "updated_at_utc": m.get("updated_at_utc"),
+                    "challenge_count": len(chals),
+                    "status_counts": counts,
+                    "has_summary_md": (child / "Session_Summary.md").is_file(),
+                    "has_report_html": (child / "Session_Report.html").is_file(),
+                    "has_report_pdf": (child / "Session_Report.pdf").is_file(),
+                })
+            except Exception:
+                continue
+        return out
+
+    def get_session(self, session_name: str) -> dict[str, Any]:
+        safe_name = sanitize_identifier(session_name, kind="session")
+        session_dir = self.phase_root / safe_name
+        if not session_dir.is_dir() or session_dir.is_symlink():
+            raise FileNotFoundError(f"Session not found: {safe_name}")
+        return self._load_manifest(session_dir)
+
+    def _load_manifest(self, session_dir: Path) -> dict[str, Any]:
+        mp = session_dir / "Evidence_Manifest.json"
+        if mp.is_symlink():
+            raise ValueError(f"Refusing symlink manifest: {mp}")
+        return json.loads(mp.read_text(encoding="utf-8"))
+
+    def _save_manifest(self, session_dir: Path, manifest: dict[str, Any]) -> None:
+        manifest["updated_at_utc"] = _utc_now()
+        _atomic_write_json(session_dir / "Evidence_Manifest.json", manifest, mode=0o600)
+
+    def _append_log(self, session_dir: Path, line: str) -> Path:
+        log_dir = _ensure_safe_subdir(session_dir, session_dir / "Logs")
+        log_path = log_dir / "session_events.log"
+        if log_path.is_symlink():
+            raise ValueError(f"Refusing symlink log: {log_path}")
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(line.rstrip("\n") + "\n")
+        os.chmod(log_path, 0o600)
+        return log_path
+
+    def record_evidence_file(self, session_name: str, source_path: str | Path, *, label: str = "") -> dict[str, Any]:
+        """Copy an approved local evidence artifact into `Evidence/` with SHA-256 tracking (zero overwrite)."""
+        safe_name = sanitize_identifier(session_name, kind="session")
+        session_dir = self.phase_root / safe_name
+        manifest = self._load_manifest(session_dir)
+        src = Path(source_path).expanduser()
+        if not src.is_file() or src.is_symlink():
+            raise FileNotFoundError(f"Evidence source must be a regular non-symlink file: {src}")
+        ev_dir = _ensure_safe_subdir(session_dir, session_dir / "Evidence")
+        safe_fn = sanitize_identifier(label or src.name, kind="evidence")
+        dst = ev_dir / safe_fn
+        idx = 2
+        while dst.exists():
+            stem = Path(safe_fn).stem
+            suf = Path(safe_fn).suffix
+            dst = ev_dir / f"{stem}_{idx:02d}{suf}"
+            idx += 1
+        data = src.read_bytes()
+        if dst.is_symlink():
+            raise ValueError("Refusing symlink write.")
+        dst.write_bytes(data)
+        os.chmod(dst, 0o600)
+        digest = _sha256_bytes(data)
+        rec = {
+            "filename": dst.name,
+            "relative_path": f"Evidence/{dst.name}",
+            "original_name": src.name,
+            "size_bytes": len(data),
+            "sha256": digest,
+            "recorded_at_utc": _utc_now(),
+        }
+        manifest.setdefault("evidence_files", []).append(rec)
+        self._save_manifest(session_dir, manifest)
+        self._append_log(session_dir, f"[{rec['recorded_at_utc']}] evidence_added file={rec['relative_path']} sha256={digest}")
+        return rec
+
+    def record_challenge_finding(
+        self,
+        *,
+        session_name: str,
+        challenge_id: str,
+        title: str,
+        category: str,
+        contributor_id: str,
+        description: str,
+        observations: list[str] | None = None,
+        local_artifacts: list[str] | None = None,
+        methodology: str = "",
+        tools_used: list[str] | None = None,
+        commands_recorded: list[str] | None = None,
+        supporting_output: str = "",
+        candidate_flag: str = "",
+        disclosure_mode: str | None = None,
+        verifier_id: str = "AG-12-Verifier",
+        expected_flag_sha256: str = "",
+        platform_receipt: dict[str, Any] | None = None,
+        fixture_proof: dict[str, Any] | None = None,
+        limitations: str = "",
+        submission_status: str = "unsubmitted",
+        provenance_source: str = "",
+        partial_progress_notes: str = "",
+        interrupted: bool = False,
+        inconclusive_reason: str = "",
+        contributing_agents: list[str] | None = None,
+        kb_references: list[str] | None = None,
+        model_used: str = "",
+        tokens_used: int = 0,
+    ) -> dict[str, Any]:
+        """
+        Independently verify and document one challenge finding as `ChallengeN_<ActualAgentName>.md`.
+
+        All 17 Section-9 fields are written truthfully; missing values remain `NOT_RECORDED`.
+        """
+        safe_session = sanitize_identifier(session_name, kind="session")
+        session_dir = self.phase_root / safe_session
+        manifest = self._load_manifest(session_dir)
+        eff_disclosure = disclosure_mode or str(manifest.get("disclosure_mode") or "masked")
+        safe_agent = sanitize_identifier(contributor_id, kind="agent")
+        safe_chal_id = sanitize_identifier(challenge_id, kind="challenge_id")
+
+        # Hash any existing local artifacts without fabricating missing files
+        artifact_records: list[dict[str, Any]] = []
+        artifact_hashes: list[str] = []
+        for art in (local_artifacts or []):
+            ap = Path(art).expanduser()
+            if ap.is_file() and not ap.is_symlink():
+                h = _sha256_file(ap)
+                artifact_hashes.append(h)
+                artifact_records.append({"path": str(ap), "sha256": h, "size_bytes": ap.stat().st_size, "exists": True})
+            else:
+                artifact_records.append({"path": str(art), "sha256": "NOT_AVAILABLE", "exists": False})
+
+        # Compute supporting output hash if provided
+        supp_text = str(supporting_output or "")
+        supp_sha = _sha256_bytes(supp_text.encode("utf-8")) if supp_text else "NOT_RECORDED"
+
+        # Independent 7-state verification (proposer != verifier!) with hash-chained ledger
+        ledger = AppendOnlyVerificationLedger(
+            _ensure_safe_subdir(session_dir, session_dir / "Evidence") / "verification_ledger.jsonl"
+        )
+        verification = verify_challenge_outcome(
+            challenge_id=safe_chal_id,
+            proposer_id=contributor_id,
+            verifier_id=verifier_id,
+            candidate_flag=candidate_flag,
+            expected_flag_sha256=expected_flag_sha256,
+            platform_receipt=platform_receipt,
+            fixture_proof=fixture_proof,
+            partial_progress_notes=partial_progress_notes,
+            interrupted=interrupted,
+            inconclusive_reason=inconclusive_reason,
+            submission_status=submission_status,
+            artifact_sha256s=artifact_hashes,
+            ledger=ledger,
+        )
+
+        # Assign stable sequential challenge number (never overwrite existing files!)
+        cnum = int(manifest.get("next_challenge_number", len(manifest.get("challenges", [])) + 1))
+        manifest["next_challenge_number"] = cnum + 1
+        md_name = f"Challenge{cnum}_{safe_agent}.md"
+        md_path = session_dir / md_name
+        suffix = 2
+        while md_path.exists():
+            md_name = f"Challenge{cnum}_{safe_agent}_Report{suffix:02d}.md"
+            md_path = session_dir / md_name
+            suffix += 1
+
+        now = _utc_now()
+        flag_display = _render_flag_display(candidate_flag, eff_disclosure)
+        if candidate_flag and eff_disclosure != "plaintext":
+            supp_text = supp_text.replace(candidate_flag, flag_display)
+        obs_list = [
+            (str(o).replace(candidate_flag, flag_display) if (candidate_flag and eff_disclosure != "plaintext") else str(o))
+            for o in (observations or [])
+            if str(o).strip()
+        ]
+        tools_list = [str(t) for t in (tools_used or []) if str(t).strip()]
+        cmd_list = [str(c) for c in (commands_recorded or []) if str(c).strip()]
+        contrib_list = sorted({str(contributor_id), *[str(a) for a in (contributing_agents or []) if str(a).strip()]})
+
+        # Render all 17 Section-9 fields explicitly
+        md_lines = [
+            f"# Challenge {cnum}: {title} (`{safe_chal_id}`)",
+            "",
+            f"- **1. Challenge Identifier and Title:** `{safe_chal_id}` — {title}",
+            f"- **2. Challenge Category:** `{category}`",
+            f"- **3. Session Name:** `{safe_session}` (`{manifest['session_id']}`)",
+            f"- **4. Actual Contributor Identifier:** `{contributor_id}` (contributors: {', '.join(f'`{x}`' for x in contrib_list)})",
+            "",
+            "## 5. Challenge Description",
+            description.strip() if description.strip() else "NOT_RECORDED",
+            "",
+            "## 6. Recorded Observations",
+            *( [f"- {o}" for o in obs_list] if obs_list else ["- NOT_RECORDED"] ),
+            "",
+            "## 7. Relevant Local Artifact References",
+            *(
+                [f"- `{ar['path']}` (exists={ar['exists']}, sha256=`{ar['sha256']}`)" for ar in artifact_records]
+                if artifact_records
+                else ["- NOT_RECORDED"]
+            ),
+            "",
+            "## 8. Recorded Analysis Methodology",
+            methodology.strip() if methodology.strip() else "NOT_RECORDED",
+            "",
+            "## 9. Actual Tools Used",
+            *( [f"- `{t}`" for t in tools_list] if tools_list else ["- NONE_RECORDED"] ),
+            "",
+            "## 10. Existing Recorded Commands or Procedures",
+            *( ["```text", *cmd_list, "```"] if cmd_list else ["NOT_RECORDED"] ),
+            "",
+            "## 11. Supporting Output and Evidence",
+            *( ["```text", supp_text[:8000], "```"] if supp_text else ["NOT_RECORDED"] ),
+            "",
+            "## 12. Recorded Flag Value (Subject to Disclosure Settings)",
+            f"- **Disclosure Mode:** `{eff_disclosure}`",
+            f"- **Flag Value:** `{flag_display}`",
+            f"- **Distinction:** Candidate/Unverified vs Verified vs Platform-Accepted — `{verification['status']}`",
+            "",
+            "## 13. Evidence Hashes (SHA-256)",
+            f"- **Flag SHA-256:** `{verification['flag_sha256'] or 'NOT_APPLICABLE'}`",
+            f"- **Supporting Output SHA-256:** `{supp_sha}`",
+            *( [f"- **Artifact SHA-256:** `{h}`" for h in artifact_hashes] if artifact_hashes else ["- **Artifact SHA-256:** `NOT_RECORDED`"] ),
+            "",
+            "## 14. Independent Verification Outcome",
+            f"- **Canonical Status:** `{verification['status']}`",
+            f"- **Independent Verifier:** `{verifier_id}` (anti_self_approval={verification['checks']['anti_self_approval_passed']})",
+            f"- **Format Valid:** `{verification['checks']['format_valid']}` (note: format alone is NOT proof of correctness)",
+            f"- **Expected Hash Match:** `{verification['checks']['expected_sha256_matched']}`",
+            f"- **Fixture Proof Verified:** `{verification['checks']['fixture_proof_verified']}`",
+            f"- **Platform Receipt Accepted:** `{verification['checks']['platform_receipt_accepted']}`",
+            *[f"- Reason: {r}" for r in verification["reasons"]],
+            "",
+            "## 15. Known Limitations",
+            limitations.strip() if limitations.strip() else "None recorded beyond documented execution boundaries.",
+            "",
+            "## 16. Submission Status",
+            f"- **Submission Status:** `{verification['submission_status']}`",
+            "",
+            "## 17. Timestamp and Provenance",
+            f"- **Recorded At (UTC):** `{now}`",
+            f"- **Provenance Source:** `{provenance_source or 'native_hybrid_strix_ctf_session'}`",
+            f"- **Model Used:** `{model_used or 'deterministic_local'}` | **Tokens Used:** `{int(tokens_used)}`",
+            f"- **Knowledge References:** {', '.join(f'`{k}`' for k in (kb_references or [])) if kb_references else 'NONE_RECORDED'}",
+            "",
+        ]
+        md_content = "\n".join(md_lines)
+        _atomic_write_text(md_path, md_content, mode=0o600)
+        md_sha = _sha256_file(md_path)
+
+        record = {
+            "challenge_number": cnum,
+            "challenge_id": safe_chal_id,
+            "title": title,
+            "category": category,
+            "contributor_id": contributor_id,
+            "contributing_agents": contrib_list,
+            "verifier_id": verifier_id,
+            "verification_status": verification["status"],
+            "verification": verification,
+            "submission_status": verification["submission_status"],
+            "disclosure_mode": eff_disclosure,
+            "flag_display": flag_display,
+            "flag_sha256": verification["flag_sha256"],
+            "supporting_output_sha256": supp_sha,
+            "report_file": md_name,
+            "report_sha256": md_sha,
+            "tools_used": tools_list,
+            "kb_references": list(kb_references or []),
+            "local_artifacts": artifact_records,
+            "model_used": model_used or "deterministic_local",
+            "tokens_used": int(tokens_used),
+            "recorded_at_utc": now,
+            "provenance_source": provenance_source or "native_hybrid_strix_ctf_session",
+        }
+        manifest.setdefault("challenges", []).append(record)
+        self._save_manifest(session_dir, manifest)
+        self._append_log(
+            session_dir,
+            f"[{now}] challenge_recorded num={cnum} id={safe_chal_id} agent={safe_agent} "
+            f"status={verification['status']} report={md_name} sha256={md_sha[:16]}",
+        )
+        return record
+
+    def mark_interrupted(self, session_name: str, *, reason: str = "Operator interruption or shutdown") -> dict[str, Any]:
+        """Recoverable interruption handler: marks session & any in-flight entries INTERRUPTED without losing data."""
+        safe_session = sanitize_identifier(session_name, kind="session")
+        session_dir = self.phase_root / safe_session
+        manifest = self._load_manifest(session_dir)
+        manifest["status"] = "INTERRUPTED"
+        manifest["interruption_reason"] = reason[:300]
+        now = _utc_now()
+        manifest["interrupted_at_utc"] = now
+        for ch in manifest.get("challenges") or []:
+            if ch.get("verification_status") in ("", "PENDING", "RUNNING"):
+                ch["verification_status"] = "INTERRUPTED"
+        self._save_manifest(session_dir, manifest)
+        self._append_log(session_dir, f"[{now}] session_interrupted reason={reason[:160]}")
+        return manifest
+
+    def export_session_reports(self, session_name: str) -> dict[str, Any]:
+        """Generate `Session_Summary.md`, `Session_Report.html`, and `Session_Report.pdf`, updating `Evidence_Manifest.json`."""
+        safe_session = sanitize_identifier(session_name, kind="session")
+        session_dir = self.phase_root / safe_session
+        manifest = self._load_manifest(session_dir)
+        chals = manifest.get("challenges") or []
+        now = _utc_now()
+
+        counts: dict[str, int] = {s: 0 for s in VERIFICATION_STATES_7}
+        total_tokens = 0
+        for ch in chals:
+            st = str(ch.get("verification_status") or "UNSOLVED")
+            counts[st] = counts.get(st, 0) + 1
+            total_tokens += int(ch.get("tokens_used") or 0)
+
+        # 1. Session_Summary.md
+        sum_lines = [
+            f"# {APP_NAME} Session Summary — `{safe_session}`",
+            "",
+            f"- **Session ID:** `{manifest['session_id']}`",
+            f"- **Phase:** `{manifest['phase_num']}`",
+            f"- **Session Status:** `{manifest.get('status', 'ACTIVE')}`",
+            f"- **Disclosure Mode:** `{manifest.get('disclosure_mode', 'masked')}`",
+            f"- **Generated (UTC):** `{now}`",
+            f"- **Total Challenges Recorded:** `{len(chals)}` | **Total Tokens Used:** `{total_tokens}`",
+            "",
+            "## Verification Status Counts (Canonical 7-State Model)",
+            "",
+            "| Status | Count |",
+            "|---|---:|",
+            *[f"| `{st}` | {counts.get(st, 0)} |" for st in VERIFICATION_STATES_7],
+            "",
+            "## Recorded Challenges",
+            "",
+            "| # | Challenge ID | Title | Category | Contributor | Verifier | Status | Flag (Policy) | Report |",
+            "|---:|---|---|---|---|---|---|---|---|",
+            *[
+                f"| {c['challenge_number']} | `{c['challenge_id']}` | {c['title']} | `{c['category']}` | `{c['contributor_id']}` | `{c['verifier_id']}` | `{c['verification_status']}` | `{c['flag_display']}` | [{c['report_file']}]({c['report_file']}) |"
+                for c in chals
+            ],
+            "",
+            "## Evidence Files",
+            "",
+            *(
+                [f"- `{ef['relative_path']}` (sha256=`{ef['sha256']}`, {ef['size_bytes']} bytes)" for ef in (manifest.get("evidence_files") or [])]
+                if manifest.get("evidence_files")
+                else ["- No standalone copied evidence files recorded yet."]
+            ),
+            "",
+        ]
+        summary_md = "\n".join(sum_lines)
+        sum_path = session_dir / "Session_Summary.md"
+        _atomic_write_text(sum_path, summary_md, mode=0o600)
+
+        # 2. Session_Report.html
+        rows_html = []
+        for c in chals:
+            st = str(c.get("verification_status") or "UNSOLVED")
+            badge_cls = (
+                "ok" if st == "SOLVED_VERIFIED"
+                else ("warn" if st in ("FLAG_FOUND_UNSUBMITTED", "PARTIALLY_SOLVED") else "bad")
+            )
+            rows_html.append(
+                "<tr>"
+                f"<td>{int(c['challenge_number'])}</td>"
+                f"<td><code>{html.escape(str(c['challenge_id']))}</code></td>"
+                f"<td>{html.escape(str(c['title']))}</td>"
+                f"<td>{html.escape(str(c['category']))}</td>"
+                f"<td><code>{html.escape(str(c['contributor_id']))}</code></td>"
+                f"<td><code>{html.escape(str(c['verifier_id']))}</code></td>"
+                f"<td><span class='badge {badge_cls}'>{html.escape(st)}</span></td>"
+                f"<td><code>{html.escape(str(c['flag_display']))}</code></td>"
+                f"<td><code>{html.escape(str(c['flag_sha256'])[:16])}</code></td>"
+                "</tr>"
+            )
+        status_cards = "".join(
+            f"<div class='card'><div class='lbl'>{html.escape(st)}</div><div class='val'>{counts.get(st, 0)}</div></div>"
+            for st in VERIFICATION_STATES_7
+        )
+        html_doc = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{html.escape(APP_NAME)} Session Report — {html.escape(safe_session)}</title>
+<style>
+  body {{ font-family: DejaVu Sans, Arial, sans-serif; margin: 24px; color: #16202a; background: #f7f9fc; }}
+  h1 {{ margin-bottom: 4px; color: #0b2545; }}
+  .meta {{ color: #475569; font-size: 13px; margin-bottom: 18px; }}
+  .grid {{ display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }}
+  .card {{ background: #ffffff; border: 1px solid #d7e0ea; border-radius: 6px; padding: 10px 14px; min-width: 140px; }}
+  .lbl {{ font-size: 10px; color: #475569; letter-spacing: 0.4px; }}
+  .val {{ font-size: 20px; font-weight: bold; color: #0b2545; }}
+  table {{ width: 100%; border-collapse: collapse; background: #fff; font-size: 12px; }}
+  th, td {{ border: 1px solid #d7e0ea; padding: 7px 8px; text-align: left; vertical-align: top; }}
+  th {{ background: #0b2545; color: #fff; }}
+  .badge {{ padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: bold; }}
+  .ok {{ background: #dcfce7; color: #166534; }}
+  .warn {{ background: #fef3c7; color: #92400e; }}
+  .bad {{ background: #fee2e2; color: #991b1b; }}
+  code {{ font-family: DejaVu Sans Mono, monospace; font-size: 11px; }}
+</style>
+</head>
+<body>
+  <h1>{html.escape(APP_NAME)} — Session Report: {html.escape(safe_session)}</h1>
+  <div class="meta">
+    Session ID: <code>{html.escape(str(manifest['session_id']))}</code> |
+    Phase: <code>{html.escape(str(manifest['phase_num']))}</code> |
+    Status: <code>{html.escape(str(manifest.get('status', 'ACTIVE')))}</code> |
+    Disclosure: <code>{html.escape(str(manifest.get('disclosure_mode', 'masked')))}</code> |
+    Generated: <code>{html.escape(now)}</code> |
+    Tokens: <code>{total_tokens}</code>
+  </div>
+  <div class="grid">{status_cards}</div>
+  <h2>Recorded Challenges ({len(chals)})</h2>
+  <table>
+    <thead><tr><th>#</th><th>ID</th><th>Title</th><th>Category</th><th>Contributor</th><th>Verifier</th><th>7-State Verdict</th><th>Flag (Policy)</th><th>Flag SHA-256</th></tr></thead>
+    <tbody>{''.join(rows_html) if rows_html else '<tr><td colspan="9">No challenges recorded yet.</td></tr>'}</tbody>
+  </table>
+  <p class="meta" style="margin-top:18px;">Note: Format-only flag matches are NEVER marked SOLVED_VERIFIED. All entries reflect recorded execution evidence only.</p>
+</body>
+</html>
+"""
+        html_path = session_dir / "Session_Report.html"
+        _atomic_write_text(html_path, html_doc, mode=0o600)
+
+        # 3. Session_Report.pdf
+        pdf_path = session_dir / "Session_Report.pdf"
+        fallback_lines = [
+            f"{APP_NAME} Session Report: {safe_session}",
+            f"Session ID: {manifest['session_id']} | Phase: {manifest['phase_num']} | Generated: {now}",
+            f"Total Challenges: {len(chals)} | Tokens: {total_tokens}",
+            *[f"Status {st}: {counts.get(st, 0)}" for st in VERIFICATION_STATES_7],
+            "---",
+            *[
+                f"#{c['challenge_number']} {c['challenge_id']} | {c['title']} | {c['category']} | {c['verification_status']} | {c['contributor_id']}"
+                for c in chals
+            ],
+        ]
+        pdf_meta = _render_pdf_from_html(html_doc, pdf_path, fallback_lines)
+
+        manifest["reports"] = {
+            "generated_at_utc": now,
+            "summary_md": {"file": "Session_Summary.md", "sha256": _sha256_file(sum_path)},
+            "report_html": {"file": "Session_Report.html", "sha256": _sha256_file(html_path)},
+            "report_pdf": {"file": "Session_Report.pdf", **pdf_meta},
+        }
+        self._save_manifest(session_dir, manifest)
+        self._append_log(session_dir, f"[{now}] reports_exported pdf_engine={pdf_meta['engine']} pdf_bytes={pdf_meta['bytes']}")
+        return {
+            "session_dir": str(session_dir),
+            "summary_md": str(sum_path),
+            "report_html": str(html_path),
+            "report_pdf": str(pdf_path),
+            "manifest_json": str(session_dir / "Evidence_Manifest.json"),
+            "pdf_meta": pdf_meta,
+            "status_counts": counts,
+        }

@@ -1,0 +1,206 @@
+{
+  "version": "1.0.0",
+  "default_profile": "BALANCED",
+  "ports": {
+    "router": 9192,
+    "dashboard": 9195,
+    "brain": 9196
+  },
+  "providers": {
+    "nvidia_nim": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://integrate.api.nvidia.com/v1",
+      "api_key_env": "NVIDIA_API_KEY",
+      "api_key": "YOUR_NVIDIA_API_KEY_HERE",
+      "models": [
+        "nvidia/llama-3.1-nemotron-ultra-253b-v1",
+        "qwen/qwen2.5-coder-32b-instruct",
+        "meta/llama-3.3-70b-instruct"
+      ],
+      "context_window": 131072,
+      "rate_limits": { "rpm": 40, "tpm": 200000, "rpd": 2000 }
+    },
+    "openrouter": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key_env": "OPENROUTER_API_KEY",
+      "api_key": "YOUR_OPENROUTER_API_KEY_HERE",
+      "models": [
+        "deepseek/deepseek-r1",
+        "anthropic/claude-3.5-sonnet",
+        "openai/gpt-4o-mini"
+      ],
+      "context_window": 128000,
+      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 2000 }
+    },
+    "openai": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "api_key": "YOUR_OPENAI_API_KEY_HERE",
+      "models": [
+        "o3-mini",
+        "gpt-4.1",
+        "gpt-4.1-mini",
+        "gpt-4o-mini"
+      ],
+      "context_window": 128000,
+      "rate_limits": { "rpm": 60, "tpm": 300000, "rpd": 5000 }
+    },
+    "anthropic": {
+      "enabled": true,
+      "protocol": "anthropic",
+      "base_url": "https://api.anthropic.com/v1/messages",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "api_key": "YOUR_ANTHROPIC_API_KEY_HERE",
+      "anthropic_version": "2023-06-01",
+      "models": [
+        "claude-sonnet-4-20250514",
+        "claude-3-7-sonnet-20250219",
+        "claude-3-5-haiku-20241022"
+      ],
+      "context_window": 200000,
+      "rate_limits": { "rpm": 50, "tpm": 200000, "rpd": 3000 }
+    },
+    "gemini": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "api_key_env": "GEMINI_API_KEY",
+      "api_key": "YOUR_GEMINI_API_KEY_HERE",
+      "models": [
+        "gemini-2.5-pro",
+        "gemini-2.5-flash",
+        "gemini-2.0-flash-lite"
+      ],
+      "context_window": 1048576,
+      "rate_limits": { "rpm": 60, "tpm": 1000000, "rpd": 1500 }
+    },
+    "deepseek": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_env": "DEEPSEEK_API_KEY",
+      "api_key": "YOUR_DEEPSEEK_API_KEY_HERE",
+      "models": [
+        "deepseek-reasoner",
+        "deepseek-chat"
+      ],
+      "context_window": 65536,
+      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 3000 }
+    },
+    "groq": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://api.groq.com/openai/v1",
+      "api_key_env": "GROQ_API_KEY",
+      "api_key": "YOUR_GROQ_API_KEY_HERE",
+      "models": [
+        "llama-3.3-70b-versatile",
+        "qwen-qwq-32b",
+        "llama-3.1-8b-instant"
+      ],
+      "context_window": 131072,
+      "rate_limits": { "rpm": 30, "tpm": 12000, "rpd": 1000 }
+    },
+    "mistral": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://api.mistral.ai/v1",
+      "api_key_env": "MISTRAL_API_KEY",
+      "api_key": "YOUR_MISTRAL_API_KEY_HERE",
+      "models": [
+        "mistral-large-latest",
+        "codestral-latest",
+        "mistral-small-latest"
+      ],
+      "context_window": 128000,
+      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 3000 }
+    },
+    "cerebras": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://api.cerebras.ai/v1",
+      "api_key_env": "CEREBRAS_API_KEY",
+      "api_key": "YOUR_CEREBRAS_API_KEY_HERE",
+      "models": [
+        "llama-3.3-70b",
+        "llama3.1-8b"
+      ],
+      "context_window": 131072,
+      "rate_limits": { "rpm": 30, "tpm": 60000, "rpd": 1000 }
+    },
+    "together": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://api.together.xyz/v1",
+      "api_key_env": "TOGETHER_API_KEY",
+      "api_key": "YOUR_TOGETHER_API_KEY_HERE",
+      "models": [
+        "deepseek-ai/DeepSeek-R1",
+        "Qwen/Qwen2.5-Coder-32B-Instruct",
+        "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+      ],
+      "context_window": 131072,
+      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 3000 }
+    },
+    "fireworks": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://api.fireworks.ai/inference/v1",
+      "api_key_env": "FIREWORKS_API_KEY",
+      "api_key": "YOUR_FIREWORKS_API_KEY_HERE",
+      "models": [
+        "accounts/fireworks/models/deepseek-r1",
+        "accounts/fireworks/models/qwen2p5-coder-32b-instruct",
+        "accounts/fireworks/models/llama-v3p3-70b-instruct"
+      ],
+      "context_window": 131072,
+      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 3000 }
+    },
+    "huggingface": {
+      "enabled": true,
+      "protocol": "openai",
+      "base_url": "https://router.huggingface.co/v1",
+      "api_key_env": "HF_TOKEN",
+      "api_key": "YOUR_HUGGINGFACE_TOKEN_HERE",
+      "models": [
+        "Qwen/Qwen2.5-Coder-32B-Instruct",
+        "meta-llama/Llama-3.3-70B-Instruct"
+      ],
+      "context_window": 65536,
+      "rate_limits": { "rpm": 30, "tpm": 100000, "rpd": 1000 }
+    },
+    "custom_openai": {
+      "enabled": false,
+      "protocol": "openai",
+      "base_url_env": "CUSTOM_OPENAI_BASE_URL",
+      "base_url": "YOUR_CUSTOM_OPENAI_BASE_URL_HERE",
+      "api_key_env": "CUSTOM_OPENAI_API_KEY",
+      "api_key": "YOUR_CUSTOM_OPENAI_API_KEY_HERE",
+      "model_env": "CUSTOM_OPENAI_MODEL",
+      "models": [
+        "YOUR_CUSTOM_OPENAI_MODEL_HERE"
+      ],
+      "context_window": 65536,
+      "rate_limits": { "rpm": 60, "tpm": 200000, "rpd": 5000 }
+    },
+    "ollama": {
+      "enabled": false,
+      "protocol": "ollama",
+      "enable_env": "OLLAMA_ENABLED",
+      "base_url_env": "OLLAMA_BASE_URL",
+      "base_url": "http://127.0.0.1:11434/v1",
+      "tags_url": "http://127.0.0.1:11434/api/tags",
+      "models": [
+        "qwen2.5-coder:14b",
+        "llama3.1:8b"
+      ],
+      "context_window": 32768,
+      "rate_limits": { "rpm": 120, "tpm": 500000, "rpd": 50000 }
+    }
+  }
+}

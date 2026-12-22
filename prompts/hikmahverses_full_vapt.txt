@@ -1,0 +1,57 @@
+# Authorized Full VAPT Scope & Assessment Prompt — HikmahVerses
+
+## 1. Engagement Scope
+- **Primary In-Scope Targets:**
+  - `https://app.hikmahverses.com/` (React SPA web frontend)
+  - `https://api.hikmahverses.com/` (Backend REST/JSON API)
+- **Secondary In-Scope (Passive / Inventory Only unless confirmed in engagement scope):**
+  - First-party `*.hikmahverses.com` subdomains referenced by the frontend bundle (`lms`, `hifz`, `poems`, `qfc`, `rup`, `stories`, `verify`, `words`, `hikmahverses.com`).
+- **Strictly Out of Scope (DO NOT test or send active traffic):**
+  - Third-party payment, auth, CDN, and messaging providers (`stripe.com`, `razorpay.com`, `accounts.google.com`, `cloudflare.com`, `wati.io`, `wa.me`, social share links).
+  - Any third-party domains outside `*.hikmahverses.com`.
+
+## 2. Rules of Engagement & Safety Constraints
+- Operate strictly non-destructively: no DoS/stress testing, no mass account spam, no destructive data modification or deletion, and no bypassing anti-bot/CAPTCHA controls.
+- Use local sandbox terminal tools (`curl`, `httpx`, JS bundle inspection) and the browser tool directly; do NOT stall if optional external web-search APIs are unconfigured.
+- Keep rate low and bounded; stop and summarize cleanly if blocked by WAF/rate limits rather than hammering endpoints.
+- Redact all tokens, cookies, session IDs, API keys, passwords, and personal data before recording notes or final reports.
+
+## 3. Authenticated Testing Context (Optional — Fill In Before Running)
+- **Test Account A (Standard User):** `<replace_with_authorized_test_email_A>` / `<password_or_token_A>`
+- **Test Account B (Second User / Tenant for Isolation Checks):** `<replace_with_authorized_test_email_B>` / `<password_or_token_B>`
+- *(If left blank, perform full unauthenticated VAPT + public API/SPA/header/auth-flow posture assessment, and note authenticated coverage gaps clearly.)*
+
+## 4. Structured Full VAPT Phases
+Execute in order and record coverage for every phase:
+
+### Phase 1 — Attack Surface & Asset Inventory
+- Map HTTP/TLS headers, redirects, cookies, and Cloudflare edge vs origin behavior across `app.hikmahverses.com` and `api.hikmahverses.com`.
+- Inspect the production frontend JS bundle(s) and check for exposed `.js.map` source maps, hidden API routes, undocumented versions (`/api/v1`, `/api/v2`), OpenAPI/Swagger/GraphQL docs, and hardcoded privileged secrets (separating truly privileged secrets from intentionally public client publishable keys).
+
+### Phase 2 — Browser Isolation & Transport Posture
+- Verify CORS policies (`Origin` reflection, `null`, subdomain wildcards + `Access-Control-Allow-Credentials`, `Vary: Origin`) on both `app.hikmahverses.com` and `api.hikmahverses.com`.
+- Audit `Content-Security-Policy`, `Strict-Transport-Security`, `X-Frame-Options` / `frame-ancestors`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, and cookie flags (`HttpOnly`, `Secure`, `SameSite`, `Domain`).
+
+### Phase 3 — Authentication, Session & Anti-Abuse Controls
+- Review login, registration, email verification, password reset, OAuth/Google Sign-In callback handling, and session refresh/logout endpoints.
+- Check for account enumeration oracles, password-reset Host-header trust issues, JWT validation/expiry/revocation weaknesses, weak session invalidation, and missing rate limiting / brute-force protections (within safe low-volume verification bounds).
+
+### Phase 4 — Authorization, Multi-Tenant & Business Logic Verification
+- Verify OWASP API Top 10 controls across discovered endpoints:
+  - **API1 (BOLA / IDOR):** Cross-user / cross-tenant object ID access control.
+  - **API3 (BOPLA / Mass Assignment):** Excess sensitive fields in responses and privileged field injection on write endpoints.
+  - **API5 (BFLA):** Admin, internal, export, or role-restricted endpoints rejecting standard or unauthenticated callers.
+  - **API4 / API6:** Pagination/query size caps, business-flow abuse, and client-side vs server-side plan/entitlement enforcement.
+- Review payment/checkout integration flows (Stripe/Razorpay client-to-backend handoff, server-side pricing/plan verification, order state integrity — strictly against `api.hikmahverses.com`, never against third-party payment hosts).
+
+### Phase 5 — Input Validation, SSRF & Real-Time Channels
+- Check input validation boundaries across query parameters, JSON bodies, file uploads, redirects, and any discovered WebSocket/SSE endpoints for injection risks, open redirects, SSRF boundaries, and verbose error/stack-trace leakage.
+
+## 5. Evidence, Counterevidence & Final VAPT Deliverable
+- Apply strict false-positive filtering: separate **Confirmed Vulnerabilities** (verified with non-destructive reproducible evidence and no blocking compensating control) from **Defense-in-Depth Hardening / Informational** observations.
+- Produce a professional VAPT report containing:
+  1. **Executive Summary** & **Scope/Coverage Matrix** (tested vs untested areas).
+  2. **Findings Table** (ID, Title, Severity, CVSS v3.1 score, CWE, OWASP category, Asset).
+  3. **Detailed Findings** for each confirmed issue: CVSS v3.1 vector, exact endpoint/method, root cause, business impact, redacted verification evidence, and concrete code/config remediation.
+  4. **Prioritized Remediation Roadmap** (Quick Wins 0–7 days vs Architectural 30–90 days).
+- Call `finish_scan` once all phases are completed and documented.

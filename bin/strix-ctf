@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Hybrid STRIX CTF v8.2.2-ctf — Dedicated CTF Entry Point (delegates to native bin/strix)
+set -euo pipefail
+_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export STRIX_CTF_HOME="$(cd "${_DIR}/.." && pwd)"
+export STRIX_HOME="$STRIX_CTF_HOME"
+export STRIX_CTF_MODE="1"
+exec "${_DIR}/strix" "$@"

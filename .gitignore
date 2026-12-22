@@ -1,0 +1,63 @@
+# Python & virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Local secrets & user-specific configs (NEVER commit real credentials)
+.env
+.env.*
+!.env.example
+config/api_keys.env
+config/*.local*
+config/providers.local.json
+config/providers.json
+config/cli-config.json
+config/mcp-config.json
+config/settings.json
+*.pem
+*.key
+*.secret
+*.secret.*
+*.secrets*
+*secret_backup*
+
+# Runtime state, logs & databases
+logs/*
+!logs/.gitkeep
+data/*.db
+data/*.db-*
+data/*.log
+ctf_projects/CTF-*
+ctf_projects/_shared/
+ctf_projects/active_workspace.json
+ctf_projects/_shared_ctf_knowledge.db*
+knowledge-base/*.db-wal
+knowledge-base/*.db-shm
+
+# Temporary outputs
+*.tmp
+*.bak
+.DS_Store
+
+ctf_projects/tmp_*
+ctf_projects/*.db*
+
+# Private manual flag-evidence exports (NEVER track or publish)
+STRIX_CTF_*FLAG_EVIDENCE*
+logs/private_*
+
+# Candidate isolated runtime dirs & unmodified 116MB native ELF (tracked by SHA-256 in CANDIDATE_FREEZE_MANIFEST.json)
+run/
+strix_runs/
+sessions/
+bin/strix.real
+
+assurance/
+*.pyc
+enterprise_p65_state/
+sandbox_tool_inventory_cache.json
+skill-registry/tool_health.json
+skill-registry/toolchain_verified.json
