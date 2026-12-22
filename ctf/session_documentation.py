@@ -440,6 +440,9 @@ class CTFSessionDocumentationManager:
         kb_references: list[str] | None = None,
         model_used: str = "",
         tokens_used: int = 0,
+        canonical_key: str = "",
+        existing_challenge_number: int | None = None,
+        overwrite_existing: bool = False,
     ) -> dict[str, Any]:
         """
         Independently verify and document one challenge finding as `ChallengeN_<ActualAgentName>.md`.
@@ -489,16 +492,39 @@ class CTFSessionDocumentationManager:
             ledger=ledger,
         )
 
-        # Assign stable sequential challenge number (never overwrite existing files!)
-        cnum = int(manifest.get("next_challenge_number", len(manifest.get("challenges", [])) + 1))
-        manifest["next_challenge_number"] = cnum + 1
-        md_name = f"Challenge{cnum}_{safe_agent}.md"
-        md_path = session_dir / md_name
-        suffix = 2
-        while md_path.exists():
-            md_name = f"Challenge{cnum}_{safe_agent}_Report{suffix:02d}.md"
+        # Reuse existing sequence number & report file when updating an entry in-place
+        existing_idx: int | None = None
+        if overwrite_existing:
+            ch_list = manifest.get("challenges") or []
+            for idx_c, ch_c in enumerate(ch_list):
+                if not isinstance(ch_c, dict):
+                    continue
+                if existing_challenge_number is not None and int(ch_c.get("challenge_number") or 0) == int(existing_challenge_number):
+                    existing_idx = idx_c
+                    break
+                if canonical_key and str(ch_c.get("canonical_key") or "") == canonical_key:
+                    existing_idx = idx_c
+                    break
+                if not canonical_key and str(ch_c.get("challenge_id") or "") == safe_chal_id:
+                    existing_idx = idx_c
+                    break
+
+        if existing_idx is not None:
+            prev_rec = manifest["challenges"][existing_idx]
+            cnum = int(prev_rec.get("challenge_number") or existing_idx + 1)
+            prev_rf = str(prev_rec.get("report_file") or "").strip()
+            md_name = prev_rf if prev_rf else f"Challenge{cnum}_{safe_agent}.md"
             md_path = session_dir / md_name
-            suffix += 1
+        else:
+            cnum = int(manifest.get("next_challenge_number", len(manifest.get("challenges", [])) + 1))
+            manifest["next_challenge_number"] = cnum + 1
+            md_name = f"Challenge{cnum}_{safe_agent}.md"
+            md_path = session_dir / md_name
+            suffix = 2
+            while md_path.exists():
+                md_name = f"Challenge{cnum}_{safe_agent}_Report{suffix:02d}.md"
+                md_path = session_dir / md_name
+                suffix += 1
 
         now = _utc_now()
         flag_display = _render_flag_display(candidate_flag, eff_disclosure)
@@ -607,15 +633,24 @@ class CTFSessionDocumentationManager:
             "tokens_used": int(tokens_used),
             "recorded_at_utc": now,
             "provenance_source": provenance_source or "native_hybrid_strix_ctf_session",
+            **({"canonical_key": canonical_key} if canonical_key else {}),
         }
-        manifest.setdefault("challenges", []).append(record)
+        if existing_idx is not None:
+            manifest["challenges"][existing_idx] = record
+        else:
+            manifest.setdefault("challenges", []).append(record)
         self._save_manifest(session_dir, manifest)
         self._append_log(
             session_dir,
-            f"[{now}] challenge_recorded num={cnum} id={safe_chal_id} agent={safe_agent} "
+            f"[{now}] challenge_{'updated' if existing_idx is not None else 'recorded'} num={cnum} id={safe_chal_id} agent={safe_agent} "
             f"status={verification['status']} report={md_name} sha256={md_sha[:16]}",
         )
         return record
+
+    def update_or_record_challenge_finding(self, **kwargs: Any) -> dict[str, Any]:
+        """Update an existing canonical challenge report in-place or append a new numbered report."""
+        kwargs["overwrite_existing"] = True
+        return self.record_challenge_finding(**kwargs)
 
     def mark_interrupted(self, session_name: str, *, reason: str = "Operator interruption or shutdown") -> dict[str, Any]:
         """Recoverable interruption handler: marks session & any in-flight entries INTERRUPTED without losing data."""

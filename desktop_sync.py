@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
+import hashlib
 import html
 import json
 import os
@@ -2567,6 +2569,317 @@ def do_sync(domain: str, domain_dir: Path, runs_dir: Path, baseline: set[str], s
     return True
 
 
+_REAL_FLAG_RX = re.compile(
+    r"\b(?:CTF|FLAG|HTB|THM|PICOCTF)\{[A-Za-z0-9_.\-:!@#$%^&+=?/]{4,160}\}",
+    re.IGNORECASE,
+)
+_PLACEHOLDER_FLAG_TOKENS = (
+    "<", ">", "..", "your_flag", "flag_here", "placeholder", "example",
+    "24hex", "unique_token", "theme", "xxxx", "token_here",
+)
+_LAB_CODE_RX = re.compile(r"\b(LAB-\d{3,4})\b", re.IGNORECASE)
+_URL_IN_TEXT_RX = re.compile(r"https?://[^\s<>\"'`)\]]+", re.IGNORECASE)
+_KNOWN_TOOL_RX = re.compile(
+    r"\b(curl|python3?|requests|httpx|sqlmap|ffuf|gobuster|dirsearch|wfuzz|nmap|nikto|nuclei|agent-browser|playwright|openssl|john|hashcat|radare2|gdb|objdump|strings|binwalk|exiftool|tshark|wireshark|zsteg|steghide|jq|nc|socat)\b",
+    re.IGNORECASE,
+)
+_VALIDATOR_OK_RX = re.compile(
+    r'(?:VALID\s+FLAG\s*[—\-]+\s*Original|"valid"\s*:\s*true[^}]{0,160}"accepted"\s*:\s*true|"accepted"\s*:\s*true[^}]{0,160}"valid"\s*:\s*true)',
+    re.IGNORECASE,
+)
+_VALIDATOR_FAIL_RX = re.compile(r'(?:"valid"\s*:\s*false|INVALID\s+FLAG)', re.IGNORECASE)
+
+
+def _extract_real_flags(text: str) -> list[str]:
+    """Extract unique real CTF flags, strictly rejecting format templates/placeholders."""
+    if not text:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in _REAL_FLAG_RX.finditer(text):
+        fl = m.group(0).strip()
+        low = fl.lower()
+        if any(tok in low for tok in _PLACEHOLDER_FLAG_TOKENS):
+            continue
+        if fl not in seen:
+            seen.add(fl)
+            out.append(fl)
+    return out
+
+
+def _extract_lab_code(*texts: str) -> str:
+    for t in texts:
+        if not t:
+            continue
+        m = _LAB_CODE_RX.search(str(t))
+        if m:
+            return m.group(1).upper()
+    return ""
+
+
+def _normalize_title_key(title: str) -> str:
+    s = re.sub(r"\s+", " ", str(title or "").strip()).lower()
+    s = re.sub(r"[^a-z0-9]+", " ", s).strip()
+    return s[:120]
+
+
+def _canonical_finding_key(
+    chal_id: str,
+    title: str,
+    agent_name: str,
+    target: str,
+    cand_flag: str,
+) -> str:
+    lab = _extract_lab_code(agent_name, title, target, chal_id)
+    if lab:
+        return f"LAB:{lab}"
+    nt = _normalize_title_key(title)
+    if nt and nt not in ("recorded finding", "untitled", "finding", "sarif recorded finding"):
+        return f"TITLE:{nt}"
+    if cand_flag:
+        return f"FLAG:{cand_flag}"
+    return f"ID:{str(chal_id or '').strip().lower()}"
+
+
+def _infer_tools_from_text(*texts: str) -> list[str]:
+    found: list[str] = []
+    seen: set[str] = set()
+    for t in texts:
+        if not t:
+            continue
+        for m in _KNOWN_TOOL_RX.finditer(str(t)):
+            tok = m.group(1).lower()
+            if tok == "python":
+                tok = "python3"
+            if tok not in seen:
+                seen.add(tok)
+                found.append(tok)
+    return found[:16]
+
+
+def _extract_target_url(*texts: str) -> str:
+    for t in texts:
+        if not t:
+            continue
+        for m in _URL_IN_TEXT_RX.finditer(str(t)):
+            u = m.group(0).rstrip(".,;)`'\"\\")
+            if "/api/student/flags/validate" not in u and "/validator" not in u:
+                return u
+    return ""
+
+
+def _read_agents_db_telemetry(state_dir: Path, agent_names: dict[str, str]) -> dict[str, Any]:
+    """Read-only extraction of per-agent commands, validator proof & agent_finish summaries."""
+    info: dict[str, Any] = {
+        "by_sid": {},
+        "by_lab": {},
+        "finishes": [],
+    }
+    adb = state_dir / "agents.db"
+    if not adb.is_file():
+        return info
+    import sqlite3 as _sq_ds
+
+    conn = None
+    try:
+        conn = _sq_ds.connect(f"file:{adb}?mode=ro", uri=True, timeout=2.5)
+        call_cmds: dict[str, str] = {}
+        for sid, mdata in conn.execute("SELECT session_id, message_data FROM agent_messages ORDER BY id ASC"):
+            if not isinstance(mdata, str) or not mdata:
+                continue
+            sid_s = str(sid or "")
+            if sid_s not in info["by_sid"]:
+                info["by_sid"][sid_s] = {
+                    "commands": [],
+                    "validator_outputs": [],
+                    "accepted_flags": [],
+                    "all_flags": [],
+                    "finish": None,
+                }
+            rec = info["by_sid"][sid_s]
+            try:
+                obj = json.loads(mdata)
+            except Exception:
+                continue
+            if not isinstance(obj, dict):
+                continue
+
+            mtype = obj.get("type")
+            mname = obj.get("name")
+            if mname == "exec_command":
+                args_raw = obj.get("arguments")
+                cmd_str = ""
+                if isinstance(args_raw, str):
+                    try:
+                        ad = json.loads(args_raw)
+                        cmd_str = str(ad.get("cmd") or ad.get("command") or "")
+                    except Exception:
+                        cmd_str = args_raw
+                elif isinstance(args_raw, dict):
+                    cmd_str = str(args_raw.get("cmd") or args_raw.get("command") or "")
+                cmd_clean = cmd_str.strip()
+                if cmd_clean:
+                    rec["commands"].append(cmd_clean[:1800])
+                    if len(rec["commands"]) > 24:
+                        # Keep first recon + latest exploit/validation commands
+                        rec["commands"] = rec["commands"][:4] + rec["commands"][-20:]
+                    cid = str(obj.get("call_id") or "")
+                    if cid:
+                        call_cmds[cid] = cmd_clean
+                    for fl in _extract_real_flags(cmd_clean):
+                        if fl not in rec["all_flags"]:
+                            rec["all_flags"].append(fl)
+            elif mname in ("agent_finish", "finish"):
+                args_raw = obj.get("arguments")
+                ad = {}
+                if isinstance(args_raw, str):
+                    try:
+                        ad = json.loads(args_raw)
+                    except Exception:
+                        ad = {"result_summary": args_raw}
+                elif isinstance(args_raw, dict):
+                    ad = args_raw
+                if isinstance(ad, dict):
+                    rec["finish"] = ad
+                    fin_flags = _extract_real_flags(json.dumps(ad))
+                    for fl in fin_flags:
+                        if fl not in rec["all_flags"]:
+                            rec["all_flags"].append(fl)
+                    info["finishes"].append({
+                        "session_id": sid_s,
+                        "agent_name": agent_names.get(sid_s, sid_s),
+                        "finish": ad,
+                        "flags": fin_flags,
+                    })
+            elif mtype == "function_call_output":
+                out_raw = obj.get("output")
+                out_txt = out_raw if isinstance(out_raw, str) else json.dumps(out_raw or "")
+                if not out_txt:
+                    continue
+                is_val_ok = bool(_VALIDATOR_OK_RX.search(out_txt)) and not bool(_VALIDATOR_FAIL_RX.search(out_txt))
+                out_flags = _extract_real_flags(out_txt)
+                for fl in out_flags:
+                    if fl not in rec["all_flags"]:
+                        rec["all_flags"].append(fl)
+                if is_val_ok:
+                    snippet = out_txt.strip()
+                    if len(snippet) > 1200:
+                        snippet = snippet[:1200] + "\n...[truncated]"
+                    if snippet not in rec["validator_outputs"]:
+                        rec["validator_outputs"].append(snippet)
+                        if len(rec["validator_outputs"]) > 6:
+                            rec["validator_outputs"] = rec["validator_outputs"][-6:]
+                    cid = str(obj.get("call_id") or "")
+                    paired_cmd = call_cmds.get(cid, "")
+                    for fl in _extract_real_flags(f"{paired_cmd}\n{out_txt}"):
+                        if fl not in rec["accepted_flags"]:
+                            rec["accepted_flags"].append(fl)
+                elif out_flags:
+                    # Capture compact snippet containing newly revealed flag response
+                    pos = out_txt.find(out_flags[0])
+                    if pos >= 0:
+                        lo = max(0, pos - 160)
+                        hi = min(len(out_txt), pos + len(out_flags[0]) + 220)
+                        snip = out_txt[lo:hi].strip()
+                        if snip and snip not in rec["validator_outputs"] and len(rec["validator_outputs"]) < 4:
+                            rec["validator_outputs"].append(snip)
+
+        for sid_s, rec in info["by_sid"].items():
+            aname = agent_names.get(sid_s, sid_s)
+            lab = _extract_lab_code(aname)
+            if lab:
+                info["by_lab"][lab] = sid_s
+    except Exception:
+        pass
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    return info
+
+
+def _build_rich_markdown_sections(
+    *,
+    target_url: str = "",
+    cwe: str = "",
+    cvss: str = "",
+    severity: str = "",
+    summary_text: str = "",
+    impact_text: str = "",
+    tech_analysis: str = "",
+    poc_steps: str = "",
+    poc_script: str = "",
+    remediation: str = "",
+    findings_list: list[str] | None = None,
+    exec_commands: list[str] | None = None,
+    evidence_text: str = "",
+    validator_outputs: list[str] | None = None,
+) -> tuple[str, str, list[str], list[str], str]:
+    """Assemble structured (description, methodology, observations, commands, supporting_output)."""
+    meta_bits: list[str] = []
+    if target_url:
+        meta_bits.append(f"**Target URL:** `{target_url}`")
+    if severity:
+        meta_bits.append(f"**Severity:** `{severity.upper()}`")
+    if cwe:
+        meta_bits.append(f"**CWE:** `{cwe}`")
+    if cvss:
+        meta_bits.append(f"**CVSS:** `{cvss}`")
+
+    desc_parts: list[str] = []
+    if meta_bits:
+        desc_parts.append(" | ".join(meta_bits))
+    if summary_text.strip():
+        desc_parts.append(summary_text.strip())
+    if impact_text.strip():
+        desc_parts.append(f"**Impact:** {impact_text.strip()}")
+    description = "\n\n".join(desc_parts) if desc_parts else "NOT_RECORDED"
+
+    meth_parts: list[str] = []
+    if tech_analysis.strip():
+        meth_parts.append(f"### Root Cause & Technical Analysis\n{tech_analysis.strip()}")
+    if poc_steps.strip():
+        meth_parts.append(f"### Step-by-Step Flag Recovery Procedure\n{poc_steps.strip()}")
+    if remediation.strip():
+        meth_parts.append(f"### Remediation\n{remediation.strip()}")
+    methodology = "\n\n".join(meth_parts) if meth_parts else "Native Hybrid STRIX recorded analysis"
+
+    obs: list[str] = []
+    if target_url:
+        obs.append(f"Target endpoint tested: `{target_url}`")
+    for fli in (findings_list or [])[:8]:
+        s = str(fli).strip()
+        if s and s not in obs:
+            obs.append(s[:500])
+    if evidence_text.strip():
+        first_ev = re.sub(r"\s+", " ", evidence_text.strip())[:500]
+        if first_ev and first_ev not in obs:
+            obs.append(first_ev)
+
+    cmds: list[str] = []
+    if poc_script.strip():
+        cmds.append("# PoC Exploit Script\n" + poc_script.strip()[:4500])
+    if exec_commands:
+        # Prefer exploitation/validation commands first, bounded for readability
+        ranked = [c for c in exec_commands if any(k in c.lower() for k in ("exploit", "validate", "flag", "curl", "payload", "post"))]
+        pick = (ranked[-6:] if ranked else exec_commands[-5:])
+        for c in pick:
+            cs = str(c).strip()
+            if cs and cs not in cmds:
+                cmds.append(cs[:1600])
+
+    supp_parts: list[str] = []
+    if evidence_text.strip():
+        supp_parts.append("=== Recorded Evidence ===\n" + evidence_text.strip()[:3500])
+    for vo in (validator_outputs or [])[-3:]:
+        if vo.strip() and vo.strip() not in evidence_text:
+            supp_parts.append("=== Live Tool / Validator Output ===\n" + vo.strip()[:1800])
+    supporting_output = "\n\n".join(supp_parts)[:8000]
+    return description, methodology, obs, cmds, supporting_output
+
+
 def _sync_ctf_session_from_native_run(
     session_name: str,
     runs_dir: Path,
@@ -2574,9 +2887,10 @@ def _sync_ctf_session_from_native_run(
     resume_run: str = "",
 ) -> dict[str, Any]:
     """
-    Wire native `strix_runs/` findings, flags, notes, reports & logs directly into
+    Wire native `strix_runs/` findings, completed worker `agent_finish` results,
+    exploits/PoCs, validator receipts, notes, reports & logs directly into
     `CTFSessionDocumentationManager` under `<Desktop>/Strix_Hybrid-CTF_V1/<SESSION_NAME>/`.
-    Never fabricates contributor identities, commands, or flags.
+    Strictly read-only on `run_dir`; never fabricates contributor identities, commands, or flags.
     """
     from ctf.session_documentation import CTFSessionDocumentationManager
 
@@ -2585,6 +2899,35 @@ def _sync_ctf_session_from_native_run(
     sess_meta = mgr.create_or_resume_session(session_name)
     session_dir = Path(str(sess_meta["session_dir"]))
 
+    lock_path = session_dir / ".sync.lock"
+    lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        return _sync_ctf_session_from_native_run_locked(
+            mgr=mgr,
+            session_name=session_name,
+            session_dir=session_dir,
+            runs_dir=runs_dir,
+            baseline=baseline,
+            resume_run=resume_run,
+        )
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        except Exception:
+            pass
+        os.close(lock_fd)
+
+
+def _sync_ctf_session_from_native_run_locked(
+    *,
+    mgr: Any,
+    session_name: str,
+    session_dir: Path,
+    runs_dir: Path,
+    baseline: set[str],
+    resume_run: str = "",
+) -> dict[str, Any]:
     run_dir: Path | None = None
     if resume_run:
         cand_exact = runs_dir / resume_run
@@ -2621,7 +2964,6 @@ def _sync_ctf_session_from_native_run(
             cands.sort(key=lambda p: p.stat().st_mtime, reverse=True)
             run_dir = cands[0]
 
-    recorded = 0
     if run_dir is None:
         mgr.export_session_reports(session_name)
         return {"ok": True, "session_name": session_name, "recorded": 0, "run_dir": ""}
@@ -2654,18 +2996,92 @@ def _sync_ctf_session_from_native_run(
         for vmd in sorted(src_vulns_dir.glob("*.md")):
             copy_if_changed(vmd, dst_vulns_dir / vmd.name)
 
-    # Inspect real contributor metadata from `.state/agents.json` if present
+    # Read complete agent name & task metadata from `.state/agents.json`
     agent_names: dict[str, str] = {}
+    agent_tasks: dict[str, str] = {}
+    agent_skills: dict[str, list[str]] = {}
     aj = state_dir / "agents.json"
     if aj.is_file():
         try:
             aj_obj = json.loads(aj.read_text(encoding="utf-8", errors="ignore"))
+            for aid, nm in (aj_obj.get("names") or {}).items():
+                if nm:
+                    agent_names[str(aid)] = str(nm).strip()
             for aid, meta in (aj_obj.get("metadata") or {}).items():
-                if isinstance(meta, dict) and meta.get("name"):
-                    agent_names[str(aid)] = str(meta["name"])
+                if not isinstance(meta, dict):
+                    continue
+                if meta.get("name") and str(aid) not in agent_names:
+                    agent_names[str(aid)] = str(meta["name"]).strip()
+                if meta.get("task"):
+                    agent_tasks[str(aid)] = str(meta["task"]).strip()
+                if isinstance(meta.get("skills"), list):
+                    agent_skills[str(aid)] = [str(s) for s in meta["skills"] if str(s).strip()]
         except Exception:
             pass
 
+    # Read per-agent exec_command history, validator outputs & agent_finish records (read-only SQLite URI)
+    db_tel = _read_agents_db_telemetry(state_dir, agent_names)
+    by_sid = db_tel["by_sid"]
+    by_lab = db_tel["by_lab"]
+
+    # Build unified, deduplicated finding dictionary keyed by canonical challenge key
+    merged: dict[str, dict[str, Any]] = {}
+    seen_title_keys: set[str] = set()
+    seen_flags: set[str] = set()
+
+    def _register_candidate(rec: dict[str, Any]) -> None:
+        ckey = rec["canonical_key"]
+        tkey = _normalize_title_key(rec["title"])
+        fl = rec["candidate_flag"]
+        if ckey in merged:
+            prev = merged[ckey]
+            # Enrich existing entry without losing structured vulnerability fields or verified flag
+            if not prev["candidate_flag"] and fl:
+                prev["candidate_flag"] = fl
+            elif fl and rec.get("flag_accepted") and not prev.get("flag_accepted"):
+                prev["candidate_flag"] = fl
+            if rec.get("flag_accepted"):
+                prev["flag_accepted"] = True
+                prev["validator_receipt"] = prev.get("validator_receipt") or rec.get("validator_receipt")
+            if not prev["target_url"] and rec["target_url"]:
+                prev["target_url"] = rec["target_url"]
+            if not prev["cwe"] and rec["cwe"]:
+                prev["cwe"] = rec["cwe"]
+            if not prev["cvss"] and rec["cvss"]:
+                prev["cvss"] = rec["cvss"]
+            if not prev["poc_script"] and rec["poc_script"]:
+                prev["poc_script"] = rec["poc_script"]
+            if len(rec["exec_commands"]) > len(prev["exec_commands"]):
+                prev["exec_commands"] = rec["exec_commands"]
+            if len(rec["validator_outputs"]) > len(prev["validator_outputs"]):
+                prev["validator_outputs"] = rec["validator_outputs"]
+            if not prev["tech_analysis"] and rec["tech_analysis"]:
+                prev["tech_analysis"] = rec["tech_analysis"]
+            if not prev["poc_steps"] and rec["poc_steps"]:
+                prev["poc_steps"] = rec["poc_steps"]
+            if not prev["remediation"] and rec["remediation"]:
+                prev["remediation"] = rec["remediation"]
+            if rec["evidence_text"] and rec["evidence_text"] not in prev["evidence_text"]:
+                prev["evidence_text"] = (prev["evidence_text"] + "\n\n" + rec["evidence_text"]).strip()
+            for t in rec["tools_used"]:
+                if t not in prev["tools_used"]:
+                    prev["tools_used"].append(t)
+            for f_item in rec["findings_list"]:
+                if f_item not in prev["findings_list"]:
+                    prev["findings_list"].append(f_item)
+            if prev["contributor_id"] == "RecordedNativeAgent" and rec["contributor_id"] != "RecordedNativeAgent":
+                prev["contributor_id"] = rec["contributor_id"]
+            if prev["candidate_flag"]:
+                seen_flags.add(prev["candidate_flag"])
+            return
+
+        merged[ckey] = rec
+        if tkey:
+            seen_title_keys.add(tkey)
+        if fl:
+            seen_flags.add(fl)
+
+    # Source A: Structured vulnerabilities.json
     vulns: list[dict[str, Any]] = []
     vp = run_dir / "vulnerabilities.json"
     if vp.is_file():
@@ -2678,104 +3094,251 @@ def _sync_ctf_session_from_native_run(
         except Exception:
             pass
 
-    existing_manifest = mgr.get_session(session_name)
-    seen_native_keys = {
-        str(ch.get("provenance_source") or "")
-        for ch in (existing_manifest.get("challenges") or [])
-    }
-    seen_ids = {
-        str(ch.get("challenge_id") or "")
-        for ch in (existing_manifest.get("challenges") or [])
-    }
-    flag_rx = re.compile(r"\b(?:CTF|FLAG|HTB|THM|PICOCTF)\{[^}\s]{4,160}\}", re.IGNORECASE)
-
-    # Source 1: Structured vulnerabilities.json
     for idx, v in enumerate(vulns, 1):
         native_id = str(v.get("id") or v.get("finding_id") or f"run-finding-{idx}")
-        prov_key = f"native_run:{run_dir.name}:{native_id}"
-        if prov_key in seen_native_keys:
-            continue
         title = str(v.get("title") or v.get("name") or f"Recorded Finding {idx}").strip()
-        desc = str(v.get("description") or v.get("summary") or "").strip() or "NOT_RECORDED"
-        cat = str(v.get("category") or v.get("type") or "web").strip()
+        aid = str(v.get("agent_id") or "").strip()
+        target_u = str(v.get("target") or v.get("endpoint") or "").strip()
         contrib = str(
             v.get("contributor_id")
             or v.get("agent_name")
-            or agent_names.get(str(v.get("agent_id") or ""), "")
+            or agent_names.get(aid, "")
             or "RecordedNativeAgent"
         ).strip()
-        tools = [str(t) for t in (v.get("tools_used") or []) if str(t).strip()]
-        obs = [str(o) for o in (v.get("observations") or []) if str(o).strip()]
-        if v.get("evidence") and not obs:
-            obs.append(str(v.get("evidence"))[:500])
-        ev_text = str(v.get("supporting_output") or v.get("evidence") or v.get("poc") or "")
-        cand_flag = str(v.get("candidate_flag") or v.get("flag") or "").strip()
-        if not cand_flag:
-            m = flag_rx.search(f"{title}\n{desc}\n{ev_text}")
-            if m:
-                cand_flag = m.group(0)
-        chal_id = str(v.get("challenge_id") or native_id)
-        mgr.record_challenge_finding(
-            session_name=session_name,
-            challenge_id=chal_id,
-            title=title,
-            category=cat,
-            contributor_id=contrib,
-            description=desc,
-            observations=obs,
-            local_artifacts=[str(a) for a in (v.get("local_artifacts") or []) if str(a).strip()],
-            methodology=str(v.get("methodology") or "Native Hybrid STRIX recorded analysis"),
-            tools_used=tools,
-            commands_recorded=[str(c) for c in (v.get("commands_recorded") or []) if str(c).strip()],
-            supporting_output=ev_text,
-            candidate_flag=cand_flag,
-            verifier_id=str(v.get("verifier_id") or "AG-12-Verifier"),
-            expected_flag_sha256=str(v.get("expected_flag_sha256") or ""),
-            platform_receipt=v.get("platform_receipt") if isinstance(v.get("platform_receipt"), dict) else None,
-            fixture_proof=v.get("fixture_proof") if isinstance(v.get("fixture_proof"), dict) else None,
-            limitations=str(v.get("limitations") or ""),
-            submission_status=str(v.get("submission_status") or "unsubmitted"),
-            provenance_source=prov_key,
-            kb_references=[str(r) for r in (v.get("kb_references") or []) if str(r).strip()],
-            model_used=str(v.get("model_used") or ""),
-            tokens_used=int(v.get("tokens_used") or 0),
-        )
-        seen_native_keys.add(prov_key)
-        seen_ids.add(chal_id)
-        recorded += 1
+        lab_code = _extract_lab_code(contrib, title, target_u, native_id)
+        sid_match = aid if aid in by_sid else (by_lab.get(lab_code, "") if lab_code else "")
+        stel = by_sid.get(sid_match, {})
 
-    # Source 2: Individual vulnerabilities/*.md reports not already represented in vulnerabilities.json
+        ev_text = str(v.get("supporting_output") or v.get("evidence") or v.get("poc") or "").strip()
+        summary_txt = str(v.get("description") or v.get("summary") or "").strip()
+        poc_script = str(v.get("poc_script_code") or "").strip()
+        poc_steps = str(v.get("poc_description") or "").strip()
+        tech_txt = str(v.get("technical_analysis") or "").strip()
+        impact_txt = str(v.get("impact") or "").strip()
+        remed_txt = str(v.get("remediation_steps") or "").strip()
+        cwe_s = str(v.get("cwe") or "").strip()
+        cvss_s = str(v.get("cvss") or v.get("cvss_score") or "").strip()
+        sev_s = str(v.get("severity") or "").strip()
+
+        raw_flag = str(v.get("candidate_flag") or v.get("flag") or "").strip()
+        flags_from_v = _extract_real_flags(f"{raw_flag}\n{title}\n{summary_txt}\n{ev_text}\n{poc_script}")
+        accepted_s = list(stel.get("accepted_flags") or [])
+        fin_obj = stel.get("finish") if isinstance(stel.get("finish"), dict) else {}
+        fin_flags = _extract_real_flags(json.dumps(fin_obj)) if fin_obj else []
+        cand_flag = ""
+        # Prefer flag explicitly reported in this finding/finish; intersect with accepted_s to verify without cross-challenge mixup
+        for fl in flags_from_v:
+            if fl in accepted_s:
+                cand_flag = fl
+                break
+        if not cand_flag and flags_from_v:
+            cand_flag = flags_from_v[0]
+        if not cand_flag:
+            for fl in fin_flags:
+                if fl in accepted_s:
+                    cand_flag = fl
+                    break
+        if not cand_flag and fin_flags:
+            cand_flag = fin_flags[0]
+        if not cand_flag and accepted_s:
+            cand_flag = accepted_s[-1]
+
+        val_ok_ev = bool(_VALIDATOR_OK_RX.search(ev_text)) and not bool(_VALIDATOR_FAIL_RX.search(ev_text))
+        flag_accepted = bool(cand_flag and (cand_flag in accepted_s or val_ok_ev))
+        v_receipt = None
+        if isinstance(v.get("platform_receipt"), dict):
+            v_receipt = v["platform_receipt"]
+        elif flag_accepted:
+            v_receipt = {"accepted": True, "validator": "LIVE_TARGET_FLAG_VALIDATOR", "evidence": "VALID FLAG — Original"}
+
+        exec_cmds = list(stel.get("commands") or [])
+        for c in (v.get("commands_recorded") or []):
+            cs = str(c).strip()
+            if cs and cs not in exec_cmds:
+                exec_cmds.append(cs)
+        tools = [str(t) for t in (v.get("tools_used") or []) if str(t).strip()]
+        for ti in _infer_tools_from_text(poc_script, "\n".join(exec_cmds)):
+            if ti not in tools:
+                tools.append(ti)
+
+        chal_id = str(v.get("challenge_id") or lab_code or native_id)
+        ckey = _canonical_finding_key(chal_id, title, contrib, target_u, cand_flag)
+        _register_candidate({
+            "canonical_key": ckey,
+            "sort_key": (0, lab_code or chal_id),
+            "challenge_id": chal_id,
+            "title": title,
+            "category": str(v.get("category") or v.get("type") or "web").strip(),
+            "contributor_id": contrib,
+            "target_url": target_u or _extract_target_url(summary_txt, poc_script, "\n".join(exec_cmds)),
+            "cwe": cwe_s,
+            "cvss": cvss_s,
+            "severity": sev_s,
+            "summary_text": summary_txt,
+            "impact_text": impact_txt,
+            "tech_analysis": tech_txt,
+            "poc_steps": poc_steps,
+            "poc_script": poc_script,
+            "remediation": remed_txt,
+            "findings_list": [str(x) for x in (v.get("observations") or []) if str(x).strip()],
+            "exec_commands": exec_cmds,
+            "evidence_text": ev_text,
+            "validator_outputs": list(stel.get("validator_outputs") or []),
+            "tools_used": tools,
+            "local_artifacts": [str(a) for a in (v.get("local_artifacts") or []) if str(a).strip()],
+            "candidate_flag": cand_flag,
+            "flag_accepted": flag_accepted,
+            "validator_receipt": v_receipt,
+            "verifier_id": str(v.get("verifier_id") or "AG-12-Verifier"),
+            "expected_flag_sha256": str(v.get("expected_flag_sha256") or ""),
+            "fixture_proof": v.get("fixture_proof") if isinstance(v.get("fixture_proof"), dict) else None,
+            "limitations": str(v.get("limitations") or ""),
+            "submission_status": str(v.get("submission_status") or ("accepted" if flag_accepted else "unsubmitted")),
+            "provenance_source": f"native_run:{run_dir.name}:{native_id}",
+            "kb_references": [str(r) for r in (v.get("kb_references") or []) if str(r).strip()],
+            "model_used": str(v.get("model_used") or ""),
+            "tokens_used": int(v.get("tokens_used") or 0),
+        })
+
+    # Source B: Completed worker `agent_finish` records in `.state/agents.db` with >=1 real flag
+    for fin_entry in db_tel["finishes"]:
+        sid_s = fin_entry["session_id"]
+        contrib = fin_entry["agent_name"]
+        fin_obj = fin_entry["finish"]
+        fin_flags = list(fin_entry["flags"] or [])
+        if not fin_flags:
+            continue
+        stel = by_sid.get(sid_s, {})
+        accepted_s = list(stel.get("accepted_flags") or [])
+        cand_flag = ""
+        for fl in fin_flags:
+            if fl in accepted_s:
+                cand_flag = fl
+                break
+        if not cand_flag:
+            cand_flag = fin_flags[0]
+
+        res_sum = str(fin_obj.get("result_summary") or "").strip()
+        f_list = [str(x).strip() for x in (fin_obj.get("findings") or []) if str(x).strip()]
+        recs_list = [str(x).strip() for x in (fin_obj.get("final_recommendations") or []) if str(x).strip()]
+        task_txt = agent_tasks.get(sid_s, "")
+        lab_code = _extract_lab_code(contrib, task_txt, res_sum, "\n".join(f_list))
+        target_u = _extract_target_url(res_sum, task_txt, "\n".join(stel.get("commands") or []))
+
+        if f_list:
+            title = f_list[0].split(" — flag")[0].split(" - flag")[0].strip()[:150]
+        elif res_sum:
+            title = res_sum.splitlines()[0].split(". ")[0].strip()[:150]
+        else:
+            title = f"Recovered Flag — {contrib}"
+        if lab_code and lab_code not in title.upper():
+            title = f"{lab_code}: {title}"[:160]
+
+        cwe_m = re.search(r"\bCWE-\d{2,4}\b", f"{res_sum}\n{task_txt}\n{' '.join(f_list)}", re.IGNORECASE)
+        cwe_s = cwe_m.group(0).upper() if cwe_m else ""
+        val_ok_sum = bool(_VALIDATOR_OK_RX.search(res_sum)) and not bool(_VALIDATOR_FAIL_RX.search(res_sum))
+        flag_accepted = bool(cand_flag in accepted_s or val_ok_sum)
+        v_receipt = (
+            {"accepted": True, "validator": "LIVE_TARGET_FLAG_VALIDATOR", "evidence": "VALID FLAG — Original"}
+            if flag_accepted
+            else None
+        )
+        exec_cmds = list(stel.get("commands") or [])
+        tools = _infer_tools_from_text("\n".join(exec_cmds), res_sum)
+        chal_id = lab_code or contrib
+        ckey = _canonical_finding_key(chal_id, title, contrib, target_u, cand_flag)
+
+        _register_candidate({
+            "canonical_key": ckey,
+            "sort_key": (0 if lab_code else 1, lab_code or chal_id),
+            "challenge_id": chal_id,
+            "title": title,
+            "category": "web",
+            "contributor_id": contrib,
+            "target_url": target_u,
+            "cwe": cwe_s,
+            "cvss": "",
+            "severity": "",
+            "summary_text": (f"{task_txt}\n\n{res_sum}".strip() if task_txt and task_txt[:60] not in res_sum else res_sum),
+            "impact_text": "",
+            "tech_analysis": res_sum,
+            "poc_steps": "\n".join(f"- {x}" for x in (f_list + recs_list)) if (f_list or recs_list) else res_sum,
+            "poc_script": "",
+            "remediation": "\n".join(f"- {x}" for x in recs_list) if recs_list else "",
+            "findings_list": f_list,
+            "exec_commands": exec_cmds,
+            "evidence_text": res_sum,
+            "validator_outputs": list(stel.get("validator_outputs") or []),
+            "tools_used": tools,
+            "local_artifacts": [],
+            "candidate_flag": cand_flag,
+            "flag_accepted": flag_accepted,
+            "validator_receipt": v_receipt,
+            "verifier_id": "AG-12-Verifier",
+            "expected_flag_sha256": "",
+            "fixture_proof": None,
+            "limitations": "; ".join(str(x) for x in (fin_obj.get("open_items") or []) if str(x).strip()),
+            "submission_status": "accepted" if flag_accepted else "unsubmitted",
+            "provenance_source": f"native_finish:{run_dir.name}:{sid_s}",
+            "kb_references": list(agent_skills.get(sid_s) or [])[:6],
+            "model_used": "",
+            "tokens_used": 0,
+        })
+
+    # Source C: Individual vulnerabilities/*.md reports not already represented
     if src_vulns_dir.is_dir():
         for vmd in sorted(src_vulns_dir.glob("*.md")):
             stem = vmd.stem
-            prov_key = f"native_run:{run_dir.name}:{stem}"
-            if prov_key in seen_native_keys or stem in seen_ids:
-                continue
             body = vmd.read_text(encoding="utf-8", errors="ignore").strip()
             if not body:
                 continue
             title_line = body.splitlines()[0].lstrip("#").strip() if body.splitlines() else stem
-            m_fl = flag_rx.search(body)
-            cand_flag = m_fl.group(0) if m_fl else ""
-            mgr.record_challenge_finding(
-                session_name=session_name,
-                challenge_id=stem,
-                title=title_line[:160] or stem,
-                category="web",
-                contributor_id="RecordedNativeAgent",
-                description=body[:600],
-                supporting_output=body[:4000],
-                candidate_flag=cand_flag,
-                verifier_id="AG-12-Verifier",
-                methodology="Native Hybrid STRIX vulnerability markdown report",
-                submission_status="unsubmitted",
-                provenance_source=prov_key,
-            )
-            seen_native_keys.add(prov_key)
-            seen_ids.add(stem)
-            recorded += 1
+            tkey = _normalize_title_key(title_line)
+            if tkey and tkey in seen_title_keys:
+                continue
+            vmd_flags = _extract_real_flags(body)
+            cand_flag = vmd_flags[0] if vmd_flags else ""
+            ckey = _canonical_finding_key(stem, title_line, "", _extract_target_url(body), cand_flag)
+            if ckey in merged:
+                continue
+            _register_candidate({
+                "canonical_key": ckey,
+                "sort_key": (2, stem),
+                "challenge_id": stem,
+                "title": title_line[:160] or stem,
+                "category": "web",
+                "contributor_id": "RecordedNativeAgent",
+                "target_url": _extract_target_url(body),
+                "cwe": "",
+                "cvss": "",
+                "severity": "",
+                "summary_text": body[:1200],
+                "impact_text": "",
+                "tech_analysis": body[:2500],
+                "poc_steps": "",
+                "poc_script": "",
+                "remediation": "",
+                "findings_list": [],
+                "exec_commands": [],
+                "evidence_text": body[:4000],
+                "validator_outputs": [],
+                "tools_used": _infer_tools_from_text(body),
+                "local_artifacts": [],
+                "candidate_flag": cand_flag,
+                "flag_accepted": bool(cand_flag and _VALIDATOR_OK_RX.search(body)),
+                "validator_receipt": {"accepted": True, "validator": "LIVE_TARGET_FLAG_VALIDATOR"} if (cand_flag and _VALIDATOR_OK_RX.search(body)) else None,
+                "verifier_id": "AG-12-Verifier",
+                "expected_flag_sha256": "",
+                "fixture_proof": None,
+                "limitations": "",
+                "submission_status": "unsubmitted",
+                "provenance_source": f"native_run:{run_dir.name}:{stem}",
+                "kb_references": [],
+                "model_used": "",
+                "tokens_used": 0,
+            })
 
-    # Source 3: findings.sarif results not already covered
+    # Source D: findings.sarif results strictly deduplicated by canonical key AND title
     sarif_p = run_dir / "findings.sarif"
     if sarif_p.is_file():
         try:
@@ -2790,31 +3353,55 @@ def _sync_ctf_session_from_native_run(
                     s_idx += 1
                     rule_id = str(res.get("ruleId") or f"sarif-{s_idx}")
                     msg_txt = str((res.get("message") or {}).get("text") or "").strip()
-                    prov_key = f"native_sarif:{run_dir.name}:{rule_id}:{s_idx}"
-                    if prov_key in seen_native_keys or rule_id in seen_ids:
+                    s_title = (msg_txt.splitlines()[0] if msg_txt else rule_id)[:160]
+                    tkey = _normalize_title_key(s_title)
+                    if tkey and tkey in seen_title_keys:
                         continue
-                    m_fl = flag_rx.search(f"{rule_id}\n{msg_txt}")
-                    mgr.record_challenge_finding(
-                        session_name=session_name,
-                        challenge_id=rule_id,
-                        title=(msg_txt.splitlines()[0] if msg_txt else rule_id)[:160],
-                        category="web",
-                        contributor_id="RecordedNativeAgent",
-                        description=msg_txt or "SARIF recorded finding",
-                        supporting_output=msg_txt[:2000],
-                        candidate_flag=m_fl.group(0) if m_fl else "",
-                        verifier_id="AG-12-Verifier",
-                        methodology="Native Hybrid STRIX SARIF finding export",
-                        submission_status="unsubmitted",
-                        provenance_source=prov_key,
-                    )
-                    seen_native_keys.add(prov_key)
-                    seen_ids.add(rule_id)
-                    recorded += 1
+                    s_flags = _extract_real_flags(f"{rule_id}\n{msg_txt}")
+                    cand_flag = s_flags[0] if s_flags else ""
+                    ckey = _canonical_finding_key(rule_id, s_title, "", _extract_target_url(msg_txt), cand_flag)
+                    if ckey in merged or (cand_flag and cand_flag in seen_flags):
+                        continue
+                    _register_candidate({
+                        "canonical_key": ckey,
+                        "sort_key": (3, rule_id),
+                        "challenge_id": rule_id,
+                        "title": s_title,
+                        "category": "web",
+                        "contributor_id": "RecordedNativeAgent",
+                        "target_url": _extract_target_url(msg_txt),
+                        "cwe": rule_id if rule_id.upper().startswith("CWE-") else "",
+                        "cvss": "",
+                        "severity": "",
+                        "summary_text": msg_txt[:1500] or "SARIF recorded finding",
+                        "impact_text": "",
+                        "tech_analysis": msg_txt[:2500],
+                        "poc_steps": "",
+                        "poc_script": "",
+                        "remediation": "",
+                        "findings_list": [],
+                        "exec_commands": [],
+                        "evidence_text": msg_txt[:3000],
+                        "validator_outputs": [],
+                        "tools_used": _infer_tools_from_text(msg_txt),
+                        "local_artifacts": [],
+                        "candidate_flag": cand_flag,
+                        "flag_accepted": False,
+                        "validator_receipt": None,
+                        "verifier_id": "AG-12-Verifier",
+                        "expected_flag_sha256": "",
+                        "fixture_proof": None,
+                        "limitations": "",
+                        "submission_status": "unsubmitted",
+                        "provenance_source": f"native_sarif:{run_dir.name}:{rule_id}:{s_idx}",
+                        "kb_references": [],
+                        "model_used": "",
+                        "tokens_used": 0,
+                    })
         except Exception:
             pass
 
-    # Source 4: Flag-bearing notes in `.state/notes.json` (real agent_name attribution)
+    # Source E: Flag-bearing notes in `.state/notes.json` (real flags only, zero format templates!)
     notes_p = state_dir / "notes.json"
     if notes_p.is_file():
         try:
@@ -2825,36 +3412,172 @@ def _sync_ctf_session_from_native_run(
                         continue
                     ntitle = str(note.get("title") or nid).strip()
                     ncontent = str(note.get("content") or "").strip()
-                    m_fl = flag_rx.search(f"{ntitle}\n{ncontent}")
-                    if not m_fl:
+                    n_flags = _extract_real_flags(f"{ntitle}\n{ncontent}")
+                    if not n_flags:
                         continue
-                    prov_key = f"native_note:{run_dir.name}:{nid}"
-                    if prov_key in seen_native_keys:
-                        continue
+                    cand_flag = n_flags[0]
+                    tkey = _normalize_title_key(ntitle)
                     contrib = str(note.get("agent_name") or "RecordedNativeAgent").strip()
-                    ncat = str(note.get("category") or "misc").strip()
-                    mgr.record_challenge_finding(
-                        session_name=session_name,
-                        challenge_id=f"note-{str(nid)[:32]}",
-                        title=ntitle[:160],
-                        category=ncat,
-                        contributor_id=contrib,
-                        description=ncontent[:600] or ntitle,
-                        observations=[ncontent[:500]] if ncontent else [],
-                        supporting_output=ncontent[:4000],
-                        candidate_flag=m_fl.group(0),
-                        verifier_id="AG-12-Verifier",
-                        methodology="Native Hybrid STRIX agent note discovery",
-                        submission_status="unsubmitted",
-                        provenance_source=prov_key,
-                    )
-                    seen_native_keys.add(prov_key)
-                    recorded += 1
+                    ckey = _canonical_finding_key(f"note-{str(nid)[:32]}", ntitle, contrib, _extract_target_url(ncontent), cand_flag)
+                    if ckey in merged or (tkey and tkey in seen_title_keys) or cand_flag in seen_flags:
+                        continue
+                    _register_candidate({
+                        "canonical_key": ckey,
+                        "sort_key": (4, str(nid)),
+                        "challenge_id": f"note-{str(nid)[:32]}",
+                        "title": ntitle[:160],
+                        "category": str(note.get("category") or "misc").strip(),
+                        "contributor_id": contrib,
+                        "target_url": _extract_target_url(ncontent),
+                        "cwe": "",
+                        "cvss": "",
+                        "severity": "",
+                        "summary_text": ncontent[:1200] or ntitle,
+                        "impact_text": "",
+                        "tech_analysis": ncontent[:2500],
+                        "poc_steps": "",
+                        "poc_script": "",
+                        "remediation": "",
+                        "findings_list": [ncontent[:500]] if ncontent else [],
+                        "exec_commands": [],
+                        "evidence_text": ncontent[:4000],
+                        "validator_outputs": [],
+                        "tools_used": _infer_tools_from_text(ncontent),
+                        "local_artifacts": [],
+                        "candidate_flag": cand_flag,
+                        "flag_accepted": False,
+                        "validator_receipt": None,
+                        "verifier_id": "AG-12-Verifier",
+                        "expected_flag_sha256": "",
+                        "fixture_proof": None,
+                        "limitations": "",
+                        "submission_status": "unsubmitted",
+                        "provenance_source": f"native_note:{run_dir.name}:{nid}",
+                        "kb_references": [],
+                        "model_used": "",
+                        "tokens_used": 0,
+                    })
         except Exception:
             pass
 
-    mgr.export_session_reports(session_name)
-    return {"ok": True, "session_name": session_name, "recorded": recorded, "run_dir": str(run_dir)}
+    # One-time v1 -> v2 live manifest upgrade: remove stale duplicate/placeholder native reports cleanly
+    desired_disclosure = os.environ.get("STRIX_CTF_DISCLOSURE_MODE", "plaintext").strip().lower()
+    if desired_disclosure not in ("masked", "redacted", "plaintext"):
+        desired_disclosure = "plaintext"
+
+    manifest = mgr.get_session(session_name)
+    migrated = False
+    if int(manifest.get("native_sync_version") or 1) < 2:
+        old_chals = list(manifest.get("challenges") or [])
+        only_native = all(
+            str(ch.get("provenance_source") or "").startswith(("native_run:", "native_sarif:", "native_note:", "native_finish:"))
+            for ch in old_chals
+        )
+        if only_native:
+            for ch in old_chals:
+                rf = str(ch.get("report_file") or "").strip()
+                if rf and rf.startswith("Challenge") and rf.endswith(".md"):
+                    rp = session_dir / rf
+                    try:
+                        if rp.is_file() and not rp.is_symlink():
+                            rp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            manifest["challenges"] = []
+            manifest["next_challenge_number"] = 1
+        manifest["disclosure_mode"] = desired_disclosure
+        manifest["native_sync_version"] = 2
+        mgr._save_manifest(session_dir, manifest)
+        migrated = True
+
+    existing_by_key: dict[str, dict[str, Any]] = {}
+    for ch in (manifest.get("challenges") or []):
+        if isinstance(ch, dict):
+            ck = str(ch.get("canonical_key") or "").strip()
+            if ck:
+                existing_by_key[ck] = ch
+
+    recorded = 0
+    updated = 0
+    ordered_candidates = sorted(merged.values(), key=lambda r: r["sort_key"])
+    for rec in ordered_candidates:
+        desc_md, meth_md, obs_list, cmd_list, supp_md = _build_rich_markdown_sections(
+            target_url=rec["target_url"],
+            cwe=rec["cwe"],
+            cvss=rec["cvss"],
+            severity=rec["severity"],
+            summary_text=rec["summary_text"],
+            impact_text=rec["impact_text"],
+            tech_analysis=rec["tech_analysis"],
+            poc_steps=rec["poc_steps"],
+            poc_script=rec["poc_script"],
+            remediation=rec["remediation"],
+            findings_list=rec["findings_list"],
+            exec_commands=rec["exec_commands"],
+            evidence_text=rec["evidence_text"],
+            validator_outputs=rec["validator_outputs"],
+        )
+        sig_payload = json.dumps({
+            "ck": rec["canonical_key"],
+            "title": rec["title"],
+            "contrib": rec["contributor_id"],
+            "flag": rec["candidate_flag"],
+            "acc": rec["flag_accepted"],
+            "desc": desc_md,
+            "meth": meth_md,
+            "cmds": cmd_list,
+            "supp": supp_md,
+            "tools": rec["tools_used"],
+        }, sort_keys=True)
+        content_sig = hashlib.sha256(sig_payload.encode("utf-8", errors="ignore")).hexdigest()[:24]
+
+        prev_entry = existing_by_key.get(rec["canonical_key"])
+        if prev_entry is not None and prev_entry.get("native_content_sig") == content_sig:
+            continue
+
+        saved = mgr.update_or_record_challenge_finding(
+            session_name=session_name,
+            challenge_id=rec["challenge_id"],
+            title=rec["title"],
+            category=rec["category"],
+            contributor_id=rec["contributor_id"],
+            description=desc_md,
+            observations=obs_list,
+            local_artifacts=rec["local_artifacts"],
+            methodology=meth_md,
+            tools_used=rec["tools_used"],
+            commands_recorded=cmd_list,
+            supporting_output=supp_md,
+            candidate_flag=rec["candidate_flag"],
+            disclosure_mode=desired_disclosure,
+            verifier_id=rec["verifier_id"],
+            expected_flag_sha256=rec["expected_flag_sha256"],
+            platform_receipt=rec["validator_receipt"],
+            fixture_proof=rec["fixture_proof"],
+            limitations=rec["limitations"],
+            submission_status=rec["submission_status"],
+            provenance_source=rec["provenance_source"],
+            kb_references=rec["kb_references"],
+            model_used=rec["model_used"],
+            tokens_used=rec["tokens_used"],
+            canonical_key=rec["canonical_key"],
+        )
+        # Stamp content signature onto manifest record so unchanged ticks skip disk rewrites
+        cur_m = mgr.get_session(session_name)
+        for ch in cur_m.get("challenges") or []:
+            if ch.get("canonical_key") == rec["canonical_key"]:
+                ch["native_content_sig"] = content_sig
+                existing_by_key[rec["canonical_key"]] = ch
+                break
+        mgr._save_manifest(session_dir, cur_m)
+        if prev_entry is not None:
+            updated += 1
+        else:
+            recorded += 1
+
+    if migrated or recorded > 0 or updated > 0 or not (session_dir / "Session_Report.pdf").is_file():
+        mgr.export_session_reports(session_name)
+    return {"ok": True, "session_name": session_name, "recorded": recorded, "updated": updated, "total": len(merged), "run_dir": str(run_dir)}
 
 
 def cmd_sync_once(args: argparse.Namespace) -> int:

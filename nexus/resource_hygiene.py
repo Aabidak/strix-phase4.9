@@ -1524,7 +1524,9 @@ def terminate_session_backends_immediately(
             session_desc.add(c)
             stack.extend(children_of.get(c, []))
 
-    # Detect whether any OTHER unrelated `strix` launcher (`bin/strix`) or `strix.real` remains alive
+    # Detect whether any OTHER unrelated `strix` / `sctf` launcher or `strix.real` remains alive across ANY install path
+    uid = os.getuid()
+    tmux_dir = Path(tmp_root) / f"tmux-{uid}"
     other_live_sessions: set[int] = set()
     for pid, cmd in cmd_of.items():
         if pid in protected_pids or pid == session_pid or pid in session_desc:
@@ -1532,14 +1534,28 @@ def terminate_session_backends_immediately(
         if is_persistent_strix_service_cmdline(cmd):
             continue
         low = cmd.lower()
-        if "/.strix/bin/strix.real" in low or ("/.strix/bin/strix" in low and "/.strix/bin/strix." not in low):
+        if "/bin/strix.real" in low and "--version" not in low and "--help" not in low:
             other_live_sessions.add(pid)
+        elif ("/bin/strix" in low and "/bin/strix." not in low and "/bin/strix-" not in low) or "/bin/sctf" in low:
+            other_live_sessions.add(pid)
+    if tmux_dir.is_dir():
+        for sock in tmux_dir.glob("strix-hud-*"):
+            owner_s = sock.name.removeprefix("strix-hud-")
+            if owner_s.isdigit():
+                owner_pid = int(owner_s)
+                if owner_pid != session_pid and _pid_is_alive(owner_pid):
+                    other_live_sessions.add(owner_pid)
+
+    own_home_str = str(STRIX_HOME).rstrip("/")
+    own_is_dot_strix = own_home_str.endswith("/.strix") or "/.strix/" in own_home_str
 
     target_pids: set[int] = set()
     for pid, cmd in cmd_of.items():
         if pid in protected_pids or pid <= 1:
             continue
         if is_persistent_strix_service_cmdline(cmd):
+            continue
+        if not own_is_dot_strix and ("/.strix/" in cmd or cmd.rstrip().endswith("/.strix")):
             continue
         in_session_tree = pid in session_desc
         low = cmd.lower()
@@ -1548,10 +1564,19 @@ def terminate_session_backends_immediately(
         )
         if not is_session_backend and not in_session_tree:
             continue
-        if in_session_tree or not other_live_sessions or session_pid == 0:
-            target_pids.add(pid)
-        elif ppid_of.get(pid, 1) == 1:
-            target_pids.add(pid)
+        if session_pid > 0:
+            refs_session = (
+                f"-{session_pid}." in cmd
+                or f"strix-hud-{session_pid}" in cmd
+                or f"--parent-pid {session_pid}" in cmd
+            )
+            if in_session_tree or refs_session:
+                target_pids.add(pid)
+            elif ppid_of.get(pid, 1) == 1 and not other_live_sessions:
+                target_pids.add(pid)
+        else:
+            if in_session_tree or not other_live_sessions or ppid_of.get(pid, 1) == 1:
+                target_pids.add(pid)
 
     terminated_pids: list[int] = []
     if target_pids and not dry_run:
@@ -1575,13 +1600,14 @@ def terminate_session_backends_immediately(
     elif dry_run:
         terminated_pids = sorted(target_pids)
 
-    # Terminate matching tmux HUD sockets (`strix-hud-<session_pid>` or all when no other session alive)
+    # Terminate matching tmux HUD sockets (`strix-hud-<session_pid>` or stale dead-owner sockets only)
     killed_tmux_sockets: list[str] = []
-    uid = os.getuid()
-    tmux_dir = Path(tmp_root) / f"tmux-{uid}"
     if tmux_dir.is_dir():
         for sock in sorted(tmux_dir.glob("strix-hud-*")):
             sname = sock.name
+            owner_s = sname.removeprefix("strix-hud-")
+            if session_pid > 0 and owner_s.isdigit() and int(owner_s) != session_pid and _pid_is_alive(int(owner_s)):
+                continue
             if session_pid > 0 and sname != f"strix-hud-{session_pid}" and other_live_sessions:
                 continue
             if not dry_run:
@@ -1628,7 +1654,7 @@ def terminate_session_backends_immediately(
                 ctrl_pid = int(ctrl_pid_s) if ctrl_pid_s.isdigit() else 0
                 owned_by_exiting = ctrl_pid > 0 and (ctrl_pid == session_pid or ctrl_pid in session_desc or not _pid_is_alive(ctrl_pid))
                 created_during_session = bool(baseline_containers is not None) and (cid not in base_set and cid[:12] not in base_set)
-                no_other_sessions = (not other_live_sessions) or (session_pid == 0)
+                no_other_sessions = (session_pid == 0 and not other_live_sessions)
 
                 should_stop = owned_by_exiting or no_other_sessions or (created_during_session and (ctrl_pid == 0 or ctrl_pid in session_desc))
                 if not should_stop:

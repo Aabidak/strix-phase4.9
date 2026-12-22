@@ -310,3 +310,131 @@ def test_v1_in_engine_project_prompt_and_ctf_session_sync(tmp_path: Path):
     ch_mds = sorted(sdir.glob("Challenge*.md"))
     assert len(ch_mds) == 4, f"Expected 4 Challenge*.md reports, got {ch_mds}"
     assert not (fake_desk / "Strix-Reports").exists()
+
+
+def test_v1_live_agent_finish_extraction_sarif_dedup_and_no_placeholders(tmp_path: Path):
+    """Verify native v2 sync extracts agent_finish flags, deduplicates SARIF CWE mirrors, rejects placeholders, and avoids cross-challenge flag mixups."""
+    import json
+    import os
+    import sqlite3
+    import sys
+
+    stage_root = str(REPO_ROOT)
+    if stage_root not in sys.path:
+        sys.path.insert(0, stage_root)
+    import desktop_sync
+
+    runs_dir = tmp_path / "strix_runs"
+    rdir = runs_dir / "live_sync_v2_001"
+    st_dir = rdir / ".state"
+    st_dir.mkdir(parents=True)
+    fake_desk = tmp_path / "Desktop"
+    fake_desk.mkdir()
+
+    (st_dir / "agents.json").write_text(
+        json.dumps({
+            "names": {"a1": "Worker-LAB-001", "a2": "Worker-LAB-005", "rm": "Root Agent"},
+            "metadata": {
+                "a1": {"task": "Solve http://127.0.0.1:8080/c/LAB-001/"},
+                "a2": {"task": "Solve http://127.0.0.1:8080/c/LAB-005/"},
+                "rm": {"task": "Coordinate"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    # Placeholder planning note must be rejected!
+    (st_dir / "notes.json").write_text(
+        json.dumps({"n0": {"title": "Plan", "agent_name": "Root Agent", "content": "Format is CTF{<theme>_<24hex>}"}}),
+        encoding="utf-8",
+    )
+    # vuln-0001 for LAB-001 + matching CWE-89 SARIF duplicate
+    (rdir / "vulnerabilities.json").write_text(
+        json.dumps([{
+            "id": "vuln-0001",
+            "title": "SQL Injection in Product Search (LAB-001)",
+            "agent_id": "a1",
+            "target": "http://127.0.0.1:8080/c/LAB-001/",
+            "cwe": "CWE-89",
+            "cvss": "7.5",
+            "severity": "high",
+            "description": "SQLi recovered CTF{lab001_own_flag_11111111}",
+            "evidence": "Flag CTF{lab001_own_flag_11111111}",
+            "poc_script_code": "r2 = requests.get('http://127.0.0.1:8080/c/LAB-001/')",
+        }]),
+        encoding="utf-8",
+    )
+    (rdir / "findings.sarif").write_text(
+        json.dumps({"runs": [{"results": [{"ruleId": "CWE-89", "message": {"text": "SQL Injection in Product Search (LAB-001)\nDetails"}}]}]}),
+        encoding="utf-8",
+    )
+    # agents.db: a1 has an unrelated accepted flag from another lab (must NOT overwrite LAB-001's own flag!),
+    # while a2 (Worker-LAB-005) has no vulnerabilities.json entry — only agent_finish + VALID FLAG receipt!
+    conn = sqlite3.connect(str(st_dir / "agents.db"))
+    conn.execute("CREATE TABLE agent_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, message_data TEXT)")
+    msgs = [
+        ("a1", json.dumps({"name": "exec_command", "call_id": "c1", "arguments": json.dumps({"cmd": "curl -d 'CTF{other_lab_flag_99999999}' http://127.0.0.1:8080/validator"})})),
+        ("a1", json.dumps({"type": "function_call_output", "call_id": "c1", "output": '{"valid":true,"accepted":true,"verdict":"VALID FLAG — Original"}'})),
+        ("a2", json.dumps({"name": "exec_command", "call_id": "c2", "arguments": json.dumps({"cmd": "curl -s http://127.0.0.1:8080/c/LAB-005/ && python3 /tmp/x.py"})})),
+        ("a2", json.dumps({"type": "function_call_output", "call_id": "c2", "output": '{"valid":true,"accepted":true,"verdict":"VALID FLAG — Original","flag":"CTF{lab005_finish_flag_55555555}"}'})),
+        ("a2", json.dumps({"name": "agent_finish", "arguments": json.dumps({"result_summary": "Solved LAB-005 via NoSQL operator injection. Recovered CTF{lab005_finish_flag_55555555}. VALID FLAG — Original.", "findings": ["LAB-005 NoSQL Injection"], "success": True})})),
+    ]
+    conn.executemany("INSERT INTO agent_messages (session_id, message_data) VALUES (?, ?)", msgs)
+    conn.commit()
+    conn.close()
+
+    old_desk = os.environ.get("STRIX_CTF_DESKTOP_DIR")
+    os.environ["STRIX_CTF_DESKTOP_DIR"] = str(fake_desk)
+    try:
+        res = desktop_sync._sync_ctf_session_from_native_run("SyncV2_Test", runs_dir, set(), "live_sync_v2_001")
+    finally:
+        if old_desk is None:
+            os.environ.pop("STRIX_CTF_DESKTOP_DIR", None)
+        else:
+            os.environ["STRIX_CTF_DESKTOP_DIR"] = old_desk
+
+    assert res["ok"] is True and res["total"] == 2
+    sdir = fake_desk / "Strix_Hybrid-CTF_V1" / "SyncV2_Test"
+    manifest = json.loads((sdir / "Evidence_Manifest.json").read_text(encoding="utf-8"))
+    assert manifest["native_sync_version"] == 2
+    assert manifest["disclosure_mode"] == "plaintext"
+    by_id = {c["challenge_id"]: c for c in manifest["challenges"]}
+    assert set(by_id.keys()) == {"LAB-001", "LAB-005"}
+    # Cross-challenge isolation: LAB-001 kept its own flag & did not report python var 'r2' as radare2
+    assert by_id["LAB-001"]["flag_display"] == "CTF{lab001_own_flag_11111111}"
+    assert "r2" not in by_id["LAB-001"]["tools_used"]
+    # agent_finish extraction + validator receipt -> SOLVED_VERIFIED
+    assert by_id["LAB-005"]["flag_display"] == "CTF{lab005_finish_flag_55555555}"
+    assert by_id["LAB-005"]["verification_status"] == "SOLVED_VERIFIED"
+    assert by_id["LAB-005"]["contributor_id"] == "Worker-LAB-005"
+
+
+def test_v1_terminate_session_backends_never_targets_unrelated_processes(tmp_path: Path):
+    """Regression: dead/dummy session_pid must NEVER kill unrelated live processes or other installs' strix.real."""
+    import sys
+    from unittest.mock import patch
+
+    stage_root = str(REPO_ROOT)
+    if stage_root not in sys.path:
+        sys.path.insert(0, stage_root)
+    from nexus import resource_hygiene as rh
+
+    fake_ppid = {1: 0, 500: 1, 501: 500, 600: 1, 601: 600}
+    fake_cmd = {
+        1: "/sbin/init",
+        500: "bash /opt/strix-ctf/bin/strix",
+        501: "/opt/strix-ctf/bin/strix.real --target http://127.0.0.1:8080",
+        600: "bash /home/user/.strix/bin/strix",
+        601: "/home/user/.strix/bin/strix.real --target http://127.0.0.1:9000",
+    }
+    fake_children = {0: [1], 1: [500, 600], 500: [501], 600: [601]}
+    with patch.object(rh, "_read_proc_ppid_and_cmd", return_value=(fake_ppid, fake_cmd, fake_children)):
+        res = rh.terminate_session_backends_immediately(
+            session_pid=99999999,
+            docker_sock="",
+            tmp_root=tmp_path,
+            dry_run=True,
+            allow_in_test_mode=True,
+        )
+    assert 501 not in res["terminated_pids"]
+    assert 601 not in res["terminated_pids"]
+    assert 500 in res["other_live_sessions"] and 501 in res["other_live_sessions"]
