@@ -723,7 +723,7 @@ def main() -> None:
                     sd = json.load(fh)
                 if isinstance(sd, dict):
                     pdir = str(sd.get("project_dir") or pdir or "")
-                    dom = str(sd.get("desktop_domain") or dom or "")
+                    dom = str(sd.get("ctf_session_name") or sd.get("desktop_domain") or dom or "")
                     nrd = str(sd.get("native_run_dir") or "")
             except Exception:
                 pass

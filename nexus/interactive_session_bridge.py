@@ -31,8 +31,10 @@ import fcntl
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -472,6 +474,15 @@ def _extract_all_run_targets_and_prompt(run_dir: Path) -> tuple[list[str], str]:
     if rj_path.is_file():
         try:
             rj = json.loads(rj_path.read_text(encoding="utf-8", errors="ignore"))
+            for key_name in ("user_instruction", "instruction"):
+                raw_instr = str(rj.get(key_name) or "").strip()
+                if raw_instr:
+                    if not prompt_txt:
+                        prompt_txt = raw_instr
+                    for m in _URL_RE.finditer(raw_instr):
+                        u_cand = m.group(0).rstrip(".,;)`'\"\\")
+                        if u_cand and u_cand not in targets:
+                            targets.append(u_cand)
             for ti in rj.get("targets_info") or []:
                 if isinstance(ti, dict):
                     det = ti.get("details") if isinstance(ti.get("details"), dict) else {}
@@ -517,7 +528,15 @@ def _extract_all_run_targets_and_prompt(run_dir: Path) -> tuple[list[str], str]:
                     if not isinstance(mdata, str) or "http" not in mdata:
                         continue
                     obj = json.loads(mdata)
-                    content_s = str(obj.get("content") or "") if isinstance(obj, dict) else ""
+                    raw_c = obj.get("content") if isinstance(obj, dict) else ""
+                    if isinstance(raw_c, list):
+                        content_s = "\n".join(
+                            str(blk.get("text") or "")
+                            for blk in raw_c
+                            if isinstance(blk, dict) and blk.get("text")
+                        )
+                    else:
+                        content_s = str(raw_c or "")
                     if content_s:
                         if not prompt_txt:
                             prompt_txt = content_s
@@ -750,6 +769,486 @@ def _seed_live_intel_and_dispatch(
     (run_ws / "domain_intelligence.json").write_text(json.dumps(di_payload, indent=2) + "\n", encoding="utf-8")
 
 
+def _read_session_meta(meta_file: str | Path | None) -> tuple[str, str, str]:
+    """Parse `<pause_file>|<target_pane>|<sock_name>` from launcher session meta file."""
+    raw = str(meta_file or "").strip()
+    if not raw:
+        return "", "", ""
+    mp = Path(raw)
+    if not mp.is_file() or mp.is_symlink():
+        return "", "", ""
+    try:
+        line = mp.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+        parts = line.split("|")
+        pause_f = parts[0].strip() if len(parts) >= 1 else ""
+        target_p = parts[1].strip() if len(parts) >= 2 else ""
+        sock_n = parts[2].strip() if len(parts) >= 3 else "-"
+        return pause_f, target_p, sock_n
+    except Exception:
+        return "", "", ""
+
+
+def _tmux_base_cmd(sock_name: str) -> list[str]:
+    cmd = ["tmux", "-u"]
+    if sock_name and sock_name != "-":
+        cmd.extend(["-L", sock_name])
+    return cmd
+
+
+def _find_owned_pane_strix_pids(target_pane: str, sock_name: str) -> list[int]:
+    if not target_pane:
+        return []
+    try:
+        pane_pid_s = subprocess.check_output(
+            _tmux_base_cmd(sock_name) + ["display-message", "-p", "-t", target_pane, "#{pane_pid}"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        ).strip()
+    except Exception:
+        return []
+    if not pane_pid_s.isdigit():
+        return []
+    root = int(pane_pid_s)
+    my_uid = os.getuid()
+    children: dict[int, list[int]] = {}
+    cmdlines: dict[int, str] = {}
+    try:
+        proc_entries = os.listdir("/proc")
+    except OSError:
+        return []
+    for ent in proc_entries:
+        if not ent.isdigit():
+            continue
+        pid = int(ent)
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != my_uid:
+                continue
+            st_txt = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="ignore")
+            rp = st_txt.rfind(")")
+            ppid = int(st_txt[rp + 2 :].split()[1])
+            children.setdefault(ppid, []).append(pid)
+            cm = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", errors="ignore")
+            cmdlines[pid] = cm
+        except Exception:
+            continue
+    found: list[int] = []
+    stack = [root]
+    seen: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        if "strix.real" in cmdlines.get(cur, ""):
+            found.append(cur)
+        stack.extend(children.get(cur, []))
+    return sorted(found)
+
+
+def _is_owned_strix_pid(pid: int) -> bool:
+    try:
+        p = Path(f"/proc/{pid}")
+        if not p.is_dir() or os.stat(p).st_uid != os.getuid():
+            return False
+        cm = (p / "cmdline").read_bytes().decode("utf-8", errors="ignore")
+        return "strix.real" in cm
+    except Exception:
+        return False
+
+
+def _pause_strix_pane_for_prompt(meta_file: str | Path | None) -> list[int]:
+    """
+    Freeze owned `strix.real` worker PIDs with pure SIGSTOP (NO Escape keystroke,
+    so the newly submitted scan prompt stays intact while the popup asks Project Name).
+    """
+    pause_f, target_pane, sock_name = _read_session_meta(meta_file)
+    if not (pause_f and target_pane):
+        return []
+    pids = _find_owned_pane_strix_pids(target_pane, sock_name)
+    paused: list[int] = []
+    for pid in pids:
+        if _is_owned_strix_pid(pid):
+            try:
+                os.kill(pid, signal.SIGSTOP)
+                paused.append(pid)
+            except OSError:
+                continue
+    if paused:
+        pf = Path(pause_f)
+        try:
+            pf.parent.mkdir(parents=True, exist_ok=True)
+            if not pf.is_symlink():
+                fd = os.open(str(pf), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(f"PAUSED {int(time.time())} {','.join(str(x) for x in paused)}\n")
+        except Exception:
+            pass
+    return paused
+
+
+def _resume_strix_pane_after_prompt(meta_file: str | Path | None, paused_pids: list[int]) -> None:
+    """Resume owned `strix.real` worker PIDs via SIGCONT and clear the pause badge."""
+    pause_f, target_pane, sock_name = _read_session_meta(meta_file)
+    if pause_f:
+        pf = Path(pause_f)
+        try:
+            if pf.is_file() and not pf.is_symlink():
+                pf.unlink(missing_ok=True)
+        except OSError:
+            pass
+    all_pids = list(dict.fromkeys(list(paused_pids or []) + _find_owned_pane_strix_pids(target_pane, sock_name)))
+    for pid in all_pids:
+        if _is_owned_strix_pid(pid):
+            try:
+                os.kill(pid, signal.SIGCONT)
+            except OSError:
+                continue
+    if target_pane:
+        try:
+            subprocess.run(
+                _tmux_base_cmd(sock_name) + ["select-pane", "-t", target_pane],
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+        except Exception:
+            pass
+
+
+def _create_ctf_project_session_fallback(desktop_override: str, default_name: str) -> tuple[str, str]:
+    from ctf.session_documentation import CTFSessionDocumentationManager, sanitize_identifier
+
+    mgr = CTFSessionDocumentationManager(desktop_dir=desktop_override or None)
+    safe_default = sanitize_identifier(
+        default_name or f"Project_{time.strftime('%Y%m%d_%H%M%S')}",
+        kind="session",
+        fallback=f"Project_{time.strftime('%Y%m%d_%H%M%S')}",
+    )
+    res = mgr.create_or_resume_session(safe_default, resume_existing=True)
+    sname = str(res["session_name"])
+    sdir = str(res["session_dir"])
+    try:
+        mgr.export_session_reports(sname)
+    except Exception:
+        pass
+    return sname, sdir
+
+
+def _ensure_interactive_ctf_project_session(
+    sf: Path,
+    state: dict[str, Any],
+    latest_nrd: Path,
+) -> tuple[str, str]:
+    """
+    When a bare interactive STRIX TUI session submits its first prompt (`run.json` appears)
+    and no CTF project/session name has been chosen yet, freeze `strix.real` cleanly via
+    SIGSTOP, open a styled tmux popup asking `Enter Project Name`, create
+    `<Desktop>/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/` immediately, and resume `strix.real`.
+    """
+    existing_name = str(state.get("ctf_session_name") or "").strip()
+    existing_dir = str(state.get("ctf_session_dir") or "").strip()
+    if existing_name and existing_dir:
+        return existing_name, existing_dir
+    if not state.get("ctf_enabled", True) or os.environ.get("STRIX_DESKTOP_SYNC", "1") == "0":
+        return "", ""
+
+    desktop_override = str(state.get("desktop_override") or os.environ.get("STRIX_CTF_DESKTOP_DIR") or "").strip()
+    meta_file = str(state.get("meta_file") or "").strip()
+    if not meta_file:
+        spid = int(state.get("session_pid") or 0)
+        if spid > 0:
+            try:
+                from strix_paths import get_run_dir
+                cand_meta = get_run_dir() / f"strix-session-{spid}.meta"
+                if cand_meta.is_file():
+                    meta_file = str(cand_meta)
+            except Exception:
+                pass
+
+    # Brief settle so `strix.real` finishes flushing `user_instruction`/`targets_info` into `run.json`
+    for _ in range(3):
+        t_list, p_txt = _extract_all_run_targets_and_prompt(latest_nrd)
+        if t_list or p_txt:
+            break
+        time.sleep(0.1)
+
+    default_name = f"Project_{time.strftime('%Y%m%d_%H%M%S')}"
+    _, target_pane, sock_name = _read_session_meta(meta_file)
+    paused_pids: list[int] = []
+    chosen_name = ""
+    chosen_dir = ""
+
+    # Only pop up when a live tmux client is attached to this exact STRIX window
+    client_name = ""
+    if target_pane and os.environ.get("STRIX_DISABLE_PROJECT_POPUP", "0") != "1":
+        try:
+            clients_out = subprocess.check_output(
+                _tmux_base_cmd(sock_name) + ["list-clients", "-F", "#{client_name}"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            ).strip()
+            clients = [c.strip() for c in clients_out.splitlines() if c.strip()]
+            if clients:
+                client_name = clients[0]
+        except Exception:
+            client_name = ""
+
+    if client_name and target_pane:
+        result_fd, result_path = tempfile.mkstemp(prefix="strix-proj-choice-", suffix=".json", dir=str(sf.parent))
+        os.close(result_fd)
+        os.chmod(result_path, 0o600)
+        try:
+            paused_pids = _pause_strix_pane_for_prompt(meta_file)
+            import shlex
+            popup_inner = " ".join([
+                "env",
+                *(
+                    [f"STRIX_CTF_DESKTOP_DIR={shlex.quote(desktop_override)}"]
+                    if desktop_override
+                    else []
+                ),
+                f"STRIX_CTF_HOME={shlex.quote(str(STRIX_HOME))}",
+                f"STRIX_HOME={shlex.quote(str(STRIX_HOME))}",
+                "LC_ALL=C.UTF-8",
+                "LANG=C.UTF-8",
+                shlex.quote(sys.executable),
+                shlex.quote(str(Path(__file__).resolve())),
+                "prompt-project",
+                "--session-file",
+                shlex.quote(str(sf)),
+                "--run-dir",
+                shlex.quote(str(latest_nrd)),
+                "--result-file",
+                shlex.quote(result_path),
+                "--default-name",
+                shlex.quote(default_name),
+            ])
+            popup_cmd = _tmux_base_cmd(sock_name) + [
+                "display-popup",
+                "-E",
+                "-c",
+                client_name,
+                "-w",
+                "74",
+                "-h",
+                "14",
+                "-b",
+                "rounded",
+                "-S",
+                "fg=colour46",
+                "-T",
+                " STRIX PROJECT SETUP — DESKTOP FOLDER & REPORTS ",
+                popup_inner,
+            ]
+            timeout_sec = int(os.environ.get("STRIX_PROJECT_PROMPT_TIMEOUT_SEC") or "600")
+            subprocess.run(popup_cmd, timeout=timeout_sec, check=False)
+            rp = Path(result_path)
+            if rp.is_file():
+                raw = rp.read_text(encoding="utf-8", errors="ignore").strip()
+                if raw:
+                    obj = json.loads(raw)
+                    chosen_name = str(obj.get("ctf_session_name") or "").strip()
+                    chosen_dir = str(obj.get("ctf_session_dir") or "").strip()
+        except Exception:
+            pass
+        finally:
+            try:
+                Path(result_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+            _resume_strix_pane_after_prompt(meta_file, paused_pids)
+
+    if not (chosen_name and chosen_dir):
+        try:
+            chosen_name, chosen_dir = _create_ctf_project_session_fallback(desktop_override, default_name)
+        except Exception:
+            return "", ""
+
+    state["ctf_session_name"] = chosen_name
+    state["ctf_session_dir"] = chosen_dir
+    state["desktop_domain"] = chosen_name
+    state["desktop_dir"] = chosen_dir
+    if not state.get("desktop_stamp"):
+        state["desktop_stamp"] = time.strftime("%Y%m%d_%H%M%S")
+    state["updated_at"] = time.time()
+    _atomic_write_json(sf, state)
+    return chosen_name, chosen_dir
+
+
+def _run_desktop_ctf_sync(
+    *,
+    session_name: str,
+    session_dir: str,
+    runs_dir: str,
+    baseline_runs: list[str],
+    stamp: str,
+    resume_run: str = "",
+    desktop_override: str = "",
+    timeout: int = 90,
+) -> None:
+    ds_py = STRIX_HOME / "desktop_sync.py"
+    if not (session_name and session_dir and ds_py.is_file()):
+        return
+    ds_env = dict(os.environ)
+    ds_env["STRIX_SKIP_LIVE_EVAL_IN_SYNC"] = "1"
+    ds_env["STRIX_CTF_MODE"] = "1"
+    ds_env["STRIX_CTF_SESSION"] = session_name
+    ds_env["STRIX_CTF_SESSION_DIR"] = session_dir
+    if desktop_override:
+        ds_env["STRIX_CTF_DESKTOP_DIR"] = desktop_override
+    ds_cmd = [
+        sys.executable,
+        str(ds_py),
+        "sync-once",
+        "--domain",
+        session_name,
+        "--domain-dir",
+        session_dir,
+        "--runs-dir",
+        runs_dir,
+        "--baseline-json",
+        json.dumps(baseline_runs or []),
+        "--stamp",
+        stamp or time.strftime("%Y%m%d_%H%M%S"),
+        "--ctf-session",
+        session_name,
+    ]
+    if resume_run:
+        ds_cmd.extend(["--resume-run", resume_run])
+    subprocess.run(ds_cmd, env=ds_env, capture_output=True, timeout=timeout, check=False)
+
+
+def _interactive_prompt_for_project_name(
+    *,
+    desktop_override: str = "",
+    target_preview: str = "",
+    prompt_preview: str = "",
+    default_name: str = "",
+    in_stream=None,
+    out_stream=None,
+) -> tuple[str, str]:
+    from ctf.session_documentation import CTFSessionDocumentationManager, sanitize_identifier
+    from strix_paths import DEFAULT_DESKTOP_ROOT_NAME
+
+    inp = in_stream or sys.stdin
+    out = out_stream or sys.stderr
+    mgr = CTFSessionDocumentationManager(desktop_dir=desktop_override or None)
+    eff_default = sanitize_identifier(
+        default_name or f"Project_{time.strftime('%Y%m%d_%H%M%S')}",
+        kind="session",
+        fallback=f"Project_{time.strftime('%Y%m%d_%H%M%S')}",
+    )
+
+    out.write("\n")
+    out.write("  STRIX Hybrid CTF V1 — Project Folder Setup\n")
+    out.write("  " + "─" * 66 + "\n")
+    if target_preview:
+        out.write(f"  Target: {target_preview[:62]}\n")
+    if prompt_preview:
+        p_one = re.sub(r"\s+", " ", prompt_preview).strip()
+        out.write(f"  Prompt: {p_one[:62]}\n")
+    out.write(f"  Save to: {mgr.desktop_dir}/{DEFAULT_DESKTOP_ROOT_NAME}/<PROJECT_NAME>/\n")
+    out.write(f"  Default: {eff_default} (leave blank & press Enter to proceed)\n\n")
+    out.flush()
+
+    chosen_name = ""
+    resume_existing = True
+    allow_unique = False
+    while True:
+        out.write("  Enter Project Name (press Enter to proceed): ")
+        out.flush()
+        raw_line = inp.readline()
+        if raw_line == "":
+            raw_val = eff_default
+        else:
+            raw_val = raw_line.strip() or eff_default
+        try:
+            cand = sanitize_identifier(raw_val, kind="session")
+        except ValueError as exc:
+            out.write(f"  [!] Invalid project name: {exc}\n")
+            out.flush()
+            continue
+
+        cand_dir = mgr.phase_root / cand
+        if cand_dir.exists() and not cand_dir.is_symlink():
+            out.write(f"  Folder '{cand}' already exists. [R]esume/append or [N]ew unique folder? [R/n]: ")
+            out.flush()
+            ans = inp.readline().strip().lower()
+            if ans in ("n", "new"):
+                resume_existing = False
+                allow_unique = True
+            else:
+                resume_existing = True
+                allow_unique = False
+        chosen_name = cand
+        break
+
+    created = mgr.create_or_resume_session(
+        chosen_name,
+        resume_existing=resume_existing,
+        allow_create_unique_on_collision=allow_unique,
+    )
+    final_name = str(created["session_name"])
+    final_dir = str(created["session_dir"])
+    try:
+        mgr.export_session_reports(final_name)
+    except Exception:
+        pass
+    out.write(f"\n  [OK] Folder created: {final_dir}\n")
+    out.write("  Proceeding with scan...\n")
+    out.flush()
+    time.sleep(0.25)
+    return final_name, final_dir
+
+
+def cmd_prompt_project(args: argparse.Namespace) -> int:
+    desktop_override = str(args.desktop_dir or os.environ.get("STRIX_CTF_DESKTOP_DIR") or "").strip()
+    target_preview = str(args.target or "").strip()
+    prompt_preview = ""
+    if args.session_file:
+        st = read_session_state(args.session_file)
+        if not desktop_override:
+            desktop_override = str(st.get("desktop_override") or "").strip()
+    if args.run_dir:
+        rd = Path(args.run_dir)
+        if rd.is_dir():
+            t_list, p_txt = _extract_all_run_targets_and_prompt(rd)
+            if t_list and not target_preview:
+                target_preview = t_list[0]
+            if p_txt:
+                prompt_preview = p_txt
+
+    if args.cli_stdout:
+        with open("/dev/tty", "r", encoding="utf-8", errors="replace") as tty_in, open(
+            "/dev/tty", "w", encoding="utf-8", errors="replace"
+        ) as tty_out:
+            sname, sdir = _interactive_prompt_for_project_name(
+                desktop_override=desktop_override,
+                target_preview=target_preview,
+                prompt_preview=prompt_preview,
+                default_name=args.default_name,
+                in_stream=tty_in,
+                out_stream=tty_out,
+            )
+        print(json.dumps({"ctf_session_name": sname, "ctf_session_dir": sdir}))
+        return 0
+
+    sname, sdir = _interactive_prompt_for_project_name(
+        desktop_override=desktop_override,
+        target_preview=target_preview,
+        prompt_preview=prompt_preview,
+        default_name=args.default_name,
+        in_stream=sys.stdin,
+        out_stream=sys.stdout,
+    )
+    payload = {"ctf_session_name": sname, "ctf_session_dir": sdir}
+    if args.result_file:
+        _atomic_write_json(Path(args.result_file), payload, mode=0o600)
+    return 0
+
+
 def ensure_interactive_session_bound(
     session_file: str | Path | None = None,
     *,
@@ -802,6 +1301,18 @@ def ensure_interactive_session_bound(
         cur_pdir = str(state.get("project_dir") or "").strip()
         cur_nrd = str(state.get("native_run_dir") or "").strip()
 
+        # Once native strix.real creates run.json (user pressed Enter on scan prompt),
+        # immediately ask for Project Name & create <Desktop>/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/
+        ctf_sess_name = str(state.get("ctf_session_name") or "").strip()
+        ctf_sess_dir = str(state.get("ctf_session_dir") or "").strip()
+        if latest_nrd is not None and state.get("ctf_enabled", True) and not (ctf_sess_name and ctf_sess_dir):
+            ctf_sess_name, ctf_sess_dir = _ensure_interactive_ctf_project_session(sf, state, latest_nrd)
+            # Re-read targets/prompt after brief settle inside popup trigger
+            all_explicit_targets, p_run = _extract_all_run_targets_and_prompt(latest_nrd)
+            detected_target = all_explicit_targets[0] if all_explicit_targets else detected_target
+            if p_run and not detected_prompt:
+                detected_prompt = p_run
+
         # Case A: Already bound to this exact native_run_dir (ensure any additional explicit operator targets are synced)
         if cur_pid and cur_rid and cur_pdir and nrd_str and cur_nrd == nrd_str:
             if len(all_explicit_targets) > 1 and set(all_explicit_targets) - set(state.get("explicit_targets_synced") or []):
@@ -830,14 +1341,48 @@ def ensure_interactive_session_bound(
                 except Exception:
                     pass
                 state["native_run_dir"] = nrd_str
+                if ctf_sess_name and ctf_sess_dir:
+                    state["desktop_domain"] = ctf_sess_name
+                    state["desktop_dir"] = ctf_sess_dir
                 for b in state.get("bound_runs") or []:
                     if isinstance(b, dict) and b.get("run_id") == cur_rid:
                         b["native_run_dir"] = nrd_str
+                        if ctf_sess_name and ctf_sess_dir:
+                            b["desktop_domain"] = ctf_sess_name
+                            b["desktop_dir"] = ctf_sess_dir
                 _atomic_write_json(sf, state)
                 return state
 
-        # Case C: No new native run dir and already bound (or no target entered yet)
+        # Case C: No HTTP(S) target detected yet (e.g., local challenge artifact or non-URL prompt).
+        # Still record the CTF session + native_run_dir binding so Desktop project sync runs continuously!
         if not detected_target:
+            if nrd_str and ctf_sess_name and ctf_sess_dir and cur_nrd != nrd_str:
+                d_stamp = str(state.get("desktop_stamp") or time.strftime("%Y%m%d_%H%M%S"))
+                run_entry_local = {
+                    "project_id": "",
+                    "run_id": "",
+                    "project_dir": "",
+                    "target_url": "",
+                    "native_run_dir": nrd_str,
+                    "desktop_domain": ctf_sess_name,
+                    "desktop_dir": ctf_sess_dir,
+                    "desktop_stamp": d_stamp,
+                    "bound_at": time.time(),
+                }
+                bound_local = [
+                    b for b in (state.get("bound_runs") or [])
+                    if isinstance(b, dict) and b.get("native_run_dir") != nrd_str
+                ]
+                bound_local.append(run_entry_local)
+                state.update({
+                    "native_run_dir": nrd_str,
+                    "desktop_domain": ctf_sess_name,
+                    "desktop_dir": ctf_sess_dir,
+                    "desktop_stamp": d_stamp,
+                    "bound_runs": bound_local,
+                    "updated_at": time.time(),
+                })
+                _atomic_write_json(sf, state)
             return state
         if cur_pid and cur_rid and not nrd_str:
             try:
@@ -860,6 +1405,8 @@ def ensure_interactive_session_bound(
             runs_dir,
             "--non-interactive",
         ]
+        if ctf_sess_dir:
+            uh_cmd.extend(["--desktop-dir", ctf_sess_dir])
         explicit_auth = str(state.get("auth_mode") or "").strip()
         if explicit_auth:
             uh_cmd.extend(["--auth-mode", explicit_auth])
@@ -924,12 +1471,27 @@ def ensure_interactive_session_bound(
             except Exception:
                 pass
 
-        # Initialize Desktop archive folder (`~/Desktop/Strix-Reports/<domain>/`) if enabled
+        # Bind Desktop folder strictly to `<Desktop>/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/` when CTF mode is active;
+        # never fall back to legacy `~/Desktop/Strix-Reports/` in CTF mode.
         d_domain = ""
         d_dir = ""
-        d_stamp = ""
+        d_stamp = str(state.get("desktop_stamp") or time.strftime("%Y%m%d_%H%M%S"))
         desktop_sync_py = STRIX_HOME / "desktop_sync.py"
-        if os.environ.get("STRIX_DESKTOP_SYNC", "1") != "0" and desktop_sync_py.is_file():
+        if state.get("ctf_enabled", True) and os.environ.get("STRIX_DESKTOP_SYNC", "1") != "0":
+            if ctf_sess_name and ctf_sess_dir:
+                d_domain = ctf_sess_name
+                d_dir = ctf_sess_dir
+            else:
+                try:
+                    d_domain, d_dir = _create_ctf_project_session_fallback(
+                        str(state.get("desktop_override") or os.environ.get("STRIX_CTF_DESKTOP_DIR") or ""),
+                        f"Project_{time.strftime('%Y%m%d_%H%M%S')}",
+                    )
+                    ctf_sess_name = d_domain
+                    ctf_sess_dir = d_dir
+                except Exception:
+                    pass
+        elif os.environ.get("STRIX_DESKTOP_SYNC", "1") != "0" and desktop_sync_py.is_file():
             try:
                 ds_cmd = [sys.executable, str(desktop_sync_py), "init", "--runs-dir", runs_dir, "--target", detected_target]
                 if detected_prompt:
@@ -945,7 +1507,7 @@ def ensure_interactive_session_bound(
                     ds_j = json.loads(ds_res.stdout.strip().splitlines()[-1])
                     d_domain = str(ds_j.get("domain") or "")
                     d_dir = str(ds_j.get("domain_dir") or "")
-                    d_stamp = str(ds_j.get("stamp") or "")
+                    d_stamp = str(ds_j.get("stamp") or d_stamp)
             except Exception:
                 pass
 
@@ -960,12 +1522,19 @@ def ensure_interactive_session_bound(
             "desktop_stamp": d_stamp,
             "bound_at": time.time(),
         }
-        bound_list = [b for b in (state.get("bound_runs") or []) if isinstance(b, dict) and b.get("run_id") != rid]
+        bound_list = [
+            b for b in (state.get("bound_runs") or [])
+            if isinstance(b, dict)
+            and b.get("run_id") != rid
+            and not (nrd_str and b.get("native_run_dir") == nrd_str and not b.get("project_id"))
+        ]
         bound_list.append(run_entry)
 
         state.update({
             "blocked": False,
             "block_reason": "",
+            "ctf_session_name": ctf_sess_name or str(state.get("ctf_session_name") or ""),
+            "ctf_session_dir": ctf_sess_dir or str(state.get("ctf_session_dir") or ""),
             "project_id": pid,
             "run_id": rid,
             "project_dir": str(pdir),
@@ -996,29 +1565,57 @@ def _sync_incremental_findings(state: dict[str, Any]) -> None:
     rid = str(state.get("run_id") or "").strip()
     pdir = str(state.get("project_dir") or "").strip()
     nrd = str(state.get("native_run_dir") or "").strip()
-    if not (pid and rid and pdir and nrd):
+    ctf_sess_name = str(state.get("ctf_session_name") or os.environ.get("STRIX_CTF_SESSION") or "").strip()
+    ctf_sess_dir = str(state.get("ctf_session_dir") or os.environ.get("STRIX_CTF_SESSION_DIR") or "").strip()
+    if not nrd:
+        return
+    if not (ctf_sess_dir or (pid and rid and pdir)):
         return
     nrd_p = Path(nrd)
-    pdir_p = Path(pdir)
+    pdir_p = Path(pdir) if pdir else Path("/nonexistent")
     vpath = nrd_p / "vulnerabilities.json"
+    vdir_p = nrd_p / "vulnerabilities"
+    rpath = nrd_p / "penetration_test_report.md"
+    spath = nrd_p / "findings.sarif"
+    npath = nrd_p / ".state" / "notes.json"
+    tpath = nrd_p / ".state" / "todos.json"
     cpath = nrd_p / "coverage.json"
     aj_path = nrd_p / ".state" / "agents.json"
     adb_path = nrd_p / ".state" / "agents.db"
     awal_path = nrd_p / ".state" / "agents.db-wal"
     v_st = vpath.stat() if vpath.is_file() else None
+    vdir_mt = vdir_p.stat().st_mtime_ns if vdir_p.is_dir() else 0
+    vdir_cnt = len(list(vdir_p.glob("*.md"))) if vdir_p.is_dir() else 0
+    r_mt = rpath.stat().st_mtime_ns if rpath.is_file() else 0
+    s_mt = spath.stat().st_mtime_ns if spath.is_file() else 0
+    n_mt = npath.stat().st_mtime_ns if npath.is_file() else 0
+    t_mt = tpath.stat().st_mtime_ns if tpath.is_file() else 0
     c_mt = cpath.stat().st_mtime_ns if cpath.is_file() else 0
     aj_mt = aj_path.stat().st_mtime_ns if aj_path.is_file() else 0
     adb_mt = adb_path.stat().st_mtime_ns if adb_path.is_file() else 0
     awal_mt = awal_path.stat().st_mtime_ns if awal_path.is_file() else 0
-    cur_sig = (v_st.st_mtime_ns if v_st else 0, v_st.st_size if v_st else 0, aj_mt, c_mt, adb_mt, awal_mt)
-    sig_key = f"{pid}:{rid}:{nrd}"
+    cur_sig = (
+        v_st.st_mtime_ns if v_st else 0,
+        v_st.st_size if v_st else 0,
+        vdir_mt,
+        vdir_cnt,
+        r_mt,
+        s_mt,
+        n_mt,
+        t_mt,
+        aj_mt,
+        c_mt,
+        adb_mt,
+        awal_mt,
+    )
+    sig_key = f"{pid}:{rid}:{nrd}:{ctf_sess_name}"
     if _LAST_INCREMENTAL_SYNC_SIG.get(sig_key) == cur_sig:
         return
     _LAST_INCREMENTAL_SYNC_SIG[sig_key] = cur_sig
 
     store = None
     vulns: list[dict[str, Any]] = []
-    if v_st is not None and pdir_p.is_dir():
+    if pid and rid and v_st is not None and pdir_p.is_dir():
         try:
             raw_v = json.loads(vpath.read_text(encoding="utf-8", errors="ignore"))
             vulns = raw_v if isinstance(raw_v, list) else (raw_v.get("vulnerabilities") or [] if isinstance(raw_v, dict) else [])
@@ -1043,7 +1640,9 @@ def _sync_incremental_findings(state: dict[str, Any]) -> None:
     # Phase 5.4: Throttled (<= 1/60s) crash-resilient incremental learning checkpoint for long live runs.
     # Runs even before vulnerabilities.json exists so tool/skill/coverage progress is crash-protected.
     if (
-        pdir_p.is_dir()
+        pid
+        and rid
+        and pdir_p.is_dir()
         and nrd_p.is_dir()
         and not os.environ.get("STRIX_DISABLE_GLOBAL_LEARNING")
         and os.environ.get("STRIX_TEST_ISOLATION", "0") != "1"
@@ -1059,10 +1658,24 @@ def _sync_incremental_findings(state: dict[str, Any]) -> None:
                 reconcile_native_strix_telemetry(store, str(nrd_p), run_id=rid)
         except Exception:
             pass
-    d_dir = str(state.get("desktop_dir") or "").strip()
-    d_dom = str(state.get("desktop_domain") or "").strip()
+    d_dir = str(state.get("desktop_dir") or ctf_sess_dir or "").strip()
+    d_dom = str(state.get("desktop_domain") or ctf_sess_name or "").strip()
     desktop_sync_py = STRIX_HOME / "desktop_sync.py"
-    if d_dir and d_dom and desktop_sync_py.is_file():
+    if ctf_sess_name and ctf_sess_dir and desktop_sync_py.is_file():
+        try:
+            _run_desktop_ctf_sync(
+                session_name=ctf_sess_name,
+                session_dir=ctf_sess_dir,
+                runs_dir=str(Path(nrd).parent),
+                baseline_runs=list(state.get("baseline_runs") or []),
+                stamp=str(state.get("desktop_stamp") or ""),
+                resume_run=Path(nrd).name,
+                desktop_override=str(state.get("desktop_override") or os.environ.get("STRIX_CTF_DESKTOP_DIR") or "").strip(),
+                timeout=60,
+            )
+        except Exception:
+            pass
+    elif d_dir and d_dom and desktop_sync_py.is_file():
         try:
             _ds_env = dict(os.environ)
             _ds_env["STRIX_SKIP_LIVE_EVAL_IN_SYNC"] = "1"
@@ -1149,6 +1762,8 @@ def cmd_bootstrap(args: argparse.Namespace) -> int:
         "ctf_enabled": ctf_on,
         "ctf_session_name": str(os.environ.get("STRIX_CTF_SESSION") or "").strip(),
         "ctf_session_dir": str(os.environ.get("STRIX_CTF_SESSION_DIR") or "").strip(),
+        "desktop_override": str(os.environ.get("STRIX_CTF_DESKTOP_DIR") or "").strip(),
+        "meta_file": str(run_dir / f"strix-session-{pid_tag}.meta"),
         "mcp_config_file": str(mcp_file),
         "brief_file": str(brief_file),
         "project_id": "",
@@ -1200,15 +1815,19 @@ def cmd_watch(args: argparse.Namespace) -> int:
             break
         if not sf.is_file():
             break
+        sleep_sec = 0.5
         try:
             st = ensure_interactive_session_bound(sf)
             now = time.time()
-            if st.get("project_id") and (now - last_snap) >= 8.0:
+            has_binding = bool(st.get("native_run_dir") and (st.get("ctf_session_dir") or st.get("project_id")))
+            if has_binding and (last_snap == 0.0 or (now - last_snap) >= 3.0):
                 _sync_incremental_findings(st)
                 last_snap = now
+            if not st.get("ctf_session_name") and st.get("ctf_enabled", True):
+                sleep_sec = 0.25
         except Exception:
             pass
-        time.sleep(0.5)
+        time.sleep(sleep_sec)
     if abrupt_parent_exit:
         try:
             st_last = read_session_state(sf) if sf.is_file() else {}
@@ -1245,21 +1864,27 @@ def cmd_post(args: argparse.Namespace) -> int:
 
     bound_runs = list(st.get("bound_runs") or [])
     baseline_json = json.dumps(st.get("baseline_runs") or [])
+    baseline_list = list(st.get("baseline_runs") or [])
     uh_py = STRIX_HOME / "nexus" / "universal_hook.py"
     ds_py = STRIX_HOME / "desktop_sync.py"
+    desktop_override = str(st.get("desktop_override") or os.environ.get("STRIX_CTF_DESKTOP_DIR") or "").strip()
+    ctf_sess = str(st.get("ctf_session_name") or os.environ.get("STRIX_CTF_SESSION") or "").strip()
+    ctf_sess_dir = str(st.get("ctf_session_dir") or os.environ.get("STRIX_CTF_SESSION_DIR") or "").strip()
 
     for br in bound_runs:
-        if not isinstance(br, dict) or not br.get("project_id"):
+        if not isinstance(br, dict):
             continue
-        pid = str(br["project_id"])
-        rid = str(br.get("run_id") or "")
-        nrd = str(br.get("native_run_dir") or "")
+        pid = str(br.get("project_id") or "").strip()
+        rid = str(br.get("run_id") or "").strip()
+        nrd = str(br.get("native_run_dir") or "").strip()
+        if not (pid or nrd):
+            continue
         rdir = str(Path(nrd).parent) if nrd else str(st.get("runs_dir") or (Path.cwd() / "strix_runs"))
-        d_dir = str(br.get("desktop_dir") or "")
-        d_dom = str(br.get("desktop_domain") or "")
-        d_stamp = str(br.get("desktop_stamp") or "")
+        d_dir = str(br.get("desktop_dir") or ctf_sess_dir or "").strip()
+        d_dom = str(br.get("desktop_domain") or ctf_sess or "").strip()
+        d_stamp = str(br.get("desktop_stamp") or st.get("desktop_stamp") or "").strip()
 
-        if uh_py.is_file() and os.environ.get("STRIX_NO_UNIVERSAL", "0") != "1":
+        if pid and uh_py.is_file() and os.environ.get("STRIX_NO_UNIVERSAL", "0") != "1":
             post_cmd = [
                 sys.executable,
                 str(uh_py),
@@ -1284,32 +1909,41 @@ def cmd_post(args: argparse.Namespace) -> int:
 
         if d_dir and d_dom and ds_py.is_file():
             try:
-                _post_ds_cmd = [
-                    sys.executable,
-                    str(ds_py),
-                    "sync-once",
-                    "--domain",
-                    d_dom,
-                    "--domain-dir",
-                    d_dir,
-                    "--runs-dir",
-                    rdir,
-                    "--baseline-json",
-                    baseline_json,
-                    "--stamp",
-                    d_stamp,
-                ]
-                _ctf_sess = str(st.get("ctf_session_name") or os.environ.get("STRIX_CTF_SESSION") or "").strip()
-                if _ctf_sess:
-                    _post_ds_cmd.extend(["--ctf-session", _ctf_sess])
-                if nrd:
-                    _post_ds_cmd.extend(["--resume-run", Path(nrd).name])
-                subprocess.run(
-                    _post_ds_cmd,
-                    capture_output=True,
-                    timeout=180,
-                    check=False,
-                )
+                if ctf_sess and st.get("ctf_enabled", True):
+                    _run_desktop_ctf_sync(
+                        session_name=ctf_sess,
+                        session_dir=ctf_sess_dir or d_dir,
+                        runs_dir=rdir,
+                        baseline_runs=baseline_list,
+                        stamp=d_stamp,
+                        resume_run=Path(nrd).name if nrd else "",
+                        desktop_override=desktop_override,
+                        timeout=180,
+                    )
+                else:
+                    _post_ds_cmd = [
+                        sys.executable,
+                        str(ds_py),
+                        "sync-once",
+                        "--domain",
+                        d_dom,
+                        "--domain-dir",
+                        d_dir,
+                        "--runs-dir",
+                        rdir,
+                        "--baseline-json",
+                        baseline_json,
+                        "--stamp",
+                        d_stamp,
+                    ]
+                    if nrd:
+                        _post_ds_cmd.extend(["--resume-run", Path(nrd).name])
+                    subprocess.run(
+                        _post_ds_cmd,
+                        capture_output=True,
+                        timeout=180,
+                        check=False,
+                    )
             except Exception:
                 pass
 
@@ -1352,6 +1986,15 @@ def main(argv: list[str] | None = None) -> int:
     p_watch.add_argument("--session-file", required=True)
     p_watch.add_argument("--parent-pid", type=int, default=0)
 
+    p_prompt = sub.add_parser("prompt-project")
+    p_prompt.add_argument("--session-file", default="")
+    p_prompt.add_argument("--run-dir", default="")
+    p_prompt.add_argument("--result-file", default="")
+    p_prompt.add_argument("--desktop-dir", default="")
+    p_prompt.add_argument("--target", default="")
+    p_prompt.add_argument("--default-name", default="")
+    p_prompt.add_argument("--cli-stdout", action="store_true")
+
     p_bind = sub.add_parser("bind")
     p_bind.add_argument("--session-file", default="")
     p_bind.add_argument("--target", default="")
@@ -1366,6 +2009,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_bootstrap(ns)
     if ns.cmd == "watch":
         return cmd_watch(ns)
+    if ns.cmd == "prompt-project":
+        return cmd_prompt_project(ns)
     if ns.cmd == "bind":
         print(json.dumps(ensure_interactive_session_bound(ns.session_file, target_hint=ns.target, instruction_hint=ns.instruction), indent=2))
         return 0

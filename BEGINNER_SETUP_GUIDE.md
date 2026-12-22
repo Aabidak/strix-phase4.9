@@ -193,10 +193,15 @@ sctf practice
 Then run your first authorized local practice lab session (for example, `http://127.0.0.1:8080`):
 
 ```bash
+# Option A: Launch bare STRIX — when you type your scan prompt & press Enter,
+# a Project Name popup creates ~/Desktop/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/
+strix   # (or: sctf)
+
+# Option B: Launch directly with a session name & target
 strix --session College_CTF_2026 --target http://127.0.0.1:8080 --auth-mode lab
-# Or launch the interactive TUI with session prompt from any folder:
-sctf
 ```
+
+> **Tip:** Launching `strix -t <URL>` interactively without `--session` asks for your Project Name directly in the terminal before starting, so every interactive run organizes its findings cleanly inside `~/Desktop/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/`.
 
 While running:
 - The embedded **STRIX AI METER** at the top of your terminal shows **exact** live tokens, speed (`tok/s`), cache %, requests, and active model from `:9192`.

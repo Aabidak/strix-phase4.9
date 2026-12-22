@@ -62,7 +62,7 @@ print_help() {
   cat <<EOF
 STRIX Hybrid CTF V1 (V1.0.0) — Beginner Cheat Sheet
 
-  sctf                        Start interactively (auto-starts services & asks session name)
+  sctf                        Start interactively (auto-starts services; prompts Project Name on scan start)
   sctf --session My_CTF       Start or resume a named session directly
   sctf -t <URL>               Analyze an authorized CTF lab URL
   sctf --workspace-file <F>   Analyze a local challenge file (crypto/forensics/re/pwn/pcap)
@@ -174,26 +174,6 @@ esac
 # Default mode: auto-start services if needed, then launch native STRIX TUI
 ensure_services
 
-has_session=0
-for arg in "$@"; do
-  if [[ "$arg" == "--session" || "$arg" == --session=* ]]; then
-    has_session=1
-    break
-  fi
-done
-
-is_passthrough=0
-case "$cmd" in
-  tokens|--tokens|-T|pause|resume|settings|--settings|view|auth|cloud|completions|scope-update|scan|-v|--version)
-    is_passthrough=1
-    ;;
-esac
-
-if [[ -t 0 && -t 1 && "$has_session" -eq 0 && "$is_passthrough" -eq 0 ]]; then
-  printf "Session name [Practice_Session]: "
-  read -r _sess_name || _sess_name=""
-  _sess_name="${_sess_name:-Practice_Session}"
-  exec "$STRIX_CTF_HOME/bin/strix" --session "$_sess_name" "$@"
-fi
-
+# Delegate directly to native bin/strix (in-engine popup asks Project Name when a scan starts,
+# and targeted interactive `-t` runs ask on TTY without double-prompting).
 exec "$STRIX_CTF_HOME/bin/strix" "$@"

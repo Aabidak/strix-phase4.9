@@ -47,7 +47,7 @@ sctf --help
 
 | Command | What It Does |
 | :--- | :--- |
-| `sctf` | Auto-starts services, prompts for an operator-defined session name, and launches the native TUI |
+| `sctf` | Auto-starts services and launches the native STRIX TUI (prompts Project Name on scan start) |
 | `sctf keys` | Interactive 14-provider API key menu (hidden input, `chmod 600`, auto-reloads Router) |
 | `sctf keys status` | Shows configured vs unset providers (never prints raw API keys) |
 | `sctf keys set <provider> <val>` | One-line setter (e.g., `sctf keys set gemini <KEY>`, `sctf keys set ollama on`) |

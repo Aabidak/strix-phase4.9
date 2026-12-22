@@ -211,3 +211,102 @@ def test_v1_call_graph_cache_writes_strictly_to_run_dir_zero_source_drift():
     after_sha = hashlib.sha256(seed.read_bytes()).hexdigest()
     assert before_sha == after_sha, "Source-tree nexus/p49_call_graph_cache.json must never be mutated at runtime"
 
+
+
+def test_v1_in_engine_project_prompt_and_ctf_session_sync(tmp_path: Path):
+    """Verify bare interactive run.json extraction, project-name sanitization, SIGSTOP-free fallback, and 4-source desktop sync."""
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    stage_root = str(REPO_ROOT)
+    if stage_root not in sys.path:
+        sys.path.insert(0, stage_root)
+    import desktop_sync
+    from nexus import interactive_session_bridge as isb
+
+    # 1. Extract URL + user_instruction directly from run.json
+    runs_dir = tmp_path / "strix_runs"
+    rdir = runs_dir / "demo_run_001"
+    (rdir / ".state").mkdir(parents=True)
+    (rdir / "run.json").write_text(
+        json.dumps({
+            "run_name": "demo_run_001",
+            "user_instruction": "Analyze http://127.0.0.1:8088/lab and recover the flag",
+            "targets_info": [],
+        }),
+        encoding="utf-8",
+    )
+    (rdir / "strix.log").write_text("interactive=True\nstarted\n", encoding="utf-8")
+    targets, prompt_txt = isb._extract_all_run_targets_and_prompt(rdir)
+    assert "http://127.0.0.1:8088/lab" in targets
+    assert "recover the flag" in prompt_txt
+
+    # 2. Validate interactive prompt helper sanitizes whitespace, rejects traversal/URLs, and creates session immediately
+    fake_desk = tmp_path / "Desktop"
+    fake_desk.mkdir()
+    import io
+
+    out_buf = io.StringIO()
+    in_buf = io.StringIO("https://bad.example.com\n../escape\nMy Alpha Project\n")
+    sname, sdir_str = isb._interactive_prompt_for_project_name(
+        desktop_override=str(fake_desk),
+        target_preview="http://127.0.0.1:8088/lab",
+        prompt_preview=prompt_txt,
+        default_name="Fallback_Proj",
+        in_stream=in_buf,
+        out_stream=out_buf,
+    )
+    assert sname == "My_Alpha_Project"
+    sdir = Path(sdir_str)
+    assert sdir == fake_desk / "Strix_Hybrid-CTF_V1" / "My_Alpha_Project"
+    assert (sdir / "Evidence_Manifest.json").is_file()
+    assert not (fake_desk / "Strix-Reports").exists()
+    assert "Invalid project name" in out_buf.getvalue()
+
+    # 3. Verify _sync_ctf_session_from_native_run mirrors logs + extracts findings from JSON, MD, SARIF & flag notes
+    (rdir / "vulnerabilities.json").write_text(
+        json.dumps([{
+            "id": "V-01",
+            "title": "Demo JSON Finding",
+            "category": "web",
+            "agent_name": "WebAgent",
+            "description": "Found CTF{synth_json_flag_101}",
+        }]),
+        encoding="utf-8",
+    )
+    (rdir / "vulnerabilities").mkdir()
+    (rdir / "vulnerabilities" / "V-02.md").write_text(
+        "# Demo Markdown Finding\nEvidence: CTF{synth_md_flag_202}\n",
+        encoding="utf-8",
+    )
+    (rdir / "findings.sarif").write_text(
+        json.dumps({"runs": [{"results": [{"ruleId": "SARIF-03", "message": {"text": "Found CTF{synth_sarif_flag_303}"}}]}]}),
+        encoding="utf-8",
+    )
+    (rdir / ".state" / "notes.json").write_text(
+        json.dumps({"n1": {"title": "Flag Discovery Note", "agent_name": "ReconAgent", "category": "misc", "content": "Recovered CTF{synth_note_flag_404}"}}),
+        encoding="utf-8",
+    )
+    (rdir / "penetration_test_report.md").write_text("# Summary Report\nDone.\n", encoding="utf-8")
+
+    old_desk = os.environ.get("STRIX_CTF_DESKTOP_DIR")
+    os.environ["STRIX_CTF_DESKTOP_DIR"] = str(fake_desk)
+    try:
+        res = desktop_sync._sync_ctf_session_from_native_run("My_Alpha_Project", runs_dir, set(), "demo_run_001")
+    finally:
+        if old_desk is None:
+            os.environ.pop("STRIX_CTF_DESKTOP_DIR", None)
+        else:
+            os.environ["STRIX_CTF_DESKTOP_DIR"] = old_desk
+
+    assert res["ok"] is True and res["recorded"] == 4
+    assert (sdir / "Logs" / "run.json").is_file()
+    assert (sdir / "Logs" / "strix.log").is_file()
+    assert (sdir / "NOTES.md").is_file()
+    assert (sdir / "penetration_test_report.md").is_file()
+    assert (sdir / "Session_Report.pdf").is_file()
+    assert (sdir / "Session_Report.pdf").read_bytes().startswith(b"%PDF-")
+    ch_mds = sorted(sdir.glob("Challenge*.md"))
+    assert len(ch_mds) == 4, f"Expected 4 Challenge*.md reports, got {ch_mds}"
+    assert not (fake_desk / "Strix-Reports").exists()

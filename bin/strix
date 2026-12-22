@@ -912,8 +912,37 @@ PYREL
     cd "$_CTF_WS_DIR" || true
 fi
 
-# Initialize per-domain Desktop archive folder (~/Desktop/Strix-Reports/<domain>/) for every scan!
+# Initialize per-project Desktop folder (`~/Desktop/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/`).
+# - Bare `strix` with tmux HUD: opens the native STRIX TUI immediately and pops up
+#   `Enter Project Name` right when you submit a scan prompt and press Enter.
+# - Targeted interactive `strix -t <target>` (without `--session`) or `STRIX_NO_HUD=1` TTY:
+#   prompts `Enter Project Name` right here on the terminal before starting.
 DESKTOP_SYNC="${STRIX_HOME}/desktop_sync.py"
+INTERACTIVE_BRIDGE="${STRIX_HOME}/nexus/interactive_session_bridge.py"
+HUD_BAR="${STRIX_HOME}/strix_hud_bar.py"
+if [[ -z "${STRIX_CTF_SESSION:-}" && "${STRIX_DESKTOP_SYNC:-1}" != "0" && "${STRIX_DRY_RUN:-0}" != "1" && -t 0 && -t 1 && -f "$INTERACTIVE_BRIDGE" ]] \
+    && ! $is_non_interactive && ! $has_resume && [[ "${STRIX_CTF_MODE:-1}" == "1" ]]; then
+    _need_cli_proj_prompt=false
+    if $has_target; then
+        _need_cli_proj_prompt=true
+    elif [[ "${STRIX_NO_HUD:-0}" == "1" || ! -f "$HUD_BAR" ]] || ! command -v tmux >/dev/null 2>&1; then
+        _need_cli_proj_prompt=true
+    fi
+    if $_need_cli_proj_prompt; then
+        _pp_args=("prompt-project" "--cli-stdout")
+        [[ -n "$primary_target" ]] && _pp_args+=("--target" "$primary_target")
+        _pp_json="$("$STRIX_PYTHON" "$INTERACTIVE_BRIDGE" "${_pp_args[@]}" 2>/dev/null || true)"
+        if [[ -n "$_pp_json" ]]; then
+            _pp_name="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("ctf_session_name",""))' "$_pp_json" 2>/dev/null || true)"
+            _pp_dir="$("$STRIX_PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("ctf_session_dir",""))' "$_pp_json" 2>/dev/null || true)"
+            if [[ -n "$_pp_name" && -n "$_pp_dir" ]]; then
+                export STRIX_CTF_SESSION="$_pp_name"
+                export STRIX_CTF_SESSION_DIR="$_pp_dir"
+            fi
+        fi
+    fi
+fi
+
 if [[ -n "${STRIX_CTF_RUNS_DIR:-}" ]]; then
     RUNS_DIR="$STRIX_CTF_RUNS_DIR"
 elif [[ "$PWD" != "$STRIX_HOME" && "$PWD" != "${STRIX_HOME}/ctf_workspace" && "$PWD" != "$HOME" && "$PWD" != "/" && "$PWD" != *"/.strix"* && "$PWD" != *"strix-portable"* ]]; then
@@ -2358,15 +2387,23 @@ _strix_nodsk_post() {
         wait "$interactive_watch_pid" 2>/dev/null || true
         interactive_watch_pid=""
     fi
+    local _ib_saved_dir=""
+    if [[ -n "${INTERACTIVE_SESSION_FILE:-}" && -f "$INTERACTIVE_SESSION_FILE" ]]; then
+        _ib_saved_dir="$("$STRIX_PYTHON" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("ctf_session_dir",""))' "$INTERACTIVE_SESSION_FILE" 2>/dev/null || true)"
+    fi
     if [[ -n "${INTERACTIVE_SESSION_FILE:-}" && -f "$INTERACTIVE_BRIDGE" ]]; then
         "$STRIX_PYTHON" "$INTERACTIVE_BRIDGE" post --session-file "$INTERACTIVE_SESSION_FILE" --exit-code "${rc:-0}" >/dev/null 2>&1 || true
     fi
     if [[ -n "$universal_project_id" && -f "$UNIVERSAL_HOOK" && "${STRIX_NO_UNIVERSAL:-0}" != "1" ]]; then
         uh_post_args2=(post --project-id "$universal_project_id" --runs-dir "$RUNS_DIR" --baseline-json "$desktop_baseline" --resume-run "$resume_run_name" --exit-code "${rc:-1}")
         [[ -n "$universal_run_id" ]] && uh_post_args2+=(--run-id "$universal_run_id")
+        [[ -n "$_ib_saved_dir" ]] && uh_post_args2+=(--desktop-dir "$_ib_saved_dir")
         [[ -n "${STRIX_TERMINATION_STAGE:-}" ]] && uh_post_args2+=(--termination-stage "$STRIX_TERMINATION_STAGE")
         $universal_is_resume && uh_post_args2+=(--is-resume)
         "$STRIX_PYTHON" "$UNIVERSAL_HOOK" "${uh_post_args2[@]}" >/dev/null || true
+    fi
+    if [[ -n "$_ib_saved_dir" ]]; then
+        echo "[Strix CTF Project] All findings & reports saved in: ${_ib_saved_dir}" >&2
     fi
 }
 trap _strix_nodsk_post EXIT

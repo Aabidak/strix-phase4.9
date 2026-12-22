@@ -2574,35 +2574,89 @@ def _sync_ctf_session_from_native_run(
     resume_run: str = "",
 ) -> dict[str, Any]:
     """
-    Wire native `strix_runs/` findings/flags directly into `CTFSessionDocumentationManager`
-    under `~/Desktop/Strix_Hybrid-CTF_V1/<SESSION_NAME>/ChallengeN_<AgentName>.md`.
+    Wire native `strix_runs/` findings, flags, notes, reports & logs directly into
+    `CTFSessionDocumentationManager` under `<Desktop>/Strix_Hybrid-CTF_V1/<SESSION_NAME>/`.
     Never fabricates contributor identities, commands, or flags.
     """
     from ctf.session_documentation import CTFSessionDocumentationManager
 
     desk_override = os.environ.get("STRIX_CTF_DESKTOP_DIR", "").strip() or None
     mgr = CTFSessionDocumentationManager(desktop_dir=desk_override)
-    mgr.create_or_resume_session(session_name)
+    sess_meta = mgr.create_or_resume_session(session_name)
+    session_dir = Path(str(sess_meta["session_dir"]))
 
     run_dir: Path | None = None
-    if resume_run and (runs_dir / resume_run).is_dir():
-        run_dir = runs_dir / resume_run
-    elif runs_dir.is_dir():
-        cands = [
-            d for d in runs_dir.iterdir()
-            if d.is_dir() and d.name not in baseline and str(d.resolve()) not in baseline
-        ]
+    if resume_run:
+        cand_exact = runs_dir / resume_run
+        cand_path = Path(resume_run)
+        if cand_exact.is_dir():
+            run_dir = cand_exact
+        elif cand_path.is_dir():
+            run_dir = cand_path
+    if run_dir is None:
+        search_dirs: list[Path] = [runs_dir]
+        ctf_home_env = os.environ.get("STRIX_CTF_HOME") or os.environ.get("STRIX_HOME") or ""
+        if ctf_home_env and "/.strix" not in ctf_home_env:
+            alt_rd = Path(ctf_home_env) / "strix_runs"
+            try:
+                if alt_rd.is_dir() and alt_rd.resolve() != runs_dir.resolve():
+                    search_dirs.append(alt_rd)
+            except Exception:
+                pass
+        cands: list[Path] = []
+        for s_rd in search_dirs:
+            if not s_rd.is_dir():
+                continue
+            for d in s_rd.iterdir():
+                if not d.is_dir():
+                    continue
+                try:
+                    d_res = str(d.resolve())
+                except Exception:
+                    d_res = str(d)
+                if d.name in baseline or d_res in baseline:
+                    continue
+                cands.append(d)
         if cands:
             cands.sort(key=lambda p: p.stat().st_mtime, reverse=True)
             run_dir = cands[0]
 
     recorded = 0
     if run_dir is None:
+        mgr.export_session_reports(session_name)
         return {"ok": True, "session_name": session_name, "recorded": 0, "run_dir": ""}
+
+    # Mirror readable logs, run artifacts & generated markdown summaries directly into session_dir
+    logs_dir = session_dir / "Logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    for log_fn in ("run.json", "coverage.json", "findings.sarif", "strix.log", "vulnerabilities.json", "vulnerabilities.csv"):
+        src_lf = run_dir / log_fn
+        if src_lf.is_file():
+            copy_if_changed(src_lf, logs_dir / log_fn)
+
+    state_dir = run_dir / ".state"
+    if state_dir.is_dir():
+        try:
+            render_threat_models_md(state_dir, session_dir / "THREAT_MODEL.md")
+            render_notes_md(state_dir, session_dir / "NOTES.md")
+            render_todos_md(state_dir, session_dir / "TODOS.md")
+        except Exception:
+            pass
+
+    src_pt_report = run_dir / "penetration_test_report.md"
+    if src_pt_report.is_file():
+        copy_if_changed(src_pt_report, session_dir / "penetration_test_report.md")
+
+    src_vulns_dir = run_dir / "vulnerabilities"
+    if src_vulns_dir.is_dir():
+        dst_vulns_dir = session_dir / "vulnerabilities"
+        dst_vulns_dir.mkdir(parents=True, exist_ok=True)
+        for vmd in sorted(src_vulns_dir.glob("*.md")):
+            copy_if_changed(vmd, dst_vulns_dir / vmd.name)
 
     # Inspect real contributor metadata from `.state/agents.json` if present
     agent_names: dict[str, str] = {}
-    aj = run_dir / ".state" / "agents.json"
+    aj = state_dir / "agents.json"
     if aj.is_file():
         try:
             aj_obj = json.loads(aj.read_text(encoding="utf-8", errors="ignore"))
@@ -2629,8 +2683,13 @@ def _sync_ctf_session_from_native_run(
         str(ch.get("provenance_source") or "")
         for ch in (existing_manifest.get("challenges") or [])
     }
+    seen_ids = {
+        str(ch.get("challenge_id") or "")
+        for ch in (existing_manifest.get("challenges") or [])
+    }
     flag_rx = re.compile(r"\b(?:CTF|FLAG|HTB|THM|PICOCTF)\{[^}\s]{4,160}\}", re.IGNORECASE)
 
+    # Source 1: Structured vulnerabilities.json
     for idx, v in enumerate(vulns, 1):
         native_id = str(v.get("id") or v.get("finding_id") or f"run-finding-{idx}")
         prov_key = f"native_run:{run_dir.name}:{native_id}"
@@ -2655,9 +2714,10 @@ def _sync_ctf_session_from_native_run(
             m = flag_rx.search(f"{title}\n{desc}\n{ev_text}")
             if m:
                 cand_flag = m.group(0)
+        chal_id = str(v.get("challenge_id") or native_id)
         mgr.record_challenge_finding(
             session_name=session_name,
-            challenge_id=str(v.get("challenge_id") or native_id),
+            challenge_id=chal_id,
             title=title,
             category=cat,
             contributor_id=contrib,
@@ -2681,7 +2741,117 @@ def _sync_ctf_session_from_native_run(
             tokens_used=int(v.get("tokens_used") or 0),
         )
         seen_native_keys.add(prov_key)
+        seen_ids.add(chal_id)
         recorded += 1
+
+    # Source 2: Individual vulnerabilities/*.md reports not already represented in vulnerabilities.json
+    if src_vulns_dir.is_dir():
+        for vmd in sorted(src_vulns_dir.glob("*.md")):
+            stem = vmd.stem
+            prov_key = f"native_run:{run_dir.name}:{stem}"
+            if prov_key in seen_native_keys or stem in seen_ids:
+                continue
+            body = vmd.read_text(encoding="utf-8", errors="ignore").strip()
+            if not body:
+                continue
+            title_line = body.splitlines()[0].lstrip("#").strip() if body.splitlines() else stem
+            m_fl = flag_rx.search(body)
+            cand_flag = m_fl.group(0) if m_fl else ""
+            mgr.record_challenge_finding(
+                session_name=session_name,
+                challenge_id=stem,
+                title=title_line[:160] or stem,
+                category="web",
+                contributor_id="RecordedNativeAgent",
+                description=body[:600],
+                supporting_output=body[:4000],
+                candidate_flag=cand_flag,
+                verifier_id="AG-12-Verifier",
+                methodology="Native Hybrid STRIX vulnerability markdown report",
+                submission_status="unsubmitted",
+                provenance_source=prov_key,
+            )
+            seen_native_keys.add(prov_key)
+            seen_ids.add(stem)
+            recorded += 1
+
+    # Source 3: findings.sarif results not already covered
+    sarif_p = run_dir / "findings.sarif"
+    if sarif_p.is_file():
+        try:
+            sarif_obj = json.loads(sarif_p.read_text(encoding="utf-8", errors="ignore"))
+            s_idx = 0
+            for s_run in (sarif_obj.get("runs") or []) if isinstance(sarif_obj, dict) else []:
+                if not isinstance(s_run, dict):
+                    continue
+                for res in s_run.get("results") or []:
+                    if not isinstance(res, dict):
+                        continue
+                    s_idx += 1
+                    rule_id = str(res.get("ruleId") or f"sarif-{s_idx}")
+                    msg_txt = str((res.get("message") or {}).get("text") or "").strip()
+                    prov_key = f"native_sarif:{run_dir.name}:{rule_id}:{s_idx}"
+                    if prov_key in seen_native_keys or rule_id in seen_ids:
+                        continue
+                    m_fl = flag_rx.search(f"{rule_id}\n{msg_txt}")
+                    mgr.record_challenge_finding(
+                        session_name=session_name,
+                        challenge_id=rule_id,
+                        title=(msg_txt.splitlines()[0] if msg_txt else rule_id)[:160],
+                        category="web",
+                        contributor_id="RecordedNativeAgent",
+                        description=msg_txt or "SARIF recorded finding",
+                        supporting_output=msg_txt[:2000],
+                        candidate_flag=m_fl.group(0) if m_fl else "",
+                        verifier_id="AG-12-Verifier",
+                        methodology="Native Hybrid STRIX SARIF finding export",
+                        submission_status="unsubmitted",
+                        provenance_source=prov_key,
+                    )
+                    seen_native_keys.add(prov_key)
+                    seen_ids.add(rule_id)
+                    recorded += 1
+        except Exception:
+            pass
+
+    # Source 4: Flag-bearing notes in `.state/notes.json` (real agent_name attribution)
+    notes_p = state_dir / "notes.json"
+    if notes_p.is_file():
+        try:
+            notes_obj = json.loads(notes_p.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(notes_obj, dict):
+                for nid, note in notes_obj.items():
+                    if not isinstance(note, dict):
+                        continue
+                    ntitle = str(note.get("title") or nid).strip()
+                    ncontent = str(note.get("content") or "").strip()
+                    m_fl = flag_rx.search(f"{ntitle}\n{ncontent}")
+                    if not m_fl:
+                        continue
+                    prov_key = f"native_note:{run_dir.name}:{nid}"
+                    if prov_key in seen_native_keys:
+                        continue
+                    contrib = str(note.get("agent_name") or "RecordedNativeAgent").strip()
+                    ncat = str(note.get("category") or "misc").strip()
+                    mgr.record_challenge_finding(
+                        session_name=session_name,
+                        challenge_id=f"note-{str(nid)[:32]}",
+                        title=ntitle[:160],
+                        category=ncat,
+                        contributor_id=contrib,
+                        description=ncontent[:600] or ntitle,
+                        observations=[ncontent[:500]] if ncontent else [],
+                        supporting_output=ncontent[:4000],
+                        candidate_flag=m_fl.group(0),
+                        verifier_id="AG-12-Verifier",
+                        methodology="Native Hybrid STRIX agent note discovery",
+                        submission_status="unsubmitted",
+                        provenance_source=prov_key,
+                    )
+                    seen_native_keys.add(prov_key)
+                    recorded += 1
+        except Exception:
+            pass
 
     mgr.export_session_reports(session_name)
     return {"ok": True, "session_name": session_name, "recorded": recorded, "run_dir": str(run_dir)}

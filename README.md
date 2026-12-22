@@ -156,10 +156,18 @@ sctf --help
 Run your first authorized CTF session or local practice scan (for example, a local web lab on port `8080`):
 
 ```bash
+# Option A: Launch bare STRIX — type your scan prompt & press Enter,
+# and a Project Name popup creates ~/Desktop/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/
+strix   # (or: sctf)
+
+# Option B: Pass a session name directly with a target
 strix --session College_CTF_2026 --target http://127.0.0.1:8080 --auth-mode lab
-# Or try the built-in 6-challenge offline practice pack (zero API keys needed!):
+
+# Option C: Try the built-in 6-challenge offline practice pack (zero API keys needed!)
 sctf practice
 ```
+
+> **Automatic Project Folder Setup:** When you run bare `strix` (or `sctf`), the native STRIX engine opens right away. As soon as you type your scan prompt and press **Enter**, STRIX pauses briefly, pops up a **`STRIX PROJECT SETUP`** prompt asking **`Enter Project Name`**, creates `~/Desktop/Strix_Hybrid-CTF_V1/<PROJECT_NAME>/`, and resumes automatically — saving every finding, note, log, HTML/PDF report, and manifest inside that folder. Targeted interactive runs (`strix -t <url>` without `--session`) prompt for the project name in your terminal before launching.
 
 > **Tip — `Mount working directory?` prompt:** Launching from `~` automatically anchors your workspace to `~/strix-ctf/ctf_workspace/` (with `strix_runs` symlinked) so your full home folder isn't exposed. If prompted inside another directory, choose **`Skip`** unless you are inside a small dedicated challenge folder.
 
