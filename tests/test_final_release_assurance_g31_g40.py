@@ -85,8 +85,8 @@ def test_def02_desktop_sync_watch_routes_ctf_session_without_legacy_dir(tmp_path
         timeout=15,
     )
     assert proc.returncode == 0, f"desktop_sync watch failed: {proc.stderr}"
-    sess_matches = list(fake_desktop.glob("Strix_Hybrid-CTF_V1/DEF02_Watch_Session/Evidence_Manifest.json"))
-    assert len(sess_matches) == 1, f"Expected Desktop/Strix_Hybrid-CTF_V1/DEF02_Watch_Session, got {list(fake_desktop.rglob('*'))}"
+    sess_matches = list(fake_desktop.glob("Strix_Hybrid-CTF_V1/DEF02_Watch_Session/evidence/Evidence_Manifest.json"))
+    assert len(sess_matches) == 1, f"Expected Desktop/Strix_Hybrid-CTF_V1/DEF02_Watch_Session/evidence/Evidence_Manifest.json, got {list(fake_desktop.rglob('*'))}"
     assert not (fake_desktop / "Strix-Reports").exists(), "Legacy Strix-Reports must NOT be created in CTF session mode"
 
 

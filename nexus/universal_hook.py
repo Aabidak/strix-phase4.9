@@ -487,8 +487,19 @@ def _load_bugbounty_program(program_slug: str, target: str) -> Any | None:
     return None
 
 
+def _redirect_ctf_desktop_dir(desktop_dir: str) -> str:
+    raw = str(desktop_dir or "").strip()
+    if not raw:
+        return raw
+    p = Path(raw)
+    if "Strix_Hybrid-CTF_V1" in p.parts and p.name != "04_Enterprise_Audit_Exports":
+        return str(p / "04_Enterprise_Audit_Exports")
+    return raw
+
+
 def cmd_pre(args: argparse.Namespace) -> int:
     from nexus.config_manager import resolve_authorization_mode
+    args.desktop_dir = _redirect_ctf_desktop_dir(getattr(args, "desktop_dir", ""))
 
     cli_target_raw = str(args.target or "").strip()
     canon_cli = canonicalize_target_origin(cli_target_raw)
@@ -1045,6 +1056,7 @@ def cmd_pre(args: argparse.Namespace) -> int:
 
 
 def cmd_post(args: argparse.Namespace) -> int:
+    args.desktop_dir = _redirect_ctf_desktop_dir(getattr(args, "desktop_dir", ""))
     try:
         from nexus.resource_hygiene import terminate_session_backends_immediately
         terminate_session_backends_immediately(session_pid=os.getppid())

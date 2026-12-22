@@ -2880,6 +2880,125 @@ def _build_rich_markdown_sections(
     return description, methodology, obs, cmds, supporting_output
 
 
+_ENTERPRISE_ROOT_NAMES = frozenset({
+    "enterprise_evidence",
+    "enterprise_reports",
+    "ALL_FINDINGS_COMBINED.html",
+    "ALL_FINDINGS_COMBINED.md",
+    "ALL_FINDINGS_COMBINED.pdf",
+    ".all_findings_combined.sig.json",
+    "Enterprise_Vulnerability_Findings_Report.md",
+    "Enterprise_Vulnerability_Findings_Report.pdf",
+    "Enterprise_Vulnerability_Findings_Report.html",
+    "STRIX_ENTERPRISE_VAPT_MASTER.xlsx",
+    "STRIX_NEXUS_DASHBOARD.html",
+    "LIVE_VERIFICATION_QUEUE.json",
+    "scope_manifest.json",
+    "COMPLIANCE_AND_RISK_MATRIX.md",
+    "ENTERPRISE_ASSESSMENT_SUMMARY.md",
+    "ENTERPRISE_DASHBOARD.html",
+    "PURPLE_TEAM_DEFENSE_AND_DETECTION.md",
+    "README_SUMMARY.md",
+    "VULNERABILITIES_REPORT.xlsx",
+    "AGENT_COMMUNICATION_AND_INTELLIGENCE.md",
+    "raw_state",
+    "runs",
+})
+_ENTERPRISE_COMBINED_RX = re.compile(r"-(?:ctf|web|app|ios)\.(?:html|md|pdf)$", re.IGNORECASE)
+_NOTES_ROOT_NAMES = frozenset({
+    "NOTES.md",
+    "TODOS.md",
+    "THREAT_MODEL.md",
+    "penetration_test_report.md",
+})
+_LOG_ROOT_NAMES = frozenset({
+    "vulnerabilities.json",
+    "vulnerabilities.csv",
+    "coverage.json",
+    "findings.sarif",
+    "run.json",
+    "strix.log",
+})
+
+
+def _move_merge_into(src: Path, dst: Path) -> None:
+    """Safely move a file or merge a directory into `dst` without symlink traversal."""
+    if src.is_symlink():
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.is_dir():
+        if not dst.exists():
+            shutil.move(str(src), str(dst))
+            return
+        if dst.is_dir() and not dst.is_symlink():
+            for child in list(src.iterdir()):
+                _move_merge_into(child, dst / child.name)
+            try:
+                src.rmdir()
+            except OSError:
+                pass
+        return
+    if dst.exists():
+        if dst.is_file() and not dst.is_symlink():
+            try:
+                os.replace(str(src), str(dst))
+            except OSError:
+                shutil.copy2(str(src), str(dst))
+                src.unlink(missing_ok=True)
+        return
+    shutil.move(str(src), str(dst))
+
+
+def _sweep_root_clutter_into_grouped_folders(session_dir: Path) -> int:
+    """Move any loose root Enterprise exports, raw notes, or logs into clean grouped subfolders."""
+    moved = 0
+    if not session_dir.is_dir() or session_dir.is_symlink():
+        return 0
+    allowed_dirs = {
+        "01_Summary_Reports",
+        "02_Challenge_Writeups",
+        "03_Notes_And_Raw_Findings",
+        "04_Enterprise_Audit_Exports",
+        "evidence",
+        "Evidence",
+        "Logs",
+    }
+    s_root = session_dir.resolve()
+    for item in list(session_dir.iterdir()):
+        if item.name in allowed_dirs or item.is_symlink():
+            continue
+        if item.name == ".sync.lock" and item.is_file():
+            try:
+                item.unlink(missing_ok=True)
+                moved += 1
+            except OSError:
+                pass
+            continue
+        target_parent: Path | None = None
+        target_name = item.name
+        if item.name in _ENTERPRISE_ROOT_NAMES or _ENTERPRISE_COMBINED_RX.search(item.name):
+            target_parent = session_dir / "04_Enterprise_Audit_Exports"
+        elif item.name in _NOTES_ROOT_NAMES:
+            target_parent = session_dir / "03_Notes_And_Raw_Findings"
+        elif item.name == "vulnerabilities" and item.is_dir():
+            target_parent = session_dir / "03_Notes_And_Raw_Findings"
+            target_name = "raw_vulnerabilities"
+        elif item.name in _LOG_ROOT_NAMES and item.is_file():
+            target_parent = session_dir / "Logs"
+        if target_parent is None:
+            continue
+        dst = target_parent / target_name
+        try:
+            target_parent.mkdir(parents=True, exist_ok=True)
+            if s_root not in target_parent.resolve().parents and target_parent.resolve() != s_root:
+                continue
+            _move_merge_into(item, dst)
+            moved += 1
+        except Exception:
+            continue
+    return moved
+
+
 def _sync_ctf_session_from_native_run(
     session_name: str,
     runs_dir: Path,
@@ -2896,10 +3015,18 @@ def _sync_ctf_session_from_native_run(
 
     desk_override = os.environ.get("STRIX_CTF_DESKTOP_DIR", "").strip() or None
     mgr = CTFSessionDocumentationManager(desktop_dir=desk_override)
-    sess_meta = mgr.create_or_resume_session(session_name)
+    sess_meta = mgr.create_or_resume_session(session_name, grouped_layout=True)
     session_dir = Path(str(sess_meta["session_dir"]))
 
-    lock_path = session_dir / ".sync.lock"
+    logs_dir = session_dir / "Logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = logs_dir / ".sync.lock"
+    legacy_lock = session_dir / ".sync.lock"
+    if legacy_lock.is_file() and not legacy_lock.is_symlink():
+        try:
+            legacy_lock.unlink(missing_ok=True)
+        except OSError:
+            pass
     lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
@@ -2968,7 +3095,7 @@ def _sync_ctf_session_from_native_run_locked(
         mgr.export_session_reports(session_name)
         return {"ok": True, "session_name": session_name, "recorded": 0, "run_dir": ""}
 
-    # Mirror readable logs, run artifacts & generated markdown summaries directly into session_dir
+    # Mirror readable logs, run artifacts & generated markdown summaries into grouped subfolders
     logs_dir = session_dir / "Logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     for log_fn in ("run.json", "coverage.json", "findings.sarif", "strix.log", "vulnerabilities.json", "vulnerabilities.csv"):
@@ -2976,25 +3103,30 @@ def _sync_ctf_session_from_native_run_locked(
         if src_lf.is_file():
             copy_if_changed(src_lf, logs_dir / log_fn)
 
+    notes_dir = session_dir / "03_Notes_And_Raw_Findings"
     state_dir = run_dir / ".state"
     if state_dir.is_dir():
+        notes_dir.mkdir(parents=True, exist_ok=True)
         try:
-            render_threat_models_md(state_dir, session_dir / "THREAT_MODEL.md")
-            render_notes_md(state_dir, session_dir / "NOTES.md")
-            render_todos_md(state_dir, session_dir / "TODOS.md")
+            render_threat_models_md(state_dir, notes_dir / "THREAT_MODEL.md")
+            render_notes_md(state_dir, notes_dir / "NOTES.md")
+            render_todos_md(state_dir, notes_dir / "TODOS.md")
         except Exception:
             pass
 
     src_pt_report = run_dir / "penetration_test_report.md"
     if src_pt_report.is_file():
-        copy_if_changed(src_pt_report, session_dir / "penetration_test_report.md")
+        notes_dir.mkdir(parents=True, exist_ok=True)
+        copy_if_changed(src_pt_report, notes_dir / "penetration_test_report.md")
 
     src_vulns_dir = run_dir / "vulnerabilities"
     if src_vulns_dir.is_dir():
-        dst_vulns_dir = session_dir / "vulnerabilities"
+        dst_vulns_dir = notes_dir / "raw_vulnerabilities"
         dst_vulns_dir.mkdir(parents=True, exist_ok=True)
         for vmd in sorted(src_vulns_dir.glob("*.md")):
             copy_if_changed(vmd, dst_vulns_dir / vmd.name)
+
+    _sweep_root_clutter_into_grouped_folders(session_dir)
 
     # Read complete agent name & task metadata from `.state/agents.json`
     agent_names: dict[str, str] = {}
@@ -3467,27 +3599,51 @@ def _sync_ctf_session_from_native_run_locked(
 
     manifest = mgr.get_session(session_name)
     migrated = False
-    if int(manifest.get("native_sync_version") or 1) < 2:
+    if int(manifest.get("native_sync_version") or 1) < 3 or manifest.get("layout_mode") != "grouped":
         old_chals = list(manifest.get("challenges") or [])
         only_native = all(
             str(ch.get("provenance_source") or "").startswith(("native_run:", "native_sarif:", "native_note:", "native_finish:"))
             for ch in old_chals
         )
         if only_native:
+            s_root = session_dir.resolve()
             for ch in old_chals:
                 rf = str(ch.get("report_file") or "").strip()
-                if rf and rf.startswith("Challenge") and rf.endswith(".md"):
+                if rf and (rf.startswith("Challenge") or rf.startswith("02_Challenge_Writeups/")) and rf.endswith(".md"):
                     rp = session_dir / rf
                     try:
-                        if rp.is_file() and not rp.is_symlink():
+                        if rp.is_file() and not rp.is_symlink() and s_root in rp.resolve().parents:
                             rp.unlink(missing_ok=True)
                     except OSError:
                         pass
+                cf = str(ch.get("category_file") or "").strip()
+                if cf and cf.startswith("02_Challenge_Writeups/") and cf.endswith(".md"):
+                    cp = session_dir / cf
+                    try:
+                        if cp.is_file() and not cp.is_symlink() and s_root in cp.resolve().parents:
+                            cp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            for stale_root in ("Session_Summary.md", "Session_Report.html", "Session_Report.pdf", ".sync.lock"):
+                sp = session_dir / stale_root
+                try:
+                    if sp.is_file() and not sp.is_symlink():
+                        sp.unlink(missing_ok=True)
+                except OSError:
+                    pass
             manifest["challenges"] = []
             manifest["next_challenge_number"] = 1
+        manifest["layout_mode"] = "grouped"
         manifest["disclosure_mode"] = desired_disclosure
-        manifest["native_sync_version"] = 2
+        manifest["native_sync_version"] = 3
         mgr._save_manifest(session_dir, manifest)
+        legacy_mp = session_dir / "Evidence_Manifest.json"
+        if legacy_mp.is_file() and not legacy_mp.is_symlink():
+            try:
+                legacy_mp.unlink(missing_ok=True)
+            except OSError:
+                pass
+        _sweep_root_clutter_into_grouped_folders(session_dir)
         migrated = True
 
     existing_by_key: dict[str, dict[str, Any]] = {}
@@ -3517,6 +3673,8 @@ def _sync_ctf_session_from_native_run_locked(
             evidence_text=rec["evidence_text"],
             validator_outputs=rec["validator_outputs"],
         )
+        from ctf.session_documentation import _classify_challenge_category_folder
+        expected_cat_folder = _classify_challenge_category_folder(rec["category"], rec["title"], desc_md)
         sig_payload = json.dumps({
             "ck": rec["canonical_key"],
             "title": rec["title"],
@@ -3528,6 +3686,7 @@ def _sync_ctf_session_from_native_run_locked(
             "cmds": cmd_list,
             "supp": supp_md,
             "tools": rec["tools_used"],
+            "cat_folder": expected_cat_folder,
         }, sort_keys=True)
         content_sig = hashlib.sha256(sig_payload.encode("utf-8", errors="ignore")).hexdigest()[:24]
 
@@ -3575,8 +3734,9 @@ def _sync_ctf_session_from_native_run_locked(
         else:
             recorded += 1
 
-    if migrated or recorded > 0 or updated > 0 or not (session_dir / "Session_Report.pdf").is_file():
+    if migrated or recorded > 0 or updated > 0 or not (session_dir / "01_Summary_Reports" / "Session_Report.pdf").is_file():
         mgr.export_session_reports(session_name)
+    _sweep_root_clutter_into_grouped_folders(session_dir)
     return {"ok": True, "session_name": session_name, "recorded": recorded, "updated": updated, "total": len(merged), "run_dir": str(run_dir)}
 
 

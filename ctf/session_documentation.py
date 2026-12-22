@@ -26,6 +26,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -48,6 +49,69 @@ _RESERVED_WIN_NAMES = frozenset({
 })
 _SAFE_TOKEN_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,79}$")
 _URL_HOST_LIKE_RX = re.compile(r"^(?:https?://|[0-9]{1,3}(?:\.[0-9]{1,3}){3}$)", re.IGNORECASE)
+_LAB_FILENAME_RX = re.compile(r"^LAB-\d+$", re.IGNORECASE)
+
+_CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("NoSQL_LDAP_And_XPath", ("nosql", "mongodb", "ldap", "xpath", "jsonpath")),
+    ("SQL_Injection", ("sql injection", "sqli", "union select", "blind sql", "error-based sql", "boolean-based sql", "time-based sql", "sql search")),
+    ("Cross_Site_Scripting_XSS", ("cross-site scripting", "cross site scripting", "xss", "dom-based xss", "stored xss", "reflected xss", "script injection")),
+    ("CRLF_And_Header_Injection", ("crlf", "cr lf", "log injection", "header injection", "host header", "response splitting")),
+    ("SSRF", ("ssrf", "server-side request forgery", "server side request forgery")),
+    ("CSRF", ("csrf", "cross-site request forgery", "cross site request forgery")),
+    ("XXE", ("xxe", "xml external entity")),
+    ("Template_Injection_SSTI", ("ssti", "template injection", "jinja", "twig", "freemarker", "handlebars injection")),
+    ("Command_Injection_RCE", ("command injection", "cmdi", "os command", "remote code execution", "rce", "deserialization", "eval injection")),
+    ("Path_Traversal_And_Files", ("path traversal", "directory traversal", "lfi", "rfi", "local file", "remote file", "file inclusion", "arbitrary file", "file upload", "zip slip", "symlink")),
+    ("Access_Control_And_IDOR", ("idor", "bola", "bfla", "broken access", "access control", "privilege escalation", "mass assignment", "authorization bypass", "horizontal privilege", "vertical privilege", "multi-tenant", "missing authz", "insecure direct object")),
+    ("Auth_Session_And_JWT", ("jwt", "json web token", "oauth", "oidc", "saml", "session fixation", "session hijack", "cookie", "mfa", "totp", "2fa", "password reset", "account takeover", "authentication bypass", "broken authentication", "login bypass", "credential", "brute force", "weak auth")),
+    ("API_And_GraphQL", ("graphql", "grpc", "websocket", "openapi", "swagger", "rest api", "api rate limit", "rate limiting", "endpoint enumeration", "introspection")),
+    ("Other_Injection", ("csv formula", "formula injection", "open redirect", "http smuggling", "request smuggling", "parameter pollution", "prototype pollution", "redos", "regex dos", "json injection", "injection")),
+    ("Info_Disclosure_And_Misconfig", ("information disclosure", "info disclosure", "sensitive data", "misconfiguration", "misconfig", "exposed", ".git", "source map", "backup file", "directory listing", "cors", "csp", "clickjacking", "debug endpoint", "hardcoded secret", "stack trace", "robots.txt", "verbose error", "hidden field", "client-side", "comment leak", "secret leak")),
+    ("Business_Logic_And_Crypto", ("race condition", "toctou", "business logic", "price manipulation", "negative quantity", "coupon", "workflow bypass", "payment", "crypto", "padding oracle", "weak hash", "prng", "ecb", "cbc", "rsa", "xor", "cipher", "replay")),
+)
+
+
+def _match_category_keywords(text: str) -> str:
+    low = f" {str(text or '').lower()} "
+    if not low.strip():
+        return ""
+    for folder, keywords in _CATEGORY_RULES:
+        for kw in keywords:
+            if kw.startswith(".") or " " in kw or "-" in kw:
+                if kw in low:
+                    return folder
+            elif re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", low):
+                return folder
+    return ""
+
+
+def _classify_challenge_category_folder(category: str, title: str, description: str) -> str:
+    """Classify a finding into a clean, readable vulnerability-category folder name."""
+    cat_raw = str(category or "").strip()
+    cat_low = cat_raw.lower()
+    if cat_low and cat_low not in ("web", "misc", "other", "general", "unknown", "ctf"):
+        matched = _match_category_keywords(cat_low)
+        if matched:
+            return matched
+        try:
+            return sanitize_identifier(cat_raw.replace(" ", "_"), kind="category", fallback="Web_Security")
+        except ValueError:
+            pass
+    for field_txt in (title, description[:600]):
+        matched = _match_category_keywords(field_txt)
+        if matched:
+            return matched
+    return "Web_Security"
+
+
+def _status_bucket_folder(verification_status: str, has_flag: bool) -> str:
+    """Route each challenge writeup into a clear status bucket folder."""
+    st = str(verification_status or "").upper()
+    if st in ("SOLVED_VERIFIED", "FLAG_FOUND_UNSUBMITTED"):
+        return "Solved_Verified"
+    if has_flag or st in ("FLAG_UNVERIFIED", "PARTIALLY_SOLVED"):
+        return "Candidate_Flags"
+    return "Unsolved_Or_In_Progress"
 
 
 def _utc_now() -> str:
@@ -248,6 +312,7 @@ class CTFSessionDocumentationManager:
         resume_existing: bool = True,
         allow_create_unique_on_collision: bool = False,
         disclosure_mode: str = "masked",
+        grouped_layout: bool = False,
     ) -> dict[str, Any]:
         safe_name = sanitize_identifier(session_name, kind="session")
         if disclosure_mode not in ("masked", "redacted", "plaintext"):
@@ -269,17 +334,21 @@ class CTFSessionDocumentationManager:
                 session_dir = self.phase_root / safe_name
 
         _ensure_safe_subdir(self.phase_root, session_dir)
-        resolve_evidence_dir(session_dir, create=True)
+        ev_dir = resolve_evidence_dir(session_dir, create=True)
         _ensure_safe_subdir(session_dir, session_dir / "Logs")
         os.chmod(session_dir, 0o700)
 
-        manifest_path = session_dir / "Evidence_Manifest.json"
+        ev_manifest_path = ev_dir / "Evidence_Manifest.json"
+        root_manifest_path = session_dir / "Evidence_Manifest.json"
+        existing_mp = ev_manifest_path if ev_manifest_path.is_file() else (root_manifest_path if root_manifest_path.is_file() else None)
         now = _utc_now()
-        if manifest_path.is_file():
+        if existing_mp is not None:
             manifest = self._load_manifest(session_dir)
             manifest["resumed_at_utc"] = now
             manifest["resume_count"] = int(manifest.get("resume_count", 0)) + 1
             manifest["status"] = "ACTIVE"
+            if grouped_layout:
+                manifest["layout_mode"] = "grouped"
         else:
             session_id = f"SES-{_sha256_bytes(f'{safe_name}:{now}:{os.getpid()}'.encode())[:12].upper()}"
             manifest = {
@@ -303,11 +372,38 @@ class CTFSessionDocumentationManager:
                 "challenges": [],
                 "evidence_files": [],
                 "log_files": [],
+                **({"layout_mode": "grouped"} if grouped_layout else {}),
             }
-        self._save_manifest(session_dir, manifest)
+
+        if manifest.get("layout_mode") == "grouped":
+            _ensure_safe_subdir(session_dir, session_dir / "01_Summary_Reports")
+            wr_dir = _ensure_safe_subdir(session_dir, session_dir / "02_Challenge_Writeups")
+            for sub in ("Solved_Verified", "Candidate_Flags", "Unsolved_Or_In_Progress", "By_Category"):
+                _ensure_safe_subdir(wr_dir, wr_dir / sub)
+            # Migrate legacy root manifest cleanly into evidence/Evidence_Manifest.json
+            self._save_manifest(session_dir, manifest)
+            if root_manifest_path.is_file() and not root_manifest_path.is_symlink():
+                try:
+                    root_manifest_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        else:
+            self._save_manifest(session_dir, manifest)
         # Append session lifecycle log entry
         self._append_log(session_dir, f"[{now}] session_ready name={safe_name} id={manifest['session_id']} resumes={manifest['resume_count']}")
         return manifest
+
+    def _manifest_path(self, session_dir: Path, manifest: dict[str, Any] | None = None) -> Path:
+        ev_dir = resolve_evidence_dir(session_dir, create=False)
+        ev_mp = ev_dir / "Evidence_Manifest.json"
+        root_mp = session_dir / "Evidence_Manifest.json"
+        if manifest is not None and manifest.get("layout_mode") == "grouped":
+            return resolve_evidence_dir(session_dir, create=True) / "Evidence_Manifest.json"
+        if ev_mp.is_file() or ev_mp.is_symlink():
+            return ev_mp
+        if root_mp.is_file() or root_mp.is_symlink():
+            return root_mp
+        return root_mp
 
     def list_sessions(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -316,8 +412,8 @@ class CTFSessionDocumentationManager:
         for child in sorted(self.phase_root.iterdir()):
             if not child.is_dir() or child.is_symlink():
                 continue
-            mp = child / "Evidence_Manifest.json"
-            if not mp.is_file():
+            mp = self._manifest_path(child)
+            if not mp.is_file() or mp.is_symlink():
                 continue
             try:
                 m = json.loads(mp.read_text(encoding="utf-8"))
@@ -327,20 +423,22 @@ class CTFSessionDocumentationManager:
                     st = str(ch.get("verification_status") or "UNSOLVED")
                     if st in counts:
                         counts[st] += 1
+                rep_dir = child / "01_Summary_Reports"
                 out.append({
                     "session_id": m.get("session_id"),
                     "session_name": m.get("session_name") or child.name,
                     "session_dir": str(child),
                     "phase_num": m.get("phase_num") or self.phase_num,
                     "status": m.get("status", "ACTIVE"),
+                    "layout_mode": m.get("layout_mode", "flat"),
                     "disclosure_mode": m.get("disclosure_mode", "masked"),
                     "created_at_utc": m.get("created_at_utc"),
                     "updated_at_utc": m.get("updated_at_utc"),
                     "challenge_count": len(chals),
                     "status_counts": counts,
-                    "has_summary_md": (child / "Session_Summary.md").is_file(),
-                    "has_report_html": (child / "Session_Report.html").is_file(),
-                    "has_report_pdf": (child / "Session_Report.pdf").is_file(),
+                    "has_summary_md": (rep_dir / "Session_Summary.md").is_file() or (child / "Session_Summary.md").is_file(),
+                    "has_report_html": (rep_dir / "Session_Report.html").is_file() or (child / "Session_Report.html").is_file(),
+                    "has_report_pdf": (rep_dir / "Session_Report.pdf").is_file() or (child / "Session_Report.pdf").is_file(),
                 })
             except Exception:
                 continue
@@ -354,14 +452,15 @@ class CTFSessionDocumentationManager:
         return self._load_manifest(session_dir)
 
     def _load_manifest(self, session_dir: Path) -> dict[str, Any]:
-        mp = session_dir / "Evidence_Manifest.json"
+        mp = self._manifest_path(session_dir)
         if mp.is_symlink():
             raise ValueError(f"Refusing symlink manifest: {mp}")
         return json.loads(mp.read_text(encoding="utf-8"))
 
     def _save_manifest(self, session_dir: Path, manifest: dict[str, Any]) -> None:
         manifest["updated_at_utc"] = _utc_now()
-        _atomic_write_json(session_dir / "Evidence_Manifest.json", manifest, mode=0o600)
+        mp = self._manifest_path(session_dir, manifest)
+        _atomic_write_json(mp, manifest, mode=0o600)
 
     def _append_log(self, session_dir: Path, line: str) -> Path:
         log_dir = _ensure_safe_subdir(session_dir, session_dir / "Logs")
@@ -509,22 +608,58 @@ class CTFSessionDocumentationManager:
                     existing_idx = idx_c
                     break
 
+        is_grouped = manifest.get("layout_mode") == "grouped"
+        prev_report_rel = ""
+        prev_category_rel = ""
         if existing_idx is not None:
             prev_rec = manifest["challenges"][existing_idx]
             cnum = int(prev_rec.get("challenge_number") or existing_idx + 1)
-            prev_rf = str(prev_rec.get("report_file") or "").strip()
-            md_name = prev_rf if prev_rf else f"Challenge{cnum}_{safe_agent}.md"
-            md_path = session_dir / md_name
+            prev_report_rel = str(prev_rec.get("report_file") or "").strip()
+            prev_category_rel = str(prev_rec.get("category_file") or "").strip()
         else:
             cnum = int(manifest.get("next_challenge_number", len(manifest.get("challenges", [])) + 1))
             manifest["next_challenge_number"] = cnum + 1
-            md_name = f"Challenge{cnum}_{safe_agent}.md"
-            md_path = session_dir / md_name
-            suffix = 2
-            while md_path.exists():
-                md_name = f"Challenge{cnum}_{safe_agent}_Report{suffix:02d}.md"
+
+        bucket_folder = ""
+        cat_folder = ""
+        cat_rel = ""
+        cat_path: Path | None = None
+        if is_grouped:
+            bucket_folder = _status_bucket_folder(verification["status"], bool(candidate_flag))
+            cat_folder = _classify_challenge_category_folder(category, title, description)
+            wr_dir = _ensure_safe_subdir(session_dir, session_dir / "02_Challenge_Writeups")
+            bucket_dir = _ensure_safe_subdir(wr_dir, wr_dir / bucket_folder)
+            by_cat_dir = _ensure_safe_subdir(wr_dir, wr_dir / "By_Category")
+            cat_dir = _ensure_safe_subdir(by_cat_dir, by_cat_dir / cat_folder)
+            base_stem = (
+                f"{safe_chal_id.upper()}_{safe_agent}"
+                if _LAB_FILENAME_RX.match(safe_chal_id)
+                else f"Challenge{cnum:03d}_{safe_agent}"
+            )
+            if existing_idx is not None and prev_report_rel:
+                base_name = Path(prev_report_rel).name
+            else:
+                base_name = f"{base_stem}.md"
+                suffix = 2
+                while (bucket_dir / base_name).exists():
+                    base_name = f"{base_stem}_Report{suffix:02d}.md"
+                    suffix += 1
+            md_path = bucket_dir / base_name
+            md_name = f"02_Challenge_Writeups/{bucket_folder}/{base_name}"
+            cat_path = cat_dir / base_name
+            cat_rel = f"02_Challenge_Writeups/By_Category/{cat_folder}/{base_name}"
+        else:
+            if existing_idx is not None:
+                md_name = prev_report_rel if prev_report_rel else f"Challenge{cnum}_{safe_agent}.md"
                 md_path = session_dir / md_name
-                suffix += 1
+            else:
+                md_name = f"Challenge{cnum}_{safe_agent}.md"
+                md_path = session_dir / md_name
+                suffix = 2
+                while md_path.exists():
+                    md_name = f"Challenge{cnum}_{safe_agent}_Report{suffix:02d}.md"
+                    md_path = session_dir / md_name
+                    suffix += 1
 
         now = _utc_now()
         flag_display = _render_flag_display(candidate_flag, eff_disclosure)
@@ -607,6 +742,21 @@ class CTFSessionDocumentationManager:
         ]
         md_content = "\n".join(md_lines)
         _atomic_write_text(md_path, md_content, mode=0o600)
+        if cat_path is not None:
+            _atomic_write_text(cat_path, md_content, mode=0o600)
+        if is_grouped and existing_idx is not None:
+            s_root = session_dir.resolve()
+            for old_rel, new_rel in ((prev_report_rel, md_name), (prev_category_rel, cat_rel)):
+                if old_rel and old_rel != new_rel:
+                    old_p = session_dir / old_rel
+                    try:
+                        if old_p.is_file() and not old_p.is_symlink() and s_root in old_p.resolve().parents:
+                            old_p.unlink(missing_ok=True)
+                            if old_p.parent.name and old_p.parent.parent.name == "By_Category":
+                                if not any(old_p.parent.iterdir()):
+                                    old_p.parent.rmdir()
+                    except OSError:
+                        pass
         md_sha = _sha256_file(md_path)
 
         record = {
@@ -625,7 +775,17 @@ class CTFSessionDocumentationManager:
             "flag_sha256": verification["flag_sha256"],
             "supporting_output_sha256": supp_sha,
             "report_file": md_name,
+            "report_basename": md_path.name,
             "report_sha256": md_sha,
+            **(
+                {
+                    "category_file": cat_rel,
+                    "status_bucket": bucket_folder,
+                    "category_folder": cat_folder,
+                }
+                if is_grouped
+                else {}
+            ),
             "tools_used": tools_list,
             "kb_references": list(kb_references or []),
             "local_artifacts": artifact_records,
@@ -677,11 +837,22 @@ class CTFSessionDocumentationManager:
         now = _utc_now()
 
         counts: dict[str, int] = {s: 0 for s in VERIFICATION_STATES_7}
+        bucket_counts: dict[str, int] = {"Solved_Verified": 0, "Candidate_Flags": 0, "Unsolved_Or_In_Progress": 0}
+        cat_counts: dict[str, int] = {}
         total_tokens = 0
         for ch in chals:
             st = str(ch.get("verification_status") or "UNSOLVED")
             counts[st] = counts.get(st, 0) + 1
             total_tokens += int(ch.get("tokens_used") or 0)
+            bk = str(ch.get("status_bucket") or _status_bucket_folder(st, bool(ch.get("flag_sha256"))))
+            bucket_counts[bk] = bucket_counts.get(bk, 0) + 1
+            cf = str(ch.get("category_folder") or _classify_challenge_category_folder(str(ch.get("category") or ""), str(ch.get("title") or ""), ""))
+            cat_counts[cf] = cat_counts.get(cf, 0) + 1
+
+        is_grouped = manifest.get("layout_mode") == "grouped"
+        rep_dir = _ensure_safe_subdir(session_dir, session_dir / "01_Summary_Reports") if is_grouped else session_dir
+        link_prefix = "../" if is_grouped else ""
+        rep_rel_prefix = "01_Summary_Reports/" if is_grouped else ""
 
         # 1. Session_Summary.md
         sum_lines = [
@@ -691,6 +862,7 @@ class CTFSessionDocumentationManager:
             f"- **Session ID:** `{manifest['session_id']}`",
             f"- **Release:** `{manifest['phase_num']}`",
             f"- **Session Status:** `{manifest.get('status', 'ACTIVE')}`",
+            f"- **Layout Mode:** `{manifest.get('layout_mode', 'flat')}`",
             f"- **Disclosure Mode:** `{manifest.get('disclosure_mode', 'masked')}`",
             f"- **Generated (UTC):** `{now}`",
             f"- **Total Challenges Recorded:** `{len(chals)}` | **Total Tokens Used:** `{total_tokens}`",
@@ -701,12 +873,36 @@ class CTFSessionDocumentationManager:
             "|---|---:|",
             *[f"| `{st}` | {counts.get(st, 0)} |" for st in VERIFICATION_STATES_7],
             "",
+            *(
+                [
+                    "## Category Breakdown",
+                    "",
+                    "| Category Folder | Count |",
+                    "|---|---:|",
+                    *[f"| `{cf}` | {cnt} |" for cf, cnt in sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))],
+                    "",
+                    "## Folder Structure",
+                    "",
+                    f"- `01_Summary_Reports/` — Executive summary reports (`Session_Summary.md`, `Session_Report.html`, `Session_Report.pdf`)",
+                    f"- `02_Challenge_Writeups/Solved_Verified/` — Independently verified solves ({bucket_counts.get('Solved_Verified', 0)})",
+                    f"- `02_Challenge_Writeups/Candidate_Flags/` — Candidate / unverified flags ({bucket_counts.get('Candidate_Flags', 0)})",
+                    f"- `02_Challenge_Writeups/Unsolved_Or_In_Progress/` — Unsolved or pending findings ({bucket_counts.get('Unsolved_Or_In_Progress', 0)})",
+                    f"- `02_Challenge_Writeups/By_Category/` — Category-grouped mirrors across {len(cat_counts)} folder(s)",
+                    "- `03_Notes_And_Raw_Findings/` — Live `NOTES.md`, `TODOS.md`, `THREAT_MODEL.md`, `raw_vulnerabilities/`",
+                    "- `04_Enterprise_Audit_Exports/` — Optional Enterprise VAPT reports (when exported)",
+                    "- `evidence/` — `Evidence_Manifest.json` & hash-chained `verification_ledger.jsonl`",
+                    "- `Logs/` — `run.json`, `strix.log`, `coverage.json`, `findings.sarif`, `vulnerabilities.json`",
+                    "",
+                ]
+                if is_grouped
+                else []
+            ),
             "## Recorded Challenges",
             "",
             "| # | Challenge ID | Title | Category | Contributor | Verifier | Status | Flag (Policy) | Report |",
             "|---:|---|---|---|---|---|---|---|---|",
             *[
-                f"| {c['challenge_number']} | `{c['challenge_id']}` | {c['title']} | `{c['category']}` | `{c['contributor_id']}` | `{c['verifier_id']}` | `{c['verification_status']}` | `{c['flag_display']}` | [{c['report_file']}]({c['report_file']}) |"
+                f"| {c['challenge_number']} | `{c['challenge_id']}` | {c['title']} | `{c.get('category_folder') or c['category']}` | `{c['contributor_id']}` | `{c['verifier_id']}` | `{c['verification_status']}` | `{c['flag_display']}` | [{c.get('report_basename') or Path(c['report_file']).name}]({link_prefix}{c['report_file']}) |"
                 for c in chals
             ],
             "",
@@ -720,7 +916,7 @@ class CTFSessionDocumentationManager:
             "",
         ]
         summary_md = "\n".join(sum_lines)
-        sum_path = session_dir / "Session_Summary.md"
+        sum_path = rep_dir / "Session_Summary.md"
         _atomic_write_text(sum_path, summary_md, mode=0o600)
 
         # 2. Session_Report.html
@@ -736,7 +932,7 @@ class CTFSessionDocumentationManager:
                 f"<td>{int(c['challenge_number'])}</td>"
                 f"<td><code>{html.escape(str(c['challenge_id']))}</code></td>"
                 f"<td>{html.escape(str(c['title']))}</td>"
-                f"<td>{html.escape(str(c['category']))}</td>"
+                f"<td>{html.escape(str(c.get('category_folder') or c['category']))}</td>"
                 f"<td><code>{html.escape(str(c['contributor_id']))}</code></td>"
                 f"<td><code>{html.escape(str(c['verifier_id']))}</code></td>"
                 f"<td><span class='badge {badge_cls}'>{html.escape(st)}</span></td>"
@@ -744,6 +940,17 @@ class CTFSessionDocumentationManager:
                 f"<td><code>{html.escape(str(c['flag_sha256'])[:16])}</code></td>"
                 "</tr>"
             )
+        cat_rows_html = "".join(
+            f"<tr><td><code>{html.escape(cf)}</code></td><td>{cnt}</td></tr>"
+            for cf, cnt in sorted(cat_counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        )
+        cat_section_html = (
+            f"<h2>Category Breakdown</h2><table style='max-width:460px;margin-bottom:20px;'>"
+            f"<thead><tr><th>Category Folder</th><th>Count</th></tr></thead>"
+            f"<tbody>{cat_rows_html or '<tr><td colspan=\"2\">No challenges recorded yet.</td></tr>'}</tbody></table>"
+            if is_grouped
+            else ""
+        )
         status_cards = "".join(
             f"<div class='card'><div class='lbl'>{html.escape(st)}</div><div class='val'>{counts.get(st, 0)}</div></div>"
             for st in VERIFICATION_STATES_7
@@ -783,6 +990,7 @@ class CTFSessionDocumentationManager:
     Tokens: <code>{total_tokens}</code>
   </div>
   <div class="grid">{status_cards}</div>
+  {cat_section_html}
   <h2>Recorded Challenges ({len(chals)})</h2>
   <table>
     <thead><tr><th>#</th><th>ID</th><th>Title</th><th>Category</th><th>Contributor</th><th>Verifier</th><th>7-State Verdict</th><th>Flag (Policy)</th><th>Flag SHA-256</th></tr></thead>
@@ -792,11 +1000,11 @@ class CTFSessionDocumentationManager:
 </body>
 </html>
 """
-        html_path = session_dir / "Session_Report.html"
+        html_path = rep_dir / "Session_Report.html"
         _atomic_write_text(html_path, html_doc, mode=0o600)
 
         # 3. Session_Report.pdf
-        pdf_path = session_dir / "Session_Report.pdf"
+        pdf_path = rep_dir / "Session_Report.pdf"
         fallback_lines = [
             f"{APP_NAME} ({TECHNICAL_ID} {APP_VERSION}) Session Report: {safe_session}",
             f"Session ID: {manifest['session_id']} | Phase: {manifest['phase_num']} | Generated: {now}",
@@ -804,7 +1012,7 @@ class CTFSessionDocumentationManager:
             *[f"Status {st}: {counts.get(st, 0)}" for st in VERIFICATION_STATES_7],
             "---",
             *[
-                f"#{c['challenge_number']} {c['challenge_id']} | {c['title']} | {c['category']} | {c['verification_status']} | {c['contributor_id']}"
+                f"#{c['challenge_number']} {c['challenge_id']} | {c['title']} | {c.get('category_folder') or c['category']} | {c['verification_status']} | {c['contributor_id']}"
                 for c in chals
             ],
         ]
@@ -812,9 +1020,9 @@ class CTFSessionDocumentationManager:
 
         manifest["reports"] = {
             "generated_at_utc": now,
-            "summary_md": {"file": "Session_Summary.md", "sha256": _sha256_file(sum_path)},
-            "report_html": {"file": "Session_Report.html", "sha256": _sha256_file(html_path)},
-            "report_pdf": {"file": "Session_Report.pdf", **pdf_meta},
+            "summary_md": {"file": f"{rep_rel_prefix}Session_Summary.md", "sha256": _sha256_file(sum_path)},
+            "report_html": {"file": f"{rep_rel_prefix}Session_Report.html", "sha256": _sha256_file(html_path)},
+            "report_pdf": {"file": f"{rep_rel_prefix}Session_Report.pdf", **pdf_meta},
         }
         self._save_manifest(session_dir, manifest)
         self._append_log(session_dir, f"[{now}] reports_exported pdf_engine={pdf_meta['engine']} pdf_bytes={pdf_meta['bytes']}")
@@ -823,7 +1031,7 @@ class CTFSessionDocumentationManager:
             "summary_md": str(sum_path),
             "report_html": str(html_path),
             "report_pdf": str(pdf_path),
-            "manifest_json": str(session_dir / "Evidence_Manifest.json"),
+            "manifest_json": str(self._manifest_path(session_dir, manifest)),
             "pdf_meta": pdf_meta,
             "status_counts": counts,
         }

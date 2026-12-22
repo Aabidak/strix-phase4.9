@@ -420,8 +420,27 @@ def api_ctf_session_download(session_name: str, artifact: str):
     if not session_dir.is_dir() or (mgr.phase_root / safe_session).is_symlink():
         raise HTTPException(status_code=404, detail="Session not found")
 
-    target = (session_dir / safe_art).resolve()
-    if target.parent != session_dir or (session_dir / safe_art).is_symlink() or not target.is_file():
+    search_dirs = [
+        session_dir,
+        session_dir / "01_Summary_Reports",
+        session_dir / "evidence",
+        session_dir / "Evidence",
+        session_dir / "02_Challenge_Writeups" / "Solved_Verified",
+        session_dir / "02_Challenge_Writeups" / "Candidate_Flags",
+        session_dir / "02_Challenge_Writeups" / "Unsolved_Or_In_Progress",
+    ]
+    target = None
+    for sd in search_dirs:
+        cand = sd / safe_art
+        if cand.is_symlink():
+            continue
+        if not cand.is_file():
+            continue
+        resolved = cand.resolve()
+        if session_dir in resolved.parents and resolved.parent == sd.resolve():
+            target = resolved
+            break
+    if target is None:
         raise HTTPException(status_code=404, detail="Artifact not found")
 
     media_map = {

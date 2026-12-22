@@ -925,7 +925,7 @@ def _create_ctf_project_session_fallback(desktop_override: str, default_name: st
         kind="session",
         fallback=f"Project_{time.strftime('%Y%m%d_%H%M%S')}",
     )
-    res = mgr.create_or_resume_session(safe_default, resume_existing=True)
+    res = mgr.create_or_resume_session(safe_default, resume_existing=True, grouped_layout=True)
     sname = str(res["session_name"])
     sdir = str(res["session_dir"])
     try:
@@ -1189,6 +1189,7 @@ def _interactive_prompt_for_project_name(
         chosen_name,
         resume_existing=resume_existing,
         allow_create_unique_on_collision=allow_unique,
+        grouped_layout=True,
     )
     final_name = str(created["session_name"])
     final_dir = str(created["session_dir"])

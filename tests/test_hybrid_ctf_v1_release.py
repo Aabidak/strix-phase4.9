@@ -260,7 +260,9 @@ def test_v1_in_engine_project_prompt_and_ctf_session_sync(tmp_path: Path):
     assert sname == "My_Alpha_Project"
     sdir = Path(sdir_str)
     assert sdir == fake_desk / "Strix_Hybrid-CTF_V1" / "My_Alpha_Project"
-    assert (sdir / "Evidence_Manifest.json").is_file()
+    assert (sdir / "evidence" / "Evidence_Manifest.json").is_file()
+    assert (sdir / "01_Summary_Reports" / "Session_Report.pdf").is_file()
+    assert not any(p.is_file() for p in sdir.iterdir())
     assert not (fake_desk / "Strix-Reports").exists()
     assert "Invalid project name" in out_buf.getvalue()
 
@@ -303,12 +305,16 @@ def test_v1_in_engine_project_prompt_and_ctf_session_sync(tmp_path: Path):
     assert res["ok"] is True and res["recorded"] == 4
     assert (sdir / "Logs" / "run.json").is_file()
     assert (sdir / "Logs" / "strix.log").is_file()
-    assert (sdir / "NOTES.md").is_file()
-    assert (sdir / "penetration_test_report.md").is_file()
-    assert (sdir / "Session_Report.pdf").is_file()
-    assert (sdir / "Session_Report.pdf").read_bytes().startswith(b"%PDF-")
-    ch_mds = sorted(sdir.glob("Challenge*.md"))
-    assert len(ch_mds) == 4, f"Expected 4 Challenge*.md reports, got {ch_mds}"
+    assert (sdir / "03_Notes_And_Raw_Findings" / "NOTES.md").is_file()
+    assert (sdir / "03_Notes_And_Raw_Findings" / "penetration_test_report.md").is_file()
+    assert (sdir / "01_Summary_Reports" / "Session_Report.pdf").is_file()
+    assert (sdir / "01_Summary_Reports" / "Session_Report.pdf").read_bytes().startswith(b"%PDF-")
+    bucket_mds = [
+        p for p in (sdir / "02_Challenge_Writeups").rglob("*.md")
+        if "By_Category" not in p.parts
+    ]
+    assert len(bucket_mds) == 4, f"Expected 4 grouped challenge reports, got {bucket_mds}"
+    assert not any(p.is_file() for p in sdir.iterdir()), f"Unexpected loose root files: {[p.name for p in sdir.iterdir() if p.is_file()]}"
     assert not (fake_desk / "Strix-Reports").exists()
 
 
@@ -394,18 +400,76 @@ def test_v1_live_agent_finish_extraction_sarif_dedup_and_no_placeholders(tmp_pat
 
     assert res["ok"] is True and res["total"] == 2
     sdir = fake_desk / "Strix_Hybrid-CTF_V1" / "SyncV2_Test"
-    manifest = json.loads((sdir / "Evidence_Manifest.json").read_text(encoding="utf-8"))
-    assert manifest["native_sync_version"] == 2
+    manifest = json.loads((sdir / "evidence" / "Evidence_Manifest.json").read_text(encoding="utf-8"))
+    assert manifest["native_sync_version"] == 3
+    assert manifest["layout_mode"] == "grouped"
     assert manifest["disclosure_mode"] == "plaintext"
     by_id = {c["challenge_id"]: c for c in manifest["challenges"]}
     assert set(by_id.keys()) == {"LAB-001", "LAB-005"}
     # Cross-challenge isolation: LAB-001 kept its own flag & did not report python var 'r2' as radare2
     assert by_id["LAB-001"]["flag_display"] == "CTF{lab001_own_flag_11111111}"
     assert "r2" not in by_id["LAB-001"]["tools_used"]
+    assert by_id["LAB-001"]["category_folder"] == "SQL_Injection"
+    assert by_id["LAB-001"]["report_file"].startswith("02_Challenge_Writeups/Candidate_Flags/LAB-001_")
     # agent_finish extraction + validator receipt -> SOLVED_VERIFIED
     assert by_id["LAB-005"]["flag_display"] == "CTF{lab005_finish_flag_55555555}"
     assert by_id["LAB-005"]["verification_status"] == "SOLVED_VERIFIED"
     assert by_id["LAB-005"]["contributor_id"] == "Worker-LAB-005"
+    assert by_id["LAB-005"]["category_folder"] == "NoSQL_LDAP_And_XPath"
+    assert by_id["LAB-005"]["report_file"].startswith("02_Challenge_Writeups/Solved_Verified/LAB-005_")
+    assert not any(p.is_file() for p in sdir.iterdir())
+
+
+def test_v1_grouped_layout_root_sweep_and_enterprise_export_redirect(tmp_path: Path):
+    """Verify Enterprise exports redirect to 04_Enterprise_Audit_Exports and legacy root clutter is swept cleanly."""
+    import sys
+
+    stage_root = str(REPO_ROOT)
+    if stage_root not in sys.path:
+        sys.path.insert(0, stage_root)
+    import desktop_sync
+    from ctf.session_documentation import _classify_challenge_category_folder
+    from nexus.universal_hook import _redirect_ctf_desktop_dir
+
+    # LDAP beats "credentials" in title
+    assert (
+        _classify_challenge_category_folder(
+            "web", "LDAP Injection in Staff Directory exposes internal credentials", ""
+        )
+        == "NoSQL_LDAP_And_XPath"
+    )
+    # Enterprise hook redirect stays idempotent
+    ctf_dir = str(tmp_path / "Desktop" / "Strix_Hybrid-CTF_V1" / "My_Proj")
+    redir = _redirect_ctf_desktop_dir(ctf_dir)
+    assert redir == str(Path(ctf_dir) / "04_Enterprise_Audit_Exports")
+    assert _redirect_ctf_desktop_dir(redir) == redir
+    non_ctf = str(tmp_path / "Desktop" / "Strix-Reports" / "example.com--web")
+    assert _redirect_ctf_desktop_dir(non_ctf) == non_ctf
+
+    # Root clutter sweep moves stray Enterprise exports, notes, raw vulns, and logs into grouped folders
+    sdir = tmp_path / "Desktop" / "Strix_Hybrid-CTF_V1" / "Cluttered_Test"
+    (sdir / "01_Summary_Reports").mkdir(parents=True)
+    (sdir / "enterprise_evidence").mkdir()
+    (sdir / "enterprise_evidence" / "ev1.md").write_text("ok", encoding="utf-8")
+    (sdir / "vulnerabilities").mkdir()
+    (sdir / "vulnerabilities" / "v1.md").write_text("ok", encoding="utf-8")
+    (sdir / "ALL_FINDINGS_COMBINED.pdf").write_bytes(b"%PDF-1.4")
+    (sdir / "STRIX_ENTERPRISE_VAPT_MASTER.xlsx").write_bytes(b"PK")
+    (sdir / "demo-ctf.html").write_text("<html/>", encoding="utf-8")
+    (sdir / "NOTES.md").write_text("note", encoding="utf-8")
+    (sdir / "vulnerabilities.json").write_text("[]", encoding="utf-8")
+    (sdir / ".sync.lock").write_text("", encoding="utf-8")
+
+    moved = desktop_sync._sweep_root_clutter_into_grouped_folders(sdir)
+    assert moved >= 8
+    assert not any(p.is_file() for p in sdir.iterdir())
+    assert (sdir / "04_Enterprise_Audit_Exports" / "enterprise_evidence" / "ev1.md").is_file()
+    assert (sdir / "04_Enterprise_Audit_Exports" / "ALL_FINDINGS_COMBINED.pdf").is_file()
+    assert (sdir / "04_Enterprise_Audit_Exports" / "STRIX_ENTERPRISE_VAPT_MASTER.xlsx").is_file()
+    assert (sdir / "04_Enterprise_Audit_Exports" / "demo-ctf.html").is_file()
+    assert (sdir / "03_Notes_And_Raw_Findings" / "NOTES.md").is_file()
+    assert (sdir / "03_Notes_And_Raw_Findings" / "raw_vulnerabilities" / "v1.md").is_file()
+    assert (sdir / "Logs" / "vulnerabilities.json").is_file()
 
 
 def test_v1_terminate_session_backends_never_targets_unrelated_processes(tmp_path: Path):

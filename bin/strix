@@ -93,7 +93,7 @@ while [[ $# -gt 0 ]]; do
 done
 set -- "${_CTF_PASSTHROUGH_ARGS[@]}"
 if [[ -n "${STRIX_CTF_SESSION:-}" ]]; then
-    _CTF_SESS_DIR="$("$STRIX_PYTHON" -c 'import os,sys; from ctf.session_documentation import CTFSessionDocumentationManager; m=CTFSessionDocumentationManager(); r=m.create_or_resume_session(os.environ["STRIX_CTF_SESSION"]); print(r["session_dir"])' 2>&1)" || {
+    _CTF_SESS_DIR="$("$STRIX_PYTHON" -c 'import os,sys; from ctf.session_documentation import CTFSessionDocumentationManager; m=CTFSessionDocumentationManager(); r=m.create_or_resume_session(os.environ["STRIX_CTF_SESSION"], grouped_layout=True); print(r["session_dir"])' 2>&1)" || {
         echo "[ERROR] Invalid CTF session name '${STRIX_CTF_SESSION}': ${_CTF_SESS_DIR}" >&2
         exit 2
     }

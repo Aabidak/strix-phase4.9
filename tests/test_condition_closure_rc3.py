@@ -124,11 +124,14 @@ run_d = runs_dir / "rc3-targeted-run-001"
     assert not (desk / "Strix-Reports").exists(), "Legacy Strix-Reports directory must never be created in CTF session mode"
     sess_dir = desk / "Strix_Hybrid-CTF_V1" / "Targeted_Sync_RC3"
     assert sess_dir.is_dir(), f"Missing session dir {sess_dir}; desk contents={list(desk.rglob('*'))}"
-    md_files = sorted(sess_dir.glob("Challenge1_*.md"))
-    assert md_files, f"Expected Challenge1_<Agent>.md in {sess_dir}, found {list(sess_dir.iterdir())}"
-    assert (sess_dir / "Evidence_Manifest.json").is_file()
-    manifest = json.loads((sess_dir / "Evidence_Manifest.json").read_text(encoding="utf-8"))
+    md_files = sorted(sess_dir.glob("02_Challenge_Writeups/*/*.md"))
+    assert md_files, f"Expected grouped Challenge writeup in {sess_dir / '02_Challenge_Writeups'}, found {list(sess_dir.rglob('*.md'))}"
+    manifest_p = sess_dir / "evidence" / "Evidence_Manifest.json"
+    assert manifest_p.is_file()
+    assert not any(p.is_file() for p in sess_dir.iterdir()), f"Expected zero loose root files, got {[p.name for p in sess_dir.iterdir() if p.is_file()]}"
+    manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
     assert manifest["session_name"] == "Targeted_Sync_RC3"
+    assert manifest["layout_mode"] == "grouped"
     assert manifest["challenges"][0]["contributor_id"] == "CryptoAgent"
 
 
