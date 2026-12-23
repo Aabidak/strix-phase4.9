@@ -109,7 +109,79 @@ def _normalize_verdict_bucket(raw: str) -> str:
 
 def _compute_canonical_project_findings(project_dir: Path, project_id: str) -> dict[str, Any]:
     dbp = project_dir / "state.db"
+    ctf_dbp = project_dir / "ctf_state.db"
     pid = project_id or project_dir.name
+    if not dbp.is_file() and ctf_dbp.is_file():
+        import re as _re_ctf_cc
+        _flag_rx = _re_ctf_cc.compile(r"CTF\{[^}\r\n]{1,160}\}")
+        b_cnt_ctf = {"confirmed": 0, "unverified": 0, "inconclusive": 0, "false_positive": 0, "interrupted_review": 0}
+        sev_conf_ctf = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+        verdict_ctf: dict[str, str] = {}
+        canon_ctf: list[dict[str, Any]] = []
+        con_c: sqlite3.Connection | None = None
+        try:
+            con_c = sqlite3.connect(f"file:{ctf_dbp.resolve()}?mode=ro", uri=True, timeout=2.0)
+            con_c.row_factory = sqlite3.Row
+            tbls_c = {str(r[0]) for r in con_c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            cands_by_cid: dict[str, list[dict[str, Any]]] = {}
+            if "ctf_flag_candidates" in tbls_c:
+                for row in con_c.execute("SELECT * FROM ctf_flag_candidates ORDER BY rowid ASC"):
+                    rd = dict(row)
+                    cands_by_cid.setdefault(str(rd.get("challenge_id") or ""), []).append(rd)
+            if "ctf_challenges" in tbls_c:
+                for row in con_c.execute("SELECT * FROM ctf_challenges ORDER BY rowid ASC"):
+                    ch = dict(row)
+                    cid = str(ch.get("challenge_id") or "").strip()
+                    if not cid:
+                        continue
+                    cands = cands_by_cid.get(cid) or []
+                    statuses = [str(c.get("validation_status") or "").strip().upper() for c in cands]
+                    if any(s in ("VALID", "SOLVED_VERIFIED", "CONFIRMED") for s in statuses):
+                        bkt = "confirmed"
+                    elif cands and all(s in ("INVALID", "REJECTED") for s in statuses):
+                        bkt = "false_positive"
+                    else:
+                        bkt = "unverified"
+                    sev = "high" if bkt == "confirmed" else "info"
+                    b_cnt_ctf[bkt] += 1
+                    verdict_ctf[cid] = bkt
+                    if bkt == "confirmed":
+                        sev_conf_ctf[sev] += 1
+                    raw_title = _flag_rx.sub("[REDACTED_FLAG]", str(ch.get("title") or cid))
+                    canon_ctf.append({
+                        "finding_id": cid,
+                        "id": cid,
+                        "title": raw_title,
+                        "severity": sev,
+                        "cwe": "CTF-FLAG",
+                        "endpoint": str(ch.get("target_url") or f"ctf://{project_dir.name}/{cid}"),
+                        "verification_status": bkt,
+                        "verification_state_8": "verified" if bkt == "confirmed" else ("false_positive" if bkt == "false_positive" else "not_verified"),
+                        "independent_verified": bkt == "confirmed",
+                        "merged_finding_ids": [cid],
+                    })
+        except Exception:
+            pass
+        finally:
+            if con_c is not None:
+                try:
+                    con_c.close()
+                except Exception:
+                    pass
+        return {
+            "available": True,
+            "project_id": pid,
+            "canonical_unique_total": len(canon_ctf),
+            "raw_db_rows": len(canon_ctf),
+            "duplicates_suppressed": 0,
+            "merged_finding_ids": [],
+            "buckets": b_cnt_ctf,
+            "unverified_including_interrupted": b_cnt_ctf["unverified"] + b_cnt_ctf["interrupted_review"],
+            "severity_confirmed": sev_conf_ctf,
+            "verdict_by_finding_id": verdict_ctf,
+            "canonical_findings": canon_ctf,
+            "source": "ctf_state_db",
+        }
     if not dbp.is_file():
         return {
             "available": False,
@@ -410,7 +482,15 @@ def _compute_canonical_project_findings(project_dir: Path, project_id: str) -> d
 
 def get_canonical_project_findings(project_dir: Path | str, project_id: str = "") -> dict[str, Any]:
     pdir = Path(project_dir)
+    if not pdir.is_dir() and str(project_id or "").startswith("CTF:"):
+        cid = str(project_id).split("CTF:", 1)[1].strip()
+        if cid and "/" not in cid and "\\" not in cid and ".." not in cid:
+            cand = _default_projects_root() / cid
+            if cand.is_dir():
+                pdir = cand
     dbp = pdir / "state.db"
+    if not dbp.is_file() and (pdir / "ctf_state.db").is_file():
+        dbp = pdir / "ctf_state.db"
     sig = (0, 0)
     if dbp.is_file():
         try:
@@ -418,7 +498,7 @@ def get_canonical_project_findings(project_dir: Path | str, project_id: str = ""
             sig = (st.st_mtime_ns, st.st_size)
         except OSError:
             pass
-    key = (str(pdir.resolve()), sig[0], sig[1])
+    key = (str(pdir.resolve()), str(dbp.name), sig[0], sig[1])
     return _FINDINGS_CACHE.get_or_compute(key, lambda: _compute_canonical_project_findings(pdir, project_id))
 
 

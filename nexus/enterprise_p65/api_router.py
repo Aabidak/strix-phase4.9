@@ -72,6 +72,16 @@ def create_p65_enterprise_router(resolve_store_fn: Callable[..., Any] | None = N
             if not eff_req_pid:
                 return "none", [], None
 
+        if eff_req_pid.startswith("CTF:"):
+            cid = eff_req_pid.split("CTF:", 1)[1].strip()
+            if cid and "/" not in cid and "\\" not in cid and ".." not in cid:
+                proj_root_ctf = Path(os.environ.get("STRIX_PROJECTS_ROOT", "").strip() or (STRIX_HOME / "ctf_projects"))
+                pdir_ctf = proj_root_ctf / cid
+                if pdir_ctf.is_dir() and ((pdir_ctf / "state.db").is_file() or (pdir_ctf / "ctf_state.db").is_file()):
+                    canon_ctf = get_canonical_project_findings(pdir_ctf, eff_req_pid)
+                    return eff_req_pid, list(canon_ctf.get("canonical_findings") or []), canon_ctf
+            return eff_req_pid, [], None
+
         if resolve_store_fn is None:
             if not eff_req_pid:
                 eff_req_pid = resolve_canonical_default_project(allowed_projects=allowed_projects)

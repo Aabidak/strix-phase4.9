@@ -1553,11 +1553,14 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
                     latencies.append(float(lms))
 
             # Select active summary totals based on time_range
+            hist_tot_tok = sum(int(r.get("input_tokens") or 0) + int(r.get("output_tokens") or 0) for r in hist["runs"])
+            sess_calls = int(sess.get("calls") or 0)
+            has_active_session_tokens = bool((int(sess.get("prompt") or 0) + int(sess.get("completion") or 0)) > 0 or sess_calls > 0)
             if rng == "session":
                 in_t = int(sess.get("prompt") or 0)
                 out_t = int(sess.get("completion") or 0)
                 cac_t = int(sess.get("cached") or 0)
-                req_t = int(sess.get("calls") or (tok or {}).get("total_requests") or 0)
+                req_t = sess_calls
                 rsn_t = None  # Router /tokens does not expose reasoning_tokens separately
                 rsn_note = "Not reported separately by router /tokens stream"
             else:
@@ -1667,21 +1670,31 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
                 timeline.append({"label": dk[5:], **by_day[dk]})
 
             rel = (st or {}).get("reliability_accounting") or {}
+            if rng == "session":
+                disp_succ_req = sess_calls
+                disp_fail_req = 0 if not has_active_session_tokens else int(rel.get("provider_failed_attempts_cooldown") or failed_calls)
+                disp_failovers = int((tok or {}).get("session_failovers") or (0 if not has_active_session_tokens else (tok or {}).get("total_failovers") or 0))
+            else:
+                disp_succ_req = int(rel.get("production_successful_completions") or req_t) if rng == "all" else req_t
+                disp_fail_req = int(rel.get("provider_failed_attempts_cooldown") or failed_calls)
+                disp_failovers = int((tok or {}).get("total_failovers") or 0)
             return {
                 "generated_at": _utc_now_iso(),
                 "time_range": rng,
                 "router_online": router_online,
+                "has_active_session_tokens": has_active_session_tokens,
+                "historical_total_tokens": hist_tot_tok,
                 "active_model": str((tok or {}).get("active_model") or ("Standby (0 configured API keys)" if router_online else "Offline")),
                 "ready_models": int((tok or {}).get("ready_models") or 0),
                 "total_models": int((tok or {}).get("total_models") or 0),
                 "uptime_sec": int((tok or {}).get("uptime_sec") or 0),
                 "summary": {
                     "total_requests": req_t,
-                    "successful_requests": int(rel.get("production_successful_completions") or sess.get("calls") or req_t),
-                    "failed_requests": int(rel.get("provider_failed_attempts_cooldown") or failed_calls),
-                    "failovers": int((tok or {}).get("total_failovers") or 0),
-                    "session_requests": int(sess.get("calls") or 0),
-                    "session_failovers": int((tok or {}).get("total_failovers") or 0),
+                    "successful_requests": disp_succ_req,
+                    "failed_requests": disp_fail_req,
+                    "failovers": disp_failovers,
+                    "session_requests": sess_calls,
+                    "session_failovers": int((tok or {}).get("session_failovers") or 0),
                     "lifetime_successful_requests": int(rel.get("production_successful_completions") or life.get("calls") or ok_calls_hist),
                     "all_time_slot_historical_ok": ok_calls_hist,
                     "lifetime_failed_requests": int(rel.get("provider_failed_attempts_cooldown") or failed_calls),

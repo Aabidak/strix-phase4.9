@@ -76,7 +76,8 @@ def _load_project_canonical_records_ro(
 ) -> tuple[list[CanonicalEvidenceAssuranceRecord], dict[str, Any]]:
     """Load bounded, sanitized canonical evidence records for a single project read-only."""
     root = _projects_root()
-    pdir = safe_resolve_under(root, project_id)
+    _dir_id = project_id.split("CTF:", 1)[1].strip() if str(project_id or "").startswith("CTF:") else project_id
+    pdir = safe_resolve_under(root, _dir_id)
     if pdir is None or not pdir.is_dir():
         return [], {"available": False, "project_id": project_id}
 
@@ -129,6 +130,41 @@ def _load_project_canonical_records_ro(
                     records.append(load_legacy_evidence_record(ed, source_schema_hint="state.db:evidence_records"))
         finally:
             con.close()
+
+    # Read-only ctf_state.db fallback for CTF:* workspaces when state.db is absent
+    ctf_db_path = pdir / "ctf_state.db"
+    if not db_path.is_file() and ctf_db_path.is_file():
+        con_ctf = sqlite3.connect(f"file:{ctf_db_path.resolve()}?mode=ro", uri=True, timeout=3.0)
+        con_ctf.row_factory = sqlite3.Row
+        try:
+            tables_c = {r[0] for r in con_ctf.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "ctf_challenges" in tables_c:
+                for ch_r in con_ctf.execute("SELECT challenge_id FROM ctf_challenges LIMIT ?", (limit,)).fetchall():
+                    if ch_r["challenge_id"]:
+                        known_fids.add(str(ch_r["challenge_id"]))
+            if "ctf_flag_candidates" in tables_c:
+                for fc_r in con_ctf.execute("SELECT * FROM ctf_flag_candidates ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall():
+                    fcd = dict(fc_r)
+                    _is_val = str(fcd.get("validation_status") or "").upper() in ("VALID", "SOLVED_VERIFIED", "CONFIRMED")
+                    _rec_d = {
+                        "evidence_id": str(fcd.get("candidate_id") or ""),
+                        "project_id": project_id,
+                        "finding_id": str(fcd.get("challenge_id") or ""),
+                        "verdict": "ACCEPTED" if _is_val else "INCONCLUSIVE",
+                        "resulting_state": "CONFIRMED" if _is_val else "NOT_VERIFIED",
+                        "verifier_agent": "AG-12 (CTF Blind Flag Oracle)" if _is_val else "",
+                        "notes": str(fcd.get("validation_reason") or ""),
+                    }
+                    records.append(load_legacy_evidence_record(_rec_d, source_schema_hint="ctf_state.db:ctf_flag_candidates"))
+            if "ctf_evidence" in tables_c and len(records) < limit:
+                rem = max(0, limit - len(records))
+                for er in con_ctf.execute("SELECT * FROM ctf_evidence ORDER BY rowid DESC LIMIT ?", (rem,)).fetchall():
+                    ed = dict(er)
+                    ed.setdefault("project_id", project_id)
+                    ed.setdefault("finding_id", str(ed.get("challenge_id") or ""))
+                    records.append(load_legacy_evidence_record(ed, source_schema_hint="ctf_state.db:ctf_evidence"))
+        finally:
+            con_ctf.close()
 
     # Also read any unified contract JSON files under evidence/unified_contracts/
     uc_dir = pdir / "evidence" / "unified_contracts"

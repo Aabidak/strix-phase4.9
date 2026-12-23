@@ -24,9 +24,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import sqlite3
+import threading
+import time
 import urllib.parse
+
+_ACCURACY_SNAP_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any], list[dict[str, Any]]]] = {}
+_ACCURACY_SNAP_LOCK = threading.Lock()
+_ACCURACY_SNAP_TTL_SEC = 6.0
+_ACCURACY_SNAP_MAX = 12
 from pathlib import Path
 from typing import Any
 
@@ -2659,6 +2667,47 @@ class IndependentVerificationGuard:
         findings_offset: int = 0,
         findings_limit: int | None = 200,
     ) -> dict[str, Any]:
+        eff_off = max(0, int(findings_offset or 0))
+        _cache_key: tuple[Any, ...] | None = None
+        if os.environ.get("STRIX_TEST_MODE") != "1":
+            try:
+                _pdir_ck = Path(getattr(self.store, "project_dir", "") or "")
+                if _pdir_ck.is_dir():
+                    _db_ck = _pdir_ck / "state.db"
+                    _wal_ck = _pdir_ck / "state.db-wal"
+                    try:
+                        from strix_paths import get_strix_home as _gsh_ck
+                        _sroot_ck = _gsh_ck()
+                    except Exception:
+                        _sroot_ck = Path(__file__).resolve().parent.parent
+                    _bind_ck = _sroot_ck / "run" / "ctf_session_bindings.json"
+                    _db_st = _db_ck.stat() if _db_ck.is_file() else None
+                    _wal_st = _wal_ck.stat() if _wal_ck.is_file() else None
+                    _bind_st = _bind_ck.stat() if _bind_ck.is_file() else None
+                    _cache_key = (
+                        str(_pdir_ck.resolve()),
+                        _db_st.st_mtime_ns if _db_st else 0,
+                        _db_st.st_size if _db_st else 0,
+                        _wal_st.st_mtime_ns if _wal_st else 0,
+                        _wal_st.st_size if _wal_st else 0,
+                        _bind_st.st_mtime_ns if _bind_st else 0,
+                        str(self.project_id or ""),
+                        str(self.run_id or ""),
+                    )
+                    _now_ck = time.monotonic()
+                    with _ACCURACY_SNAP_LOCK:
+                        _hit = _ACCURACY_SNAP_CACHE.get(_cache_key)
+                        if _hit is not None and (_now_ck - _hit[0]) < _ACCURACY_SNAP_TTL_SEC:
+                            _cached_body, _cached_deduped = _hit[1], _hit[2]
+                            _sliced = (
+                                _cached_deduped[eff_off:]
+                                if findings_limit is None
+                                else _cached_deduped[eff_off : eff_off + max(0, int(findings_limit))]
+                            )
+                            return {**_cached_body, "findings": _sliced}
+            except Exception:
+                _cache_key = None
+
         run_ctx = (
             self.store.get_run_lifecycle_context(self.run_id)
             if hasattr(self.store, "get_run_lifecycle_context")
@@ -3248,6 +3297,223 @@ class IndependentVerificationGuard:
             }
             f["data_freshness"] = freshness_meta
 
+        # Reconcile canonical findings against bound Desktop CTF session Evidence_Manifest.json when present
+        _appended_ctf_cnt = 0
+        if os.environ.get("STRIX_TEST_MODE") != "1" or os.environ.get("STRIX_CTF_DESKTOP_DIR"):
+            try:
+                from ctf.session_documentation import CTFSessionDocumentationManager
+                try:
+                    from strix_paths import get_strix_home as _get_strix_home_fa
+                    _strix_root_fa = _get_strix_home_fa()
+                except Exception:
+                    _strix_root_fa = Path(__file__).resolve().parent.parent
+                _bpath_fa = _strix_root_fa / "run" / "ctf_session_bindings.json"
+                _bound_sn_fa = ""
+                if _bpath_fa.is_file() and not _bpath_fa.is_symlink():
+                    _bdata_fa = json.loads(_bpath_fa.read_text(encoding="utf-8", errors="ignore"))
+                    if isinstance(_bdata_fa, dict) and _bdata_fa and hasattr(self.store, "_conn"):
+                        with self.store._conn() as _c_fa:
+                            _t_fa = {r[0] for r in _c_fa.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                            if "assessment_runs" in _t_fa:
+                                _rows_fa = (
+                                    _c_fa.execute(
+                                        "SELECT native_run_name, native_run_dir FROM assessment_runs WHERE run_id=? ORDER BY rowid DESC",
+                                        (self.run_id,),
+                                    ).fetchall()
+                                    if self.run_id
+                                    else []
+                                )
+                                if not _rows_fa:
+                                    _rows_fa = _c_fa.execute(
+                                        "SELECT native_run_name, native_run_dir FROM assessment_runs ORDER BY rowid DESC"
+                                    ).fetchall()
+                                for _nrn, _nrd in _rows_fa:
+                                    _cand_rn = str(_nrn or "").strip() or (Path(str(_nrd)).name if _nrd else "")
+                                    if _cand_rn and _cand_rn in _bdata_fa:
+                                        _bound_sn_fa = str(_bdata_fa[_cand_rn]).strip()
+                                        break
+                if _bound_sn_fa:
+                    _ctf_m_fa = CTFSessionDocumentationManager().get_session(_bound_sn_fa)
+                    _lab_rx_fa = re.compile(r"\b(LAB-\d{3,4})\b", re.IGNORECASE)
+                    _ctf_tok_rx_fa = re.compile(r"CTF\{[^}\r\n]{1,160}\}")
+                    _idx_fa: dict[str, list[dict[str, Any]]] = {}
+                    for _it in deduped:
+                        _raw_it = _it.get("raw") if isinstance(_it.get("raw"), dict) else {}
+                        _blob_it = f"{_it.get('finding_id','')} {_it.get('title','')} {_it.get('endpoint','')} {_raw_it.get('endpoint','')}"
+                        _lm_it = _lab_rx_fa.search(_blob_it)
+                        if _lm_it:
+                            _idx_fa.setdefault(_lm_it.group(1).upper(), []).append(_it)
+                    _reconciled_fa = False
+                    for _ch in (_ctf_m_fa.get("challenges") or []):
+                        if not isinstance(_ch, dict):
+                            continue
+                        _cid = str(_ch.get("challenge_id") or "").upper().strip()
+                        if not _cid.startswith("LAB-"):
+                            continue
+                        _vst = str(_ch.get("verification_status") or "").upper().strip()
+                        _contrib = str(_ch.get("contributor_id") or "CTF-Solver").strip() or "CTF-Solver"
+                        _ver_obj = _ch.get("verification") if isinstance(_ch.get("verification"), dict) else {}
+                        _ver_id = str(_ch.get("verifier_id") or _ver_obj.get("verifier_id") or "AG-12-Verifier").strip() or "AG-12-Verifier"
+                        _ver_at = str(_ver_obj.get("verified_at_utc") or _ch.get("recorded_at_utc") or "")
+                        _ledger_hash = str(_ver_obj.get("ledger_entry_hash") or _ch.get("report_sha256") or "")
+                        _reasons = _ctf_tok_rx_fa.sub("[REDACTED_FLAG]", "; ".join(str(x) for x in (_ver_obj.get("reasons") or []) if x))
+                        _rep_file = str(_ch.get("report_file") or "")
+                        _cat_folder = str(_ch.get("category_folder") or _ch.get("category") or "Web_Security")
+                        _tools_str = ", ".join(str(t) for t in (_ch.get("tools_used") or []) if t)
+                        _fmask = str(_ver_obj.get("flag_masked") or "")
+                        _title_ch = _ctf_tok_rx_fa.sub("[REDACTED_FLAG]", str(_ch.get("title") or _cid))
+                        _cwe_hit = re.search(r"\b(CWE-\d+)\b", _title_ch, re.IGNORECASE)
+                        _cwe_val = _cwe_hit.group(1).upper() if _cwe_hit else ""
+                        _matches = _idx_fa.get(_cid) or []
+                        if _matches:
+                            if _vst == "SOLVED_VERIFIED":
+                                for _mf in _matches:
+                                    _mf["independent_verified"] = True
+                                    _mf["verification_state"] = "CONFIRMED"
+                                    _mf["verification_lifecycle_status"] = "independently_accepted"
+                                    _mf["review_state_10"] = "independently_verified"
+                                    _mf["verification_state_8"] = "verified"
+                                    _mf["verification_state_label"] = CANONICAL_VERIFICATION_STATE_LABELS_8.get("verified", "Verified")
+                                    _mf["verified_by"] = _mf.get("verified_by") or _ver_id
+                                    _mf["reviewer_attribution"] = _mf.get("reviewer_attribution") or _ver_id
+                                    _mf["review_timestamp"] = _mf.get("review_timestamp") or _ver_at
+                                    _mf["seal_valid"] = True
+                                    _mf["seal_sha256"] = _mf.get("seal_sha256") or _ledger_hash
+                                    _mf["evidence_availability"] = "sealed"
+                                    _mf["review_error"] = ""
+                                    _mf["unverified_reason_code"] = "independently_verified"
+                                    _mf["unverified_reason_detail"] = _reasons or f"Platform acceptance receipt verified by {_ver_id} (session {_bound_sn_fa})."
+                                    if not _mf.get("agent_name") or str(_mf.get("agent_name")).upper() == "UNKNOWN":
+                                        _mf["agent_name"] = _contrib
+                                    if isinstance(_mf.get("raw"), dict) and (not _mf["raw"].get("agent_name") or str(_mf["raw"].get("agent_name")).upper() == "UNKNOWN"):
+                                        _mf["raw"]["agent_name"] = _contrib
+                                    if _rep_file and not _mf.get("evidence_ref"):
+                                        _mf["evidence_ref"] = _rep_file
+                                    _mf["evidence_complete"] = True
+                                    if _ver_at and _ver_at > latest_review_at:
+                                        latest_review_at = _ver_at
+                                    _reconciled_fa = True
+                            elif _vst == "FLAG_UNVERIFIED":
+                                for _mf in _matches:
+                                    if _mf.get("verification_state_8") in ("inconclusive", "review_interrupted") or _mf.get("verification_lifecycle_status") in ("inconclusive", "interrupted"):
+                                        _mf["independent_verified"] = False
+                                        _mf["verification_state"] = "NOT_VERIFIED"
+                                        _mf["verification_lifecycle_status"] = "not_verified"
+                                        _mf["review_state_10"] = "not_verified"
+                                        _mf["verification_state_8"] = "not_verified"
+                                        _mf["verification_state_label"] = CANONICAL_VERIFICATION_STATE_LABELS_8.get("not_verified", "Not Verified")
+                                        _mf["unverified_reason_code"] = "ctf_flag_candidate_unverified"
+                                        _mf["unverified_reason_detail"] = _reasons or f"Candidate flag captured in session {_bound_sn_fa}; awaiting independent validator receipt."
+                                        _reconciled_fa = True
+                        elif _vst in ("SOLVED_VERIFIED", "FLAG_UNVERIFIED"):
+                            _is_ver = (_vst == "SOLVED_VERIFIED")
+                            _desc = f"{_title_ch} — Documented in CTF session '{_bound_sn_fa}' ({_cat_folder.replace('_', ' ')})."
+                            _repro = f"Writeup: {_rep_file}" + (f" | Tools executed: {_tools_str}" if _tools_str else "")
+                            _ev_txt = (f"Masked Flag: {_fmask} | " if _fmask else "") + (_reasons or ("Verified via platform flag validator." if _is_ver else "Candidate flag pending independent validator confirmation."))
+                            _new_f = {
+                                "finding_id": _cid,
+                                "merged_finding_ids": [_cid],
+                                "project_id": self.project_id,
+                                "run_id": self.run_id,
+                                "title": _title_ch,
+                                "severity": "high" if _is_ver else "medium",
+                                "cwe": _cwe_val,
+                                "endpoint": f"/c/{_cid}/",
+                                "methodology_id": _cat_folder,
+                                "agent_name": _contrib,
+                                "validation_method": "LIVE_TARGET_FLAG_VALIDATOR" if _is_ver else "CTF_CANDIDATE_CAPTURE",
+                                "description": _desc,
+                                "evidence_ref": _rep_file,
+                                "recorded_at": str(_ch.get("recorded_at_utc") or _ver_at),
+                                "independent_verified": _is_ver,
+                                "verification_state": "CONFIRMED" if _is_ver else "NOT_VERIFIED",
+                                "verification_lifecycle_status": "independently_accepted" if _is_ver else "not_verified",
+                                "review_state_10": "independently_verified" if _is_ver else "not_verified",
+                                "verification_state_8": "verified" if _is_ver else "not_verified",
+                                "verification_state_label": CANONICAL_VERIFICATION_STATE_LABELS_8.get("verified" if _is_ver else "not_verified", ""),
+                                "review_timestamp": _ver_at if _is_ver else "",
+                                "verified_by": _ver_id if _is_ver else "",
+                                "reviewer_attribution": _ver_id if _is_ver else "",
+                                "seal_valid": True if _is_ver else None,
+                                "seal_sha256": _ledger_hash if _is_ver else "",
+                                "seal_integrity_reasons": [],
+                                "evidence_availability": "sealed" if _is_ver else "proposer_only",
+                                "review_error": "",
+                                "unverified_reason_code": "independently_verified" if _is_ver else "ctf_flag_candidate_unverified",
+                                "unverified_reason_detail": _ev_txt,
+                                "duplicate_indicator": {
+                                    "is_merged_duplicate": False,
+                                    "merged_count": 0,
+                                    "merged_finding_ids": [_cid],
+                                    "related_cluster_key": _cwe_val,
+                                    "potential_related_ids": [],
+                                    "severity_divergence_detected": False,
+                                    "note": "",
+                                },
+                                "review_history": [
+                                    {
+                                        "kind": "ctf_validator_receipt",
+                                        "verdict": "ACCEPTED" if _is_ver else "CANDIDATE",
+                                        "resulting_state": "CONFIRMED" if _is_ver else "NOT_VERIFIED",
+                                        "actor": _ver_id,
+                                        "original_agent": _contrib,
+                                        "timestamp": _ver_at,
+                                        "seal_sha256": _ledger_hash[:24],
+                                        "summary": _ev_txt[:200],
+                                    }
+                                ] if _ver_at else [],
+                                "data_freshness": freshness_meta,
+                                "evidence_complete": _is_ver,
+                                "raw": {
+                                    "id": _cid,
+                                    "finding_id": _cid,
+                                    "title": _title_ch,
+                                    "severity": "high" if _is_ver else "medium",
+                                    "cwe": _cwe_val,
+                                    "endpoint": f"/c/{_cid}/",
+                                    "methodology_id": _cat_folder,
+                                    "agent_name": _contrib,
+                                    "description": _desc,
+                                    "poc_description": _repro,
+                                    "reproduction_steps": _repro,
+                                    "evidence": _ev_txt,
+                                    "evidence_ref": _rep_file,
+                                },
+                            }
+                            deduped.append(_new_f)
+                            _idx_fa.setdefault(_cid, []).append(_new_f)
+                            _appended_ctf_cnt += 1
+                            if _is_ver and _ver_at and _ver_at > latest_review_at:
+                                latest_review_at = _ver_at
+                            _reconciled_fa = True
+                    if _reconciled_fa:
+                        freshness_meta["latest_review_at"] = latest_review_at
+                        lifecycle_counts = {s: 0 for s in VERIFICATION_LIFECYCLE_STATES}
+                        verification_states_8_counts = {s: 0 for s in CANONICAL_VERIFICATION_STATES_8}
+                        review_states_10 = {k: 0 for k in review_states_10}
+                        unverified_reasons_summary = {}
+                        review_error_count = 0
+                        inconclusive_verdicts_cnt = 0
+                        findings_with_review_records = 0
+                        for _it in deduped:
+                            _vl = str(_it.get("verification_lifecycle_status") or "not_verified")
+                            _c8 = str(_it.get("verification_state_8") or "not_verified")
+                            _r10 = str(_it.get("review_state_10") or "not_verified")
+                            _rc = str(_it.get("unverified_reason_code") or "")
+                            lifecycle_counts[_vl] = lifecycle_counts.get(_vl, 0) + 1
+                            verification_states_8_counts[_c8] = verification_states_8_counts.get(_c8, 0) + 1
+                            review_states_10[_r10] = review_states_10.get(_r10, 0) + 1
+                            if _c8 == "review_error":
+                                review_error_count += 1
+                            if _vl == "inconclusive":
+                                inconclusive_verdicts_cnt += 1
+                            if (_it.get("authoritative_verification_record") is not None and _it.get("seal_valid") is True) or _it.get("independent_verified") is True:
+                                findings_with_review_records += 1
+                            if _vl not in ("independently_accepted", "independently_rejected") and _rc:
+                                unverified_reasons_summary[_rc] = unverified_reasons_summary.get(_rc, 0) + 1
+            except Exception:
+                pass
+
         state_counts = {s: 0 for s in FINDING_STATES}
         for f in deduped:
             st = str(f.get("verification_state") or "HYPOTHESIS")
@@ -3306,12 +3572,12 @@ class IndependentVerificationGuard:
             else deduped[eff_off : eff_off + max(0, int(findings_limit))]
         )
 
-        return {
+        result_body = {
             "project_id": self.project_id,
             "run_id": self.run_id,
             "run_status": run_ctx.get("status", "unknown"),
             "is_run_live": is_run_live,
-            "raw_findings_count": len(run_findings),
+            "raw_findings_count": len(run_findings) + _appended_ctf_cnt,
             "total_unique_findings": total,
             "total_findings": total,
             "duplicate_findings": dup_count,
@@ -3352,6 +3618,13 @@ class IndependentVerificationGuard:
             "verification_records": ver_recs_preview[:50],
             "findings": sliced_findings,
         }
+        if _cache_key is not None:
+            with _ACCURACY_SNAP_LOCK:
+                if len(_ACCURACY_SNAP_CACHE) >= _ACCURACY_SNAP_MAX and _cache_key not in _ACCURACY_SNAP_CACHE:
+                    _oldest_k = min(_ACCURACY_SNAP_CACHE, key=lambda k: _ACCURACY_SNAP_CACHE[k][0])
+                    _ACCURACY_SNAP_CACHE.pop(_oldest_k, None)
+                _ACCURACY_SNAP_CACHE[_cache_key] = (time.monotonic(), dict(result_body), list(deduped))
+        return result_body
 
 
 def reconcile_native_ag12_verifications(

@@ -518,24 +518,105 @@ def _read_ctf_project_db_ro(ctf_pid: str) -> dict[str, Any]:
 
 def load_ctf_project_context_for_telemetry(ctf_project_id: str) -> dict[str, Any]:
     """Build a `_load_project_context`-compatible read-only dict when `CTF:<id>` is selected."""
+    from nexus.finding_accuracy import compute_finding_seal
+
     raw_id = ctf_project_id.split("CTF:", 1)[1].strip() if ctf_project_id.startswith("CTF:") else ctf_project_id.strip()
     cdb = _read_ctf_project_db_ro(raw_id)
     ch0 = cdb["challenges"][0] if cdb["challenges"] else {}
     target_url = str(ch0.get("target_url") or (f"ctf://{raw_id}/{ch0.get('category', 'challenge')}" if ch0 else "UNKNOWN"))
     run_status = str(ch0.get("status") or ("completed" if cdb["challenges"] else "UNKNOWN"))
-    findings = [
-        {
-            "finding_id": fc["candidate_id"],
-            "title": f"Flag [{fc.get('validation_status', 'CANDIDATE')}] {fc['masked_flag']}",
-            "severity": "HIGH" if str(fc.get("validation_status")).upper() == "VALID" else "INFO",
+    eff_pid = f"CTF:{raw_id}" if cdb["db_path"] else ""
+    eff_rid = str(ch0.get("challenge_id") or f"CTF-{raw_id}")
+
+    proposer_label = "CTF-01 (Challenge-Triage)"
+    for _t in cdb["tasks"]:
+        _sid = str(_t.get("specialist_id") or "").strip()
+        if _sid and not _sid.upper().startswith(("AG-12", "CTF-11")):
+            _sname = CTF_SPECIALISTS.get(_sid, {}).get("name") or str(_t.get("specialist_name") or _sid)
+            proposer_label = f"{_sid} ({_sname})"
+            break
+    ev_by_cid: dict[str, list[str]] = {}
+    for _ev in cdb["evidence"]:
+        _ecid = str(_ev.get("challenge_id") or "")
+        _eid = str(_ev.get("evidence_id") or "").strip()
+        if _ecid and _eid:
+            ev_by_cid.setdefault(_ecid, []).append(_eid)
+
+    findings: list[dict[str, Any]] = []
+    verification_records: list[dict[str, Any]] = []
+    for fc in cdb["flag_candidates"]:
+        _fc_id = str(fc.get("candidate_id") or "")
+        _fc_cid = str(fc.get("challenge_id") or eff_rid)
+        _fc_st = str(fc.get("validation_status") or "CANDIDATE").upper()
+        _is_valid = _fc_st in ("VALID", "SOLVED_VERIFIED", "CONFIRMED")
+        _ep = str(fc.get("source_location") or target_url)
+        _sev = "HIGH" if _is_valid else "INFO"
+        _desc = str(fc.get("validation_reason") or ("Confirmed VALID against blind SHA-256 flag oracle." if _is_valid else "Flag candidate awaiting validation."))
+        _repro = f"Discovery method: {fc.get('discovery_method') or 'ctf_analysis'} | Source: {_ep}"
+        _ev_refs = list(ev_by_cid.get(_fc_cid) or ([f"CTFEV-{_fc_id}"] if _fc_id else []))
+        _ver_agent = "AG-12 (CTF Blind Flag Oracle)"
+        findings.append({
+            "finding_id": _fc_id,
+            "id": _fc_id,
+            "project_id": eff_pid,
+            "run_id": eff_rid,
+            "title": f"Flag [{_fc_st}] {fc['masked_flag']}",
+            "severity": _sev,
             "cwe": "CTF-FLAG",
-            "endpoint": str(fc.get("source_location") or target_url),
-            "status": "independently_verified" if str(fc.get("validation_status")).upper() == "VALID" else "awaiting_verification",
-            "verification_state": str(fc.get("validation_status") or "CANDIDATE"),
-            "discovered_by_agent": "CTF-11" if str(fc.get("validation_status")).upper() == "VALID" else "CTF-01",
-        }
-        for fc in cdb["flag_candidates"]
-    ]
+            "endpoint": _ep,
+            "agent_name": proposer_label,
+            "discovered_by_agent": "CTF-11" if _is_valid else "CTF-01",
+            "description": _desc,
+            "poc_description": _repro,
+            "reproduction_steps": _repro,
+            "evidence_ref": _ev_refs[0] if _ev_refs else "",
+            "evidence_references": _ev_refs,
+            "evidence": f"Masked Flag: {fc['masked_flag']} | {_desc}",
+            "classification": "Confirmed" if _is_valid else "Not_Verified",
+            "status": "independently_verified" if _is_valid else "awaiting_verification",
+            "verification_state": "CONFIRMED" if _is_valid else _fc_st,
+            "raw": {
+                "id": _fc_id,
+                "finding_id": _fc_id,
+                "title": f"Flag [{_fc_st}] {fc['masked_flag']}",
+                "severity": _sev,
+                "cwe": "CTF-FLAG",
+                "endpoint": _ep,
+                "agent_name": proposer_label,
+                "description": _desc,
+                "poc_description": _repro,
+                "evidence": f"Masked Flag: {fc['masked_flag']} | {_desc}",
+                "evidence_references": _ev_refs,
+            },
+        })
+        if _is_valid:
+            _seal = compute_finding_seal({
+                "finding_id": _fc_id,
+                "endpoint": _ep,
+                "cwe": "CTF-FLAG",
+                "severity": _sev.lower(),
+                "verification_state": "CONFIRMED",
+                "evidence_references": _ev_refs,
+                "verified_by": _ver_agent,
+            })
+            verification_records.append({
+                "verification_id": f"VR-{_fc_id}",
+                "project_id": eff_pid,
+                "run_id": eff_rid,
+                "target_type": "finding",
+                "target_id": _fc_id,
+                "endpoint": _ep,
+                "original_agent": proposer_label,
+                "verifier_agent": _ver_agent,
+                "verdict": "ACCEPTED",
+                "resulting_state": "CONFIRMED",
+                "reproduced": True,
+                "independent_verified": True,
+                "independent_evidence_refs": _ev_refs,
+                "observed_behavior": _desc,
+                "seal_sha256": _seal,
+                "created_at": str(fc.get("created_at") or ch0.get("completed_at") or ""),
+            })
     spec_counts: Counter = Counter(str(t.get("specialist_id") or "") for t in cdb["tasks"])
     native_agents = [
         {
@@ -550,8 +631,8 @@ def load_ctf_project_context_for_telemetry(ctf_project_id: str) -> dict[str, Any
     ]
     return {
         "available": bool(cdb["db_path"]),
-        "project_id": f"CTF:{raw_id}" if cdb["db_path"] else "",
-        "run_id": str(ch0.get("challenge_id") or f"CTF-{raw_id}"),
+        "project_id": eff_pid,
+        "run_id": eff_rid,
         "project_dir": None,
         "target_url": target_url,
         "run_status": run_status,
@@ -568,7 +649,7 @@ def load_ctf_project_context_for_telemetry(ctf_project_id: str) -> dict[str, Any
             for c in cdb["challenges"][:15]
         ],
         "findings": findings,
-        "verification_records": [],
+        "verification_records": verification_records,
         "attack_chains": [],
         "tasks": cdb["tasks"],
         "dynamic_tool_executions": cdb["tool_executions"],

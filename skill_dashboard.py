@@ -1837,6 +1837,50 @@ def api_list_findings(
     except Exception:
         store = None
     if store is None:
+        if str(project_id or "").strip().startswith("CTF:"):
+            from nexus.visual_brain_telemetry import build_findings_view
+            fv_ctf = build_findings_view(str(project_id).strip(), limit=1000)
+            ctf_rows = []
+            for f in (fv_ctf.get("findings") or []):
+                is_v = bool(f.get("independent_verified"))
+                lbl = "Confirmed" if is_v else ("False Positive" if str(f.get("verification_state_8")) == "false_positive" else "Not_Verified")
+                ctf_rows.append({
+                    "id": str(f.get("finding_id") or ""),
+                    "finding_id": str(f.get("finding_id") or ""),
+                    "title": str(f.get("title") or ""),
+                    "severity": str(f.get("severity") or "info").lower(),
+                    "cwe": str(f.get("cwe") or "CTF-FLAG"),
+                    "endpoint": str(f.get("endpoint") or ""),
+                    "affected_url": str(f.get("endpoint") or ""),
+                    "validation_status": lbl,
+                    "classification": lbl,
+                    "verification_state_8": str(f.get("verification_state_8") or ("verified" if is_v else "not_verified")),
+                    "independent_verified": is_v,
+                    "verified_by": str(f.get("verified_by") or ""),
+                    "description": str(f.get("description") or ""),
+                    "poc_description": str(f.get("reproduction") or ""),
+                    "evidence": str(f.get("evidence_full") or f.get("evidence_preview") or ""),
+                    "agent_name": str(f.get("original_agent") or ""),
+                })
+            conf_cnt = sum(1 for r in ctf_rows if r["independent_verified"])
+            fp_cnt = sum(1 for r in ctf_rows if r["validation_status"] == "False Positive")
+            return {
+                "project_id": str(fv_ctf.get("project_id") or project_id),
+                "root_domain": str(project_id).strip(),
+                "summary": {
+                    "total": len(ctf_rows),
+                    "confirmed": conf_cnt,
+                    "likely": 0,
+                    "unverified": max(0, len(ctf_rows) - conf_cnt - fp_cnt),
+                    "not_confirmed": max(0, len(ctf_rows) - conf_cnt - fp_cnt),
+                    "inconclusive": 0,
+                    "false_positive": fp_cnt,
+                    "verification_states_8_counts": dict(fv_ctf.get("verification_states_8_counts") or {}),
+                },
+                "facets": {"root_domains": [], "subdomains": [], "severities": ["high", "info"], "validation_states": ["Confirmed", "Not_Verified"], "methodologies": []},
+                "findings": ctf_rows if include_false_positives else [r for r in ctf_rows if r["validation_status"] != "False Positive"],
+                "false_positives": [r for r in ctf_rows if r["validation_status"] == "False Positive"],
+            }
         return {
             "project_id": "",
             "root_domain": "",
@@ -2742,17 +2786,39 @@ def api_get_attack_chains(project_id: str = "") -> dict[str, Any]:
 
 
 @app.get("/api/finding-accuracy")
-def api_get_finding_accuracy(project_id: str = "") -> dict[str, Any]:
+def api_get_finding_accuracy(project_id: str = "", findings_limit: int = 200) -> dict[str, Any]:
     """Phase 3 Finding Accuracy & Independent Verification dashboard endpoint."""
     from nexus.finding_accuracy import IndependentVerificationGuard
+    eff_lim = max(0, min(2000, int(findings_limit)))
     try:
         store = _resolve_active_store(project_id)
     except Exception:
         store = None
     if store is None:
+        if str(project_id or "").strip().startswith("CTF:"):
+            from nexus.visual_brain_telemetry import build_findings_view
+            fv_ctf = build_findings_view(str(project_id).strip(), limit=1000)
+            tot_c = int(fv_ctf.get("total") or 0)
+            ver_c = int(fv_ctf.get("independently_verified") or 0)
+            rej_c = int(fv_ctf.get("independently_rejected") or 0)
+            return {
+                "available": True,
+                "project_id": str(fv_ctf.get("project_id") or project_id),
+                "run_id": str(fv_ctf.get("run_id") or ""),
+                "total_unique_findings": tot_c,
+                "total_findings": tot_c,
+                "confirmed_findings": ver_c,
+                "rejected_findings": rej_c,
+                "findings_independently_verified": ver_c,
+                "false_positive_rate": round(rej_c / max(1, ver_c + rej_c), 4) if (ver_c + rej_c) else 0.0,
+                "verification_states_8_counts": dict(fv_ctf.get("verification_states_8_counts") or {}),
+                "review_completeness_summary": dict(fv_ctf.get("review_completeness_summary") or {}),
+                "session_review_status": dict(fv_ctf.get("session_review_status") or {}),
+                "findings": list(fv_ctf.get("findings") or [])[:eff_lim],
+            }
         return {"available": False, "total_unique_findings": 0, "confirmed_findings": 0, "rejected_findings": 0, "false_positive_rate": 0.0}
     rid = store.get_active_run_id() if hasattr(store, "get_active_run_id") else ""
-    snap = IndependentVerificationGuard(store, run_id=rid).get_accuracy_snapshot()
+    snap = IndependentVerificationGuard(store, run_id=rid).get_accuracy_snapshot(findings_limit=eff_lim)
     snap["available"] = True
     return snap
 
@@ -3680,6 +3746,36 @@ def api_get_verification_diagnostics(project_id: str = "", run_id: str = "") -> 
         "unknown_or_missing_review_info": 0,
     }
     store = _resolve_active_store(project_id)
+    if (store is None or not hasattr(store, "project_dir") or not (Path(store.project_dir) / "state.db").is_file()) and str(project_id or "").strip().startswith("CTF:"):
+        from nexus.visual_brain_telemetry import build_findings_view
+        fv_ctf = build_findings_view(str(project_id).strip(), limit=1000)
+        tot_c = int(fv_ctf.get("total") or 0)
+        ver_c = int(fv_ctf.get("independently_verified") or 0)
+        rej_c = int(fv_ctf.get("independently_rejected") or 0)
+        return {
+            "available": True,
+            "schema_version": "4.8.5",
+            "project_id": str(fv_ctf.get("project_id") or project_id),
+            "run_id": str(fv_ctf.get("run_id") or ""),
+            "run_status": "completed",
+            "is_live_running": bool(fv_ctf.get("is_live_running")),
+            "raw_findings_count": int(fv_ctf.get("raw_findings_count") or tot_c),
+            "duplicate_findings_suppressed": int(fv_ctf.get("duplicate_findings_suppressed") or 0),
+            "verification_diagnostics_11": dict(fv_ctf.get("verification_diagnostics_11") or {
+                **empty_diag_11,
+                "total_unique_findings": tot_c,
+                "findings_with_independent_review_records": ver_c + rej_c,
+                "findings_without_independent_review_records": max(0, tot_c - ver_c - rej_c),
+                "accepted_independent_verdicts": ver_c,
+                "rejected_independent_verdicts": rej_c,
+            }),
+            "review_states_10": dict(fv_ctf.get("review_states_10") or empty_states_10),
+            "verification_states_8_counts": dict(fv_ctf.get("verification_states_8_counts") or {}),
+            "review_completeness_summary": dict(fv_ctf.get("review_completeness_summary") or {}),
+            "session_review_status": dict(fv_ctf.get("session_review_status") or {}),
+            "unverified_reasons_summary": dict(fv_ctf.get("unverified_reasons_summary") or {}),
+            "findings": list(fv_ctf.get("findings") or []),
+        }
     if store is None or not hasattr(store, "project_dir") or not (Path(store.project_dir) / "state.db").is_file():
         from nexus.finding_accuracy import (
             build_review_completeness_summary,

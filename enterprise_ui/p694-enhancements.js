@@ -64,9 +64,26 @@
     } catch (_) { return fb; }
   }
 
-  async function _apiGet(url) {
+  function _isAbortErr(err) {
+    return Boolean(err && (err.name === "AbortError" || err.code === 20 || /aborted/i.test(String(err.message || ""))));
+  }
+
+  function _nonAbort(fallback) {
+    return (err) => {
+      if (_isAbortErr(err)) throw err;
+      return typeof fallback === "function" ? fallback(err) : fallback;
+    };
+  }
+
+  function _isStaleCtx(ctx) {
+    return Boolean(ctx && ctx.renderToken !== undefined && ctx.state && ctx.renderToken !== ctx.state.renderToken);
+  }
+
+  async function _apiGet(url, signal) {
     const hdrs = (global.StrixAuth && global.StrixAuth.buildHeaders) ? global.StrixAuth.buildHeaders({}, false) : {};
-    const r = await fetch(url, { headers: hdrs });
+    const fetchOpts = { headers: hdrs };
+    if (signal) fetchOpts.signal = signal;
+    const r = await fetch(url, fetchOpts);
     if (!r.ok) {
       let msg = `HTTP ${r.status}`;
       try { const j = await r.json(); if (j && j.detail) msg = String(j.detail); } catch (_) {}
@@ -290,14 +307,17 @@
   // =========================================================================
   async function renderKnowledgeBaseP694(container, ctx) {
     _disposeCharts();
+    const sig = ctx && ctx.signal;
     container.innerHTML = `<div class="state-box"><h4>Loading Unified Knowledge Base Inventory...</h4><p>Reading 16 curated SQLite stores (?mode=ro) and skill catalog.</p></div>`;
     let kbInv = null, ov = null;
     try {
       [kbInv, ov] = await Promise.all([
-        _apiGet("/api/observability/p69/knowledge"),
-        _apiGet("/api/overview").catch(() => ({})),
+        _apiGet("/api/observability/p69/knowledge", sig),
+        _apiGet("/api/overview", sig).catch(_nonAbort(() => ({}))),
       ]);
+      if (_isStaleCtx(ctx)) return;
     } catch (err) {
+      if (_isAbortErr(err) || _isStaleCtx(ctx)) return;
       container.innerHTML = `<div class="state-box" role="alert"><h4>Knowledge Base Unavailable</h4><p>${_esc(err.message)}</p><button type="button" class="btn btn-sm" id="kb-retry-btn">Retry</button></div>`;
       const rb = document.getElementById("kb-retry-btn");
       if (rb) rb.addEventListener("click", () => renderKnowledgeBaseP694(container, ctx));
@@ -563,17 +583,21 @@
   // =========================================================================
   // 3. MODEL ROUTER TELEMETRY TRANSFORMATION (Section 14)
   // =========================================================================
-  async function renderModelRouterP694(container) {
+  async function renderModelRouterP694(container, ctx) {
     _disposeCharts();
+    const sig = ctx && ctx.signal;
     container.innerHTML = `<div class="state-box"><h4>Loading Model Router Telemetry...</h4><p>Reading strictly recorded provider slot states and token accounting.</p></div>`;
     let p69R = null, liveR = null, tokR = null;
     try {
       [p69R, liveR, tokR] = await Promise.all([
-        _apiGet("/api/observability/p69/router").catch(() => null),
-        _apiGet("/api/ui/router-status").catch(() => null),
-        _apiGet("/api/ui/tokens-live").catch(() => null),
+        _apiGet("/api/observability/p69/router", sig).catch(_nonAbort(null)),
+        _apiGet("/api/ui/router-status", sig).catch(_nonAbort(null)),
+        _apiGet("/api/ui/tokens-live", sig).catch(_nonAbort(null)),
       ]);
-    } catch (_) {}
+      if (_isStaleCtx(ctx)) return;
+    } catch (err) {
+      if (_isAbortErr(err) || _isStaleCtx(ctx)) return;
+    }
 
     const online = Boolean((p69R && p69R.online) || (liveR && liveR.online));
     const slots = (liveR && Array.isArray(liveR.queue)) ? liveR.queue
@@ -777,18 +801,21 @@
   async function renderGovernanceP694(container, ctx) {
     _disposeCharts();
     const pid = (ctx && ctx.projectId) || "";
+    const sig = ctx && ctx.signal;
     container.innerHTML = `<div class="state-box"><h4>Loading Enterprise Governance...</h4><p>Verifying Ed25519 signatures, 7-framework mappings, RBAC matrix, and dual audit ledgers.</p></div>`;
 
     let ov = null, comp = null, rbac = null, aud = null;
     try {
       const q = pid ? `?project_id=${encodeURIComponent(pid)}` : "";
       [ov, comp, rbac, aud] = await Promise.all([
-        _apiGet(`/api/enterprise/p65/overview${q}`),
-        _apiGet(`/api/enterprise/p65/compliance-risk${q}${q ? "&" : "?"}limit=100`).catch(() => ({})),
-        _apiGet("/api/enterprise/p65/rbac").catch(() => ({})),
-        _apiGet(`/api/enterprise/p65/audit-events?limit=50`).catch(() => ({})),
+        _apiGet(`/api/enterprise/p65/overview${q}`, sig),
+        _apiGet(`/api/enterprise/p65/compliance-risk${q}${q ? "&" : "?"}limit=100`, sig).catch(_nonAbort(() => ({}))),
+        _apiGet("/api/enterprise/p65/rbac", sig).catch(_nonAbort(() => ({}))),
+        _apiGet(`/api/enterprise/p65/audit-events?limit=50`, sig).catch(_nonAbort(() => ({}))),
       ]);
+      if (_isStaleCtx(ctx)) return;
     } catch (err) {
+      if (_isAbortErr(err) || _isStaleCtx(ctx)) return;
       container.innerHTML = `<div class="state-box" role="alert"><h4>Enterprise Governance Unavailable</h4><p>${_esc(err.message)}</p><button type="button" class="btn btn-sm" id="gov-retry-btn">Retry</button></div>`;
       const rb = document.getElementById("gov-retry-btn");
       if (rb) rb.addEventListener("click", () => renderGovernanceP694(container, ctx));
@@ -1028,16 +1055,19 @@
   // =========================================================================
   // 5. SYSTEM RESOURCES TRANSFORMATION (Section 16 — HOST VS PROCESS)
   // =========================================================================
-  async function renderSystemResourcesP694(container) {
+  async function renderSystemResourcesP694(container, ctx) {
     _disposeCharts();
+    const sig = ctx && ctx.signal;
     container.innerHTML = `<div class="state-box"><h4>Reading Host &amp; STRIX Process Telemetry...</h4><p>Direct /proc + cgroup v2 inspection (zero subprocess spawns).</p></div>`;
     let det = null;
     try {
-      det = await _apiGet("/api/p610/resources/detailed");
+      det = await _apiGet("/api/p610/resources/detailed", sig);
+      if (_isStaleCtx(ctx)) return;
     } catch (err) {
+      if (_isAbortErr(err) || _isStaleCtx(ctx)) return;
       container.innerHTML = `<div class="state-box" role="alert"><h4>System Resources Unavailable</h4><p>${_esc(err.message)}</p><button type="button" class="btn btn-sm" id="res-retry-btn">Retry</button></div>`;
       const rb = document.getElementById("res-retry-btn");
-      if (rb) rb.addEventListener("click", () => renderSystemResourcesP694(container));
+      if (rb) rb.addEventListener("click", () => renderSystemResourcesP694(container, ctx));
       return;
     }
 
@@ -1241,7 +1271,8 @@
       host.innerHTML = `<div class="muted-xs" role="status" aria-live="polite">Loading activity timeline...</div>`;
       try {
         const url = `/api/p610/activity/timeline?project_id=${encodeURIComponent(pid)}&page=${curPage}&limit=25&category=${encodeURIComponent(curCat)}&q=${encodeURIComponent(curQ)}`;
-        const data = await _apiGet(url);
+        const data = await _apiGet(url, ctx && ctx.signal);
+        if (_isStaleCtx(ctx) || !document.body.contains(host)) return;
         const chipsEl = document.getElementById("act-cat-chips");
         if (chipsEl) {
           const cats = data.categories || {};

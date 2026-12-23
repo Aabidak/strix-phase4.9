@@ -15,6 +15,7 @@
     workspace: "enterprise-soc",
     trendMode: "weekly",
     tokenRange: "session",
+    tokenRangeUserSelected: false,
     overview: null,
     tokens: null,
     routerStatus: null,
@@ -56,6 +57,7 @@
     refreshTick: 0,
     forceNextFetch: false,
     bgRefreshBusy: false,
+    fgRenderBusy: false,
     lastLiveRefreshAt: 0,
     ovRiskMode: "verified",
     ovFindingStatus: "all",
@@ -450,6 +452,17 @@
     })();
     state.inFlightGets.set(fetchUrl, { promise, signal });
     return promise;
+  }
+
+  function _isAbortErr(err) {
+    return Boolean(err && (err.name === "AbortError" || err.code === 20 || /aborted/i.test(String(err.message || ""))));
+  }
+
+  function _nonAbort(fallback) {
+    return (err) => {
+      if (_isAbortErr(err)) throw err;
+      return typeof fallback === "function" ? fallback(err) : fallback;
+    };
   }
 
   function invalidateCache(prefix = "") {
@@ -2094,7 +2107,7 @@
     } else if (window.StrixDocsStudio && window.StrixDocsStudio.ensureEcharts) {
       await window.StrixDocsStudio.ensureEcharts().catch(() => {});
     }
-    await _ensureLazyScript("/enterprise-ui/p694-enhancements.js?v=7.0.0");
+    await _ensureLazyScript("/enterprise-ui/p694-enhancements.js?v=1.0.5");
   }
   async function _strixLoadP610() {
     _ensureLazyCss("/enterprise-ui/p610-visual-intel.css?v=7.0.0");
@@ -2128,7 +2141,7 @@
   window._strixLoadP610 = _strixLoadP610;
   window._strixLoadV8 = _strixLoadV8;
 
-  async function renderArchitectureGraph() {
+  async function renderArchitectureGraph(myToken) {
     const stack = document.querySelector(".main-stage-stack");
     const layer = $("brain-persistent-layer");
     const pc = $("page-container");
@@ -2137,11 +2150,13 @@
     if (pc) { pc.removeAttribute("aria-hidden"); pc.inert = false; }
     if (!window.StrixVisualBrainStudio) {
       await _ensureLazyScript("/enterprise-ui/visual-brain-studio.js?v=8.2.1-obs").catch(() => {});
+      if (myToken !== undefined && myToken !== state.renderToken) return;
     }
     if (window.StrixVisualBrainStudio && window.StrixVisualBrainStudio.render) {
       await window.StrixVisualBrainStudio.render({
         projectId: state.projectId,
         subTab: state.subTab,
+        renderToken: myToken,
         apiGet,
         navigate,
         toast,
@@ -2192,16 +2207,18 @@
     }
   }
 
-  async function renderEventTimelineRoute() {
+  async function renderEventTimelineRoute(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     try {
       await _strixLoadP694();
+      if (myToken !== undefined && myToken !== state.renderToken) return;
       if (window.StrixP694Enhancements && window.StrixP694Enhancements.renderActivityTimelineP694) {
-        await window.StrixP694Enhancements.renderActivityTimelineP694(container, { projectId: state.projectId });
+        await window.StrixP694Enhancements.renderActivityTimelineP694(container, { projectId: state.projectId, renderToken: myToken, state, signal: state.pageAbort && state.pageAbort.signal });
         return;
       }
-    } catch (_) {}
+    } catch (err) { if (_isAbortErr(err) || (myToken !== undefined && myToken !== state.renderToken)) return; }
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     if (window.StrixObservabilityViews && window.StrixObservabilityViews.renderEventTimelinePage) {
       await window.StrixObservabilityViews.renderEventTimelinePage({
         projectId: state.projectId,
@@ -2213,16 +2230,18 @@
     }
   }
 
-  async function renderResourcesRoute() {
+  async function renderResourcesRoute(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     try {
       await _strixLoadP694();
+      if (myToken !== undefined && myToken !== state.renderToken) return;
       if (window.StrixP694Enhancements && window.StrixP694Enhancements.renderSystemResourcesP694) {
-        await window.StrixP694Enhancements.renderSystemResourcesP694(container);
+        await window.StrixP694Enhancements.renderSystemResourcesP694(container, { renderToken: myToken, state, signal: state.pageAbort && state.pageAbort.signal });
         return;
       }
-    } catch (_) {}
+    } catch (err) { if (_isAbortErr(err) || (myToken !== undefined && myToken !== state.renderToken)) return; }
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     if (window.StrixObservabilityViews && window.StrixObservabilityViews.renderResourcesPage) {
       await window.StrixObservabilityViews.renderResourcesPage({
         projectId: state.projectId,
@@ -2233,25 +2252,38 @@
     }
   }
 
-  async function renderTrafficPage() {
+  async function renderTrafficPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     await _strixLoadP610();
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     if (window.StrixP610VisualIntel && window.StrixP610VisualIntel.renderTrafficInspectorP610) {
       await window.StrixP610VisualIntel.renderTrafficInspectorP610(container, { projectId: state.projectId, embedded: false });
     }
   }
 
   // ------------------------- PAGE 3: LIVE TOKEN USAGE (DEDICATED FIRST-CLASS PAGE) -------------------------
-  async function renderTokensPage() {
+  async function renderTokensPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     let data;
     try {
       data = await apiGet(`/api/ui/tokens-live?time_range=${encodeURIComponent(state.tokenRange)}`);
+      if (myToken !== undefined && myToken !== state.renderToken) return;
+      if (
+        state.tokenRange === "session"
+        && !state.tokenRangeUserSelected
+        && data
+        && !data.has_active_session_tokens
+        && Number(data.historical_total_tokens || 0) > 0
+      ) {
+        state.tokenRange = "all";
+        data = await apiGet("/api/ui/tokens-live?time_range=all");
+        if (myToken !== undefined && myToken !== state.renderToken) return;
+      }
       state.tokens = data;
     } catch (err) {
-      if (err && err.name === "AbortError") return;
+      if (_isAbortErr(err) || (myToken !== undefined && myToken !== state.renderToken)) return;
       container.innerHTML = `<div class="state-box"><h4>Live Token Telemetry Unavailable</h4><p>${esc(err.message)}</p></div>`;
       return;
     }
@@ -2423,8 +2455,9 @@
 
     container.querySelectorAll("[data-tok-range]").forEach((b) => {
       b.onclick = () => {
+        state.tokenRangeUserSelected = true;
         state.tokenRange = b.getAttribute("data-tok-range");
-        renderTokensPage();
+        renderPage();
       };
     });
     $("btn-tok-refresh").onclick = () => { invalidateCache("/api/ui/tokens-live"); renderPage({ silent: true, force: true }); };
@@ -2435,10 +2468,11 @@
   }
 
   // ------------------------- PAGE 4: ASSESSMENTS -------------------------
-  async function renderAssessmentsPage() {
+  async function renderAssessmentsPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const data = await apiGet("/api/ui/assessments");
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const projects = data.projects || [];
     const selPid = state.selectedAssessmentId || state.projectId || (projects[0] && projects[0].project_id) || "";
     const activeProj = projects.find((p) => p.project_id === selPid) || projects[0] || null;
@@ -2567,13 +2601,14 @@
   }
 
   // ------------------------- PAGE 5: FINDINGS -------------------------
-  async function renderFindingsPage() {
+  async function renderFindingsPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const [d, fLegacy] = await Promise.all([
       apiGet(`/api/brain/findings?project_id=${encodeURIComponent(state.projectId)}`),
-      apiGet(`/api/findings?project_id=${encodeURIComponent(state.projectId)}&include_false_positives=true`).catch(() => ({ facets: {}, summary: {} })),
+      apiGet(`/api/findings?project_id=${encodeURIComponent(state.projectId)}&include_false_positives=true`).catch(_nonAbort(() => ({ facets: {}, summary: {} }))),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const raw = d.findings || [];
     const facets = fLegacy.facets || {};
     const legacyById = new Map();
@@ -2987,17 +3022,18 @@
   }
 
   // ------------------------- PAGE 6: ASSETS & SURFACE -------------------------
-  async function renderAssetsPage() {
+  async function renderAssetsPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const [cov, eps, subs, authMeta, subPolData, actScope] = await Promise.all([
       apiGet(`/api/brain/coverage-assurance?project_id=${encodeURIComponent(state.projectId)}`),
-      apiGet(`/api/endpoint-inventory?project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({ endpoints: [] })),
-      apiGet(`/api/subdomains?project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({ subdomains: [], summary: {} })),
-      apiGet(`/api/target-authority?project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({ available: false })),
-      apiGet(`/api/subdomain-scope?project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({ subdomain_scope_policy: {} })),
-      apiGet(`/api/scope/active?project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({ available: false })),
+      apiGet(`/api/endpoint-inventory?project_id=${encodeURIComponent(state.projectId)}`).catch(_nonAbort(() => ({ endpoints: [] }))),
+      apiGet(`/api/subdomains?project_id=${encodeURIComponent(state.projectId)}`).catch(_nonAbort(() => ({ subdomains: [], summary: {} }))),
+      apiGet(`/api/target-authority?project_id=${encodeURIComponent(state.projectId)}`).catch(_nonAbort(() => ({ available: false }))),
+      apiGet(`/api/subdomain-scope?project_id=${encodeURIComponent(state.projectId)}`).catch(_nonAbort(() => ({ subdomain_scope_policy: {} }))),
+      apiGet(`/api/scope/active?project_id=${encodeURIComponent(state.projectId)}`).catch(_nonAbort(() => ({ available: false }))),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const da = cov.discovered_assets || {};
     const assets = da.assets || [];
     const queue = da.operator_review_queue || [];
@@ -3302,14 +3338,15 @@
   }
 
   // ------------------------- PAGE 7: AG-12 VERIFICATION -------------------------
-  async function renderAg12Page() {
+  async function renderAg12Page(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const [fa, diag, bf] = await Promise.all([
-      apiGet(`/api/finding-accuracy?project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({})),
-      apiGet(`/api/verification-diagnostics?project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({})),
-      apiGet(`/api/brain/findings?project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({ findings: [] })),
+      apiGet(`/api/finding-accuracy?project_id=${encodeURIComponent(state.projectId)}&findings_limit=0`).catch(_nonAbort(() => ({}))),
+      apiGet(`/api/verification-diagnostics?project_id=${encodeURIComponent(state.projectId)}`).catch(_nonAbort(() => ({}))),
+      apiGet(`/api/brain/findings?project_id=${encodeURIComponent(state.projectId)}`).catch(_nonAbort(() => ({ findings: [] }))),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const unverifiedQueue = (bf.findings || []).filter((f) => {
       const vs = String(f.verification_lifecycle_state || f.verification_state || "").toLowerCase();
       return !f.independent_verified && vs !== "independently_rejected" && String(f.classification || "").toLowerCase() !== "false positive";
@@ -3515,16 +3552,19 @@
   }
 
   // ------------------------- PAGE 8: EVIDENCE ASSURANCE CENTER (PHASE 6.7) -------------------------
-  async function renderEvidencePage() {
+  async function renderEvidencePage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     if (!window.StrixEvidenceAssurance) {
       await _ensureLazyScript("/enterprise-ui/evidence-assurance.js?v=7.0.0").catch(() => {});
+      if (myToken !== undefined && myToken !== state.renderToken) return;
     }
     if (window.StrixEvidenceAssurance && typeof window.StrixEvidenceAssurance.render === "function") {
       try {
         await window.StrixEvidenceAssurance.render(container, {
           projectId: state.projectId,
+          renderToken: myToken,
+          state,
           apiGet,
           apiPost,
           redactTarget,
@@ -3533,13 +3573,13 @@
         });
         return;
       } catch (err) {
-        if (state.route !== "evidence") return;
+        if (_isAbortErr(err) || (myToken !== undefined && myToken !== state.renderToken) || state.route !== "evidence") return;
         console.warn("[STRIX] Evidence Assurance Center fallback to legacy explorer:", err);
       }
     }
-    if (state.route !== "evidence") return;
+    if ((myToken !== undefined && myToken !== state.renderToken) || state.route !== "evidence") return;
     const data = await apiGet(`/api/ui/evidence?project_id=${encodeURIComponent(state.projectId)}`);
-    if (state.route !== "evidence") return;
+    if ((myToken !== undefined && myToken !== state.renderToken) || state.route !== "evidence") return;
     const items = data.items || [];
     container.innerHTML = `
       <div class="page-header">
@@ -3579,14 +3619,15 @@
   }
 
   // ------------------------- PAGE 9: AGENTS & TASKS -------------------------
-  async function renderAgentsPage() {
+  async function renderAgentsPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const [ag, tk, hier] = await Promise.all([
       apiGet(`/api/brain/agents?project_id=${encodeURIComponent(state.projectId)}`),
       apiGet(`/api/brain/tasks?project_id=${encodeURIComponent(state.projectId)}`),
-      apiGet(`/api/agent-hierarchy?project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({ hierarchy_nodes: [], team_leads: [], limits: {} })),
+      apiGet(`/api/agent-hierarchy?project_id=${encodeURIComponent(state.projectId)}`).catch(_nonAbort(() => ({ hierarchy_nodes: [], team_leads: [], limits: {} }))),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const agents = ag.agents || [];
     const liveSess = ag.live_session_agents || [];
     const comms = ag.communications || [];
@@ -3841,18 +3882,19 @@
   }
 
   // ------------------------- PAGE 10: DECISIONS & REASONING -------------------------
-  async function renderDecisionsPage() {
+  async function renderDecisionsPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const tab = state.decisionsTab || "decisions";
     const [dec, ch, disc, dynR, invData, p4Obs] = await Promise.all([
       apiGet(`/api/brain/decisions?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }),
-      apiGet(`/api/brain/attack-chains?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(() => ({ chains: [], total: 0 })),
-      tab === "discovery-intel" ? apiGet(`/api/discovery-intelligence?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(() => ({ hypotheses: [], domain_profile: {}, coverage_8state: {} })) : Promise.resolve({ hypotheses: [], domain_profile: {}, coverage_8state: {} }),
-      tab === "reasoning-engine" ? apiGet(`/api/dynamic-reasoning?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(() => ({})) : Promise.resolve({}),
-      tab === "deep-inv" ? apiGet(`/api/investigation?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(() => ({ metrics: {}, config: {}, chains: [], followup_tasks: [], subdomains: [] })) : Promise.resolve({ metrics: {}, config: {}, chains: [], followup_tasks: [], subdomains: [] }),
-      tab === "reasoning-engine" ? apiGet(`/api/phase4-observability?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(() => ({})) : Promise.resolve({}),
+      apiGet(`/api/brain/attack-chains?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(_nonAbort(() => ({ chains: [], total: 0 }))),
+      tab === "discovery-intel" ? apiGet(`/api/discovery-intelligence?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(_nonAbort(() => ({ hypotheses: [], domain_profile: {}, coverage_8state: {} }))) : Promise.resolve({ hypotheses: [], domain_profile: {}, coverage_8state: {} }),
+      tab === "reasoning-engine" ? apiGet(`/api/dynamic-reasoning?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(_nonAbort(() => ({}))) : Promise.resolve({}),
+      tab === "deep-inv" ? apiGet(`/api/investigation?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(_nonAbort(() => ({ metrics: {}, config: {}, chains: [], followup_tasks: [], subdomains: [] }))) : Promise.resolve({ metrics: {}, config: {}, chains: [], followup_tasks: [], subdomains: [] }),
+      tab === "reasoning-engine" ? apiGet(`/api/phase4-observability?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(_nonAbort(() => ({}))) : Promise.resolve({}),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const decisions = dec.decisions || [];
     const hyps = dec.hypotheses || [];
     const negs = dec.negative_knowledge || [];
@@ -4111,15 +4153,16 @@
   }
 
   // ------------------------- PAGE 11: METHODOLOGIES (RED TEAM CONTROL CENTER + COVERAGE) -------------------------
-  async function renderMethodologiesPage() {
+  async function renderMethodologiesPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const [mdata, cov, setRes, p5acc] = await Promise.all([
       apiGet(`/api/brain/methodologies?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }),
       apiGet(`/api/brain/coverage-assurance?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }),
-      apiGet(`/api/settings?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(() => ({ catalog: [], profiles: { last_used: {}, built_in: {}, custom: {} }, scheduler: {}, live: {} })),
-      apiGet("/api/phase5/accountability", { ttlMs: 60000 }).catch(() => ({})),
+      apiGet(`/api/settings?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(_nonAbort(() => ({ catalog: [], profiles: { last_used: {}, built_in: {}, custom: {} }, scheduler: {}, live: {} }))),
+      apiGet("/api/phase5/accountability", { ttlMs: 60000 }).catch(_nonAbort(() => ({}))),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const catCounts = setRes.catalog_counts || {};
     const mSum = p5acc.methodologies_summary || {};
     const coreMethCnt = catCounts.core ?? mSum.core_catalog ?? 180;
@@ -4646,16 +4689,17 @@
     }
   }
 
-  async function renderKnowledgePage() {
+  async function renderKnowledgePage(myToken) {
     _stopKbGraphLoop();
     const container = $("page-container");
     container.classList.remove("flush");
     const [ov, summary] = await Promise.all([
-      apiGet("/api/overview", { ttlMs: 60000 }).catch(() => ({ skills: [] })),
+      apiGet("/api/overview", { ttlMs: 60000 }).catch(_nonAbort(() => ({ skills: [] }))),
       state.overview
         ? Promise.resolve(state.overview)
-        : apiGet(`/api/ui/overview-summary?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 60000 }).catch(() => ({})),
+        : apiGet(`/api/ui/overview-summary?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 60000 }).catch(_nonAbort(() => ({}))),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const skills = ov.skills || [];
     const skParity = ov.skill_parity || ov.builtin_skill_inventory || {};
     const kbInv = (summary.platform_inventory && summary.platform_inventory.kb_breakdown) || {};
@@ -5275,17 +5319,18 @@
   }
 
   // ------------------------- PAGE 13: CTF BRAIN -------------------------
-  async function renderCtfPage() {
+  async function renderCtfPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const [st, chs, ctfTools, ctfKb, ctfOv, ctfInv] = await Promise.all([
-      apiGet("/api/ctf/status").catch(() => ({})),
-      apiGet("/api/ctf/challenges").catch(() => ({ challenges: [] })),
-      apiGet("/api/ctf/tools").catch(() => ({ tools: [] })),
-      apiGet("/api/ctf/knowledge?limit=40").catch(() => ({ lessons: [], edu_concepts: [] })),
-      apiGet("/api/ctf/overview").catch(() => ({ sessions: [], verification_totals: {} })),
-      apiGet("/api/ctf/inventory-reconciliation").catch(() => ({ mcp_policy: { mounted_servers: [] }, reconciliation: {} })),
+      apiGet("/api/ctf/status").catch(_nonAbort(() => ({}))),
+      apiGet("/api/ctf/challenges").catch(_nonAbort(() => ({ challenges: [] }))),
+      apiGet("/api/ctf/tools").catch(_nonAbort(() => ({ tools: [] }))),
+      apiGet("/api/ctf/knowledge?limit=40").catch(_nonAbort(() => ({ lessons: [], edu_concepts: [] }))),
+      apiGet("/api/ctf/overview").catch(_nonAbort(() => ({ sessions: [], verification_totals: {} }))),
+      apiGet("/api/ctf/inventory-reconciliation").catch(_nonAbort(() => ({ mcp_policy: { mounted_servers: [] }, reconciliation: {} }))),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const sm = st.summary || {};
     const ti = st.tool_inventory || {};
     const list = st.challenges || chs.challenges || [];
@@ -5514,7 +5559,7 @@
           const rp = `ctf_session/${sn}/${rf}`;
           const dlUrl = `/api/ui/reports/download?rel_path=${encodeURIComponent(rp)}`;
           if (!window.StrixMarkdownPreview) {
-            await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.4").catch(() => {});
+            await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.5").catch(() => {});
           }
           const p = await apiGet(`/api/ui/reports/preview?rel_path=${encodeURIComponent(rp)}`);
           const rawTxt = String(p.content || "");
@@ -5547,10 +5592,11 @@
   }
 
   // ------------------------- PAGE 14: MODEL ROUTER -------------------------
-  async function renderRouterPage() {
+  async function renderRouterPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const st = await apiGet("/api/ui/router-status");
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     state.routerStatus = st;
     if (!st.online) {
       container.innerHTML = `<div class="page-header"><h1 class="page-title">Model Router</h1></div><div class="state-box"><h4>Model Router Offline</h4><p>${esc(st.error)}</p></div>`;
@@ -5623,19 +5669,20 @@
   }
 
   // ------------------------- PAGE 15: TOOLS & MCP -------------------------
-  async function renderToolsPage() {
+  async function renderToolsPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const tab = state.toolsTab || "toolchain";
     const [th, mcp, p5acc, web100, cliEng, tiData, mobData] = await Promise.all([
-      apiGet("/api/tool-health", { ttlMs: 45000 }).catch(() => ({ tools: [], summary: {} })),
-      apiGet(`/api/brain/mcp?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(() => ({ servers: [], tools: [] })),
-      apiGet("/api/phase5/accountability", { ttlMs: 60000 }).catch(() => ({})),
-      tab === "web100" ? apiGet("/api/web-tools-100", { ttlMs: 60000 }).catch(() => ({ tools: [], summary: {} })) : Promise.resolve({ tools: [], summary: {} }),
-      tab === "cli-engine" ? apiGet(`/api/cli-tool-engine?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 60000 }).catch(() => ({ registry: [], summary: {} })) : Promise.resolve({ registry: [], summary: {} }),
-      tab === "tool-intel" ? apiGet(`/api/tool-intelligence?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 60000 }).catch(() => ({ tools: [], metrics: {}, categories: [] })) : Promise.resolve({ tools: [], metrics: {}, categories: [] }),
-      tab === "mobile300" ? apiGet("/api/mobile-300-ecosystem", { ttlMs: 60000 }).catch(() => ({ stats: {}, tools: [] })) : Promise.resolve({ stats: {}, tools: [] }),
+      apiGet("/api/tool-health", { ttlMs: 45000 }).catch(_nonAbort(() => ({ tools: [], summary: {} }))),
+      apiGet(`/api/brain/mcp?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 30000 }).catch(_nonAbort(() => ({ servers: [], tools: [] }))),
+      apiGet("/api/phase5/accountability", { ttlMs: 60000 }).catch(_nonAbort(() => ({}))),
+      tab === "web100" ? apiGet("/api/web-tools-100", { ttlMs: 60000 }).catch(_nonAbort(() => ({ tools: [], summary: {} }))) : Promise.resolve({ tools: [], summary: {} }),
+      tab === "cli-engine" ? apiGet(`/api/cli-tool-engine?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 60000 }).catch(_nonAbort(() => ({ registry: [], summary: {} }))) : Promise.resolve({ registry: [], summary: {} }),
+      tab === "tool-intel" ? apiGet(`/api/tool-intelligence?project_id=${encodeURIComponent(state.projectId)}`, { ttlMs: 60000 }).catch(_nonAbort(() => ({ tools: [], metrics: {}, categories: [] }))) : Promise.resolve({ tools: [], metrics: {}, categories: [] }),
+      tab === "mobile300" ? apiGet("/api/mobile-300-ecosystem", { ttlMs: 60000 }).catch(_nonAbort(() => ({ stats: {}, tools: [] }))) : Promise.resolve({ stats: {}, tools: [] }),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const adpSummary = p5acc.adapter_summary || {};
     const adpTotal = cliEng.adapter_schemas_count || adpSummary.total_adapters || 54;
     const schedImps = (adpSummary.scheduler_importers || []).length;
@@ -5854,16 +5901,17 @@
   }
 
   // ------------------------- PAGE 16: SYSTEM HEALTH -------------------------
-  async function renderHealthPage() {
+  async function renderHealthPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const obsUrl = state.forceNextFetch ? "/api/phase6/component-observability?force=true" : "/api/phase6/component-observability";
     const [hlth, obs, p6obs, p5acc] = await Promise.all([
       apiGet(`/api/brain/health?project_id=${encodeURIComponent(state.projectId)}`),
-      apiGet("/api/observability/status").catch(() => ({})),
-      apiGet(obsUrl).catch(() => ({ ok: false, components: [], summary: {} })),
-      apiGet("/api/phase5/accountability", { ttlMs: 60000 }).catch(() => ({})),
+      apiGet("/api/observability/status").catch(_nonAbort(() => ({}))),
+      apiGet(obsUrl).catch(_nonAbort(() => ({ ok: false, components: [], summary: {} }))),
+      apiGet("/api/phase5/accountability", { ttlMs: 60000 }).catch(_nonAbort(() => ({}))),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const mcInfo = p6obs.methodology_counts || p5acc.methodologies_summary || {};
     const skInfo = p6obs.skill_parity || p5acc.skill_parity || {};
     const adpInfo = p6obs.adapter_wiring || p5acc.adapter_summary || {};
@@ -6083,23 +6131,27 @@
   }
 
   // ------------------------- PAGE 17: DOCUMENTATION & REPORTS CENTER -------------------------
-  async function renderReportsPage() {
+  async function renderReportsPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     if (!window.StrixDocsStudio) {
-      await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.4").catch(() => {});
+      await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.5").catch(() => {});
+      if (myToken !== undefined && myToken !== state.renderToken) return;
     }
     if (window.StrixDocsStudio && typeof window.StrixDocsStudio.renderDocumentationCenter === "function") {
       try {
         await window.StrixDocsStudio.renderDocumentationCenter({
-          container, state, apiGet, apiPost, invalidateCache, esc, fmtTime, openDrawer, toast,
+          container, state, renderToken: myToken, apiGet, apiPost, invalidateCache, esc, fmtTime, openDrawer, toast,
         });
         return;
       } catch (err) {
+        if (_isAbortErr(err) || (myToken !== undefined && myToken !== state.renderToken)) return;
         console.error("StrixDocsStudio fallback:", err);
       }
     }
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const data = await apiGet(`/api/ui/reports?project_id=${encodeURIComponent(state.projectId)}`);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const reps = data.reports || [];
     container.innerHTML = `
       <div class="page-header">
@@ -6167,10 +6219,11 @@
   }
 
   // ------------------------- PAGE 18: AUDIT LOGS -------------------------
-  async function renderAuditPage() {
+  async function renderAuditPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const data = await apiGet("/api/ui/audit-logs?limit=250");
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const entries = data.entries || [];
     container.innerHTML = `
       <div class="page-header">
@@ -6210,17 +6263,18 @@
   }
 
   // ------------------------- PAGE 18B: ENTERPRISE GOVERNANCE (PHASE 6.5) -------------------------
-  async function renderGovernancePage() {
+  async function renderGovernancePage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const pid = encodeURIComponent(state.projectId || "");
     const [ov, comp, aud, rbac, prov] = await Promise.all([
-      apiGet(`/api/enterprise/p65/overview?project_id=${pid}`).catch(() => ({})),
-      apiGet(`/api/enterprise/p65/compliance-risk?project_id=${pid}&limit=100&offset=0`).catch(() => ({})),
-      apiGet(`/api/enterprise/p65/audit-events?project_id=${pid}&limit=100&offset=0`).catch(() => ({})),
-      apiGet(`/api/enterprise/p65/rbac`).catch(() => ({})),
-      apiGet(`/api/enterprise/p65/provenance`).catch(() => ({})),
+      apiGet(`/api/enterprise/p65/overview?project_id=${pid}`).catch(_nonAbort(() => ({}))),
+      apiGet(`/api/enterprise/p65/compliance-risk?project_id=${pid}&limit=100&offset=0`).catch(_nonAbort(() => ({}))),
+      apiGet(`/api/enterprise/p65/audit-events?project_id=${pid}&limit=100&offset=0`).catch(_nonAbort(() => ({}))),
+      apiGet(`/api/enterprise/p65/rbac`).catch(_nonAbort(() => ({}))),
+      apiGet(`/api/enterprise/p65/provenance`).catch(_nonAbort(() => ({}))),
     ]);
+    if (myToken !== undefined && myToken !== state.renderToken) return;
     const ex = ov.executive_summary || {};
     const compItems = comp.items || [];
     const audItems = aud.items || [];
@@ -6317,7 +6371,7 @@
   }
 
   // ------------------------- PAGE 19: SETTINGS (APPEARANCE + CONTROLS) -------------------------
-  async function renderSettingsPage() {
+  async function renderSettingsPage(myToken) {
     const container = $("page-container");
     container.classList.remove("flush");
     const activeTab = state.subTab || "appearance";
@@ -6328,11 +6382,12 @@
     let ctrlData = null;
     if (activeTab !== "appearance") {
       ctrlData = await Promise.all([
-        apiGet(`/api/readiness?project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({})),
-        apiGet("/api/approval-profiles").catch(() => ({ built_in: {}, custom: {}, active_profile: "strict_manual" })),
-        apiGet("/api/auth-profiles").catch(() => ({ profiles: {}, external_requirements: {} })),
-        apiGet(`/api/settings?compact=1&limit=0&project_id=${encodeURIComponent(state.projectId)}`).catch(() => ({ live: {}, scheduler: {} })),
+        apiGet(`/api/readiness?project_id=${encodeURIComponent(state.projectId)}`).catch(_nonAbort(() => ({}))),
+        apiGet("/api/approval-profiles").catch(_nonAbort(() => ({ built_in: {}, custom: {}, active_profile: "strict_manual" }))),
+        apiGet("/api/auth-profiles").catch(_nonAbort(() => ({ profiles: {}, external_requirements: {} }))),
+        apiGet(`/api/settings?compact=1&limit=0&project_id=${encodeURIComponent(state.projectId)}`).catch(_nonAbort(() => ({ live: {}, scheduler: {} }))),
       ]);
+      if (myToken !== undefined && myToken !== state.renderToken) return;
     }
 
     container.innerHTML = `
@@ -6882,17 +6937,19 @@
     tokens: renderTokensPage,
     assessments: renderAssessmentsPage,
     findings: renderFindingsPage,
-    assets: async () => {
+    assets: async (myToken) => {
       const container = $("page-container");
       container.classList.remove("flush");
       try {
         await _strixLoadP610();
+        if (myToken !== undefined && myToken !== state.renderToken) return;
         if (window.StrixP610VisualIntel && window.StrixP610VisualIntel.renderAssetInventoryP610) {
-          await window.StrixP610VisualIntel.renderAssetInventoryP610(container, { projectId: state.projectId });
+          await window.StrixP610VisualIntel.renderAssetInventoryP610(container, { projectId: state.projectId, renderToken: myToken, state });
           return;
         }
-      } catch (_) {}
-      return renderAssetsPage();
+      } catch (err) { if (_isAbortErr(err) || (myToken !== undefined && myToken !== state.renderToken)) return; }
+      if (myToken !== undefined && myToken !== state.renderToken) return;
+      return renderAssetsPage(myToken);
     },
     ag12: renderAg12Page,
     evidence: renderEvidencePage,
@@ -6900,30 +6957,34 @@
     agents: renderAgentsPage,
     decisions: renderDecisionsPage,
     methodologies: renderMethodologiesPage,
-    knowledge: async () => {
+    knowledge: async (myToken) => {
       const container = $("page-container");
       container.classList.remove("flush");
       try {
         await _strixLoadP694();
+        if (myToken !== undefined && myToken !== state.renderToken) return;
         if (window.StrixP694Enhancements && window.StrixP694Enhancements.renderKnowledgeBaseP694) {
-          await window.StrixP694Enhancements.renderKnowledgeBaseP694(container, { projectId: state.projectId });
+          await window.StrixP694Enhancements.renderKnowledgeBaseP694(container, { projectId: state.projectId, renderToken: myToken, state, signal: state.pageAbort && state.pageAbort.signal });
           return;
         }
-      } catch (_) {}
-      return renderKnowledgePage();
+      } catch (err) { if (_isAbortErr(err) || (myToken !== undefined && myToken !== state.renderToken)) return; }
+      if (myToken !== undefined && myToken !== state.renderToken) return;
+      return renderKnowledgePage(myToken);
     },
     ctf: renderCtfPage,
-    router: async () => {
+    router: async (myToken) => {
       const container = $("page-container");
       container.classList.remove("flush");
       try {
         await _strixLoadP694();
+        if (myToken !== undefined && myToken !== state.renderToken) return;
         if (window.StrixP694Enhancements && window.StrixP694Enhancements.renderModelRouterP694) {
-          await window.StrixP694Enhancements.renderModelRouterP694(container);
+          await window.StrixP694Enhancements.renderModelRouterP694(container, { renderToken: myToken, state, signal: state.pageAbort && state.pageAbort.signal });
           return;
         }
-      } catch (_) {}
-      return renderRouterPage();
+      } catch (err) { if (_isAbortErr(err) || (myToken !== undefined && myToken !== state.renderToken)) return; }
+      if (myToken !== undefined && myToken !== state.renderToken) return;
+      return renderRouterPage(myToken);
     },
     tools: renderToolsPage,
     "architecture-graph": renderArchitectureGraph,
@@ -6931,17 +6992,19 @@
     health: renderHealthPage,
     reports: renderReportsPage,
     audit: renderAuditPage,
-    governance: async () => {
+    governance: async (myToken) => {
       const container = $("page-container");
       container.classList.remove("flush");
       try {
         await _strixLoadP694();
+        if (myToken !== undefined && myToken !== state.renderToken) return;
         if (window.StrixP694Enhancements && window.StrixP694Enhancements.renderGovernanceP694) {
-          await window.StrixP694Enhancements.renderGovernanceP694(container, { projectId: state.projectId, invalidateCache });
+          await window.StrixP694Enhancements.renderGovernanceP694(container, { projectId: state.projectId, invalidateCache, renderToken: myToken, state, signal: state.pageAbort && state.pageAbort.signal });
           return;
         }
-      } catch (_) {}
-      return renderGovernancePage();
+      } catch (err) { if (_isAbortErr(err) || (myToken !== undefined && myToken !== state.renderToken)) return; }
+      if (myToken !== undefined && myToken !== state.renderToken) return;
+      return renderGovernancePage(myToken);
     },
     settings: renderSettingsPage,
   };
@@ -7000,13 +7063,13 @@
 
   function scheduleLiveRefresh(reason = "sse") {
     if (!LIVE_AUTO_REFRESH_ROUTES.has(state.route)) return;
-    if (_isUserInteracting() || state.bgRefreshBusy) return;
+    if (_isUserInteracting() || state.bgRefreshBusy || state.fgRenderBusy) return;
     const elapsed = Date.now() - (state.lastLiveRefreshAt || 0);
     const waitMs = Math.max(1500, MIN_LIVE_REFRESH_GAP_MS - elapsed);
     if (state.liveRefreshTimer) clearTimeout(state.liveRefreshTimer);
     state.liveRefreshTimer = setTimeout(() => {
       state.liveRefreshTimer = null;
-      if (_isUserInteracting() || state.bgRefreshBusy || !LIVE_AUTO_REFRESH_ROUTES.has(state.route)) return;
+      if (_isUserInteracting() || state.bgRefreshBusy || state.fgRenderBusy || !LIVE_AUTO_REFRESH_ROUTES.has(state.route)) return;
       if ((Date.now() - (state.lastLiveRefreshAt || 0)) < MIN_LIVE_REFRESH_GAP_MS) return;
       invalidateCache();
       renderPage({ silent: true, force: false });
@@ -7017,7 +7080,14 @@
   async function renderPage(opts = {}) {
     const silent = Boolean(opts && opts.silent);
     const force = Boolean(opts && opts.force);
-    if (silent && state.bgRefreshBusy) return;
+    if (silent && (state.bgRefreshBusy || state.fgRenderBusy)) return;
+    if (!silent) {
+      if (state.liveRefreshTimer) {
+        clearTimeout(state.liveRefreshTimer);
+        state.liveRefreshTimer = null;
+      }
+      state.fgRenderBusy = true;
+    }
     if (!silent && state.pageAbort) {
       try { state.pageAbort.abort(); } catch (_) {}
     }
@@ -7107,6 +7177,7 @@
       state.forceNextFetch = prevForce;
       state.lastLiveRefreshAt = Date.now();
       if (silent) state.bgRefreshBusy = false;
+      else if (myToken === state.renderToken) state.fgRenderBusy = false;
     }
   }
 
@@ -7641,7 +7712,7 @@
     state.subTab = r1 || "";
 
     renderSidebar();
-    if (state.route !== "overview") await hydrateShellMetadata();
+    if (state.route !== "overview") hydrateShellMetadata(false);
 
     // Header bindings
     $("btn-sidebar-collapse").onclick = () => {
@@ -7849,8 +7920,13 @@
       const h = (window.location.hash || "#overview").replace(/^#/, "");
       const [r0, r1] = h.split("/");
       if (PAGE_RENDERERS[r0] && (r0 !== state.route || (r1 || "") !== state.subTab)) {
+        if (window.StrixP694Enhancements && window.StrixP694Enhancements.dispose) window.StrixP694Enhancements.dispose();
+        if (window.StrixP610VisualIntel && window.StrixP610VisualIntel.dispose) window.StrixP610VisualIntel.dispose();
+        if (window.StrixDocsStudio && window.StrixDocsStudio.dispose) window.StrixDocsStudio.dispose();
         state.route = r0;
         state.subTab = r1 || "";
+        _closeMobileSidebar();
+        updateBreadcrumbs();
         renderSidebar();
         renderPage();
       }
@@ -7859,7 +7935,7 @@
     // Real-time background refresh: 12s cadence during live runs / tokens / router, 60s when idle (SSE handles immediate push wakeups)
     if (state.refreshTimer) clearInterval(state.refreshTimer);
     state.refreshTimer = setInterval(() => {
-      if (document.hidden || _isUserInteracting() || state.bgRefreshBusy) return;
+      if (document.hidden || _isUserInteracting() || state.bgRefreshBusy || state.fgRenderBusy) return;
       if (!LIVE_AUTO_REFRESH_ROUTES.has(state.route)) return;
       if ((Date.now() - (state.lastLiveRefreshAt || 0)) < MIN_LIVE_REFRESH_GAP_MS) return;
       state.refreshTick = (state.refreshTick + 1) % 5;

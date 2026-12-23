@@ -142,6 +142,8 @@ class DocumentationLifecycleEngine:
         self.debounce_seconds = max(0.0, float(debounce_seconds))
         self._debounce_map: dict[str, float] = {}
         self._debounce_lock = threading.Lock()
+        self._active_jobs_lock = threading.Lock()
+        self._active_job_ids: set[str] = set()
         self._init_jobs_db()
 
     def _connect_jobs(self) -> sqlite3.Connection:
@@ -261,7 +263,41 @@ class DocumentationLifecycleEngine:
         finally:
             con.close()
 
+    def reconcile_stale_inflight_jobs(self, *, stale_after_sec: float = 300.0) -> int:
+        """Mark orphaned in-flight jobs older than stale_after_sec (and not active in-process) as INTERRUPTED."""
+        now_dt = datetime.datetime.now(datetime.timezone.utc)
+        con = self._connect_jobs()
+        try:
+            rows = con.execute(
+                "SELECT job_id, updated_at_utc FROM doc_jobs WHERE state IN ('PENDING','ASSEMBLING','VALIDATING','RENDERING','VERIFYING')"
+            ).fetchall()
+        finally:
+            con.close()
+        with self._active_jobs_lock:
+            active_copy = set(self._active_job_ids)
+        count = 0
+        for r in rows:
+            jid = str(r["job_id"])
+            if jid in active_copy:
+                continue
+            raw_ts = str(r["updated_at_utc"] or "").strip()
+            try:
+                upd_dt = datetime.datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                if upd_dt.tzinfo is None:
+                    upd_dt = upd_dt.replace(tzinfo=datetime.timezone.utc)
+                age_sec = (now_dt - upd_dt).total_seconds()
+            except Exception:
+                age_sec = float(stale_after_sec) + 1.0
+            if age_sec >= float(stale_after_sec):
+                self._transition_job(jid, "INTERRUPTED", error_message="stale_inflight_job_interrupted")
+                count += 1
+        return count
+
     def list_jobs(self, *, project_id: str = "", state: str = "", limit: int = 50) -> list[dict[str, Any]]:
+        try:
+            self.reconcile_stale_inflight_jobs(stale_after_sec=300.0)
+        except Exception:
+            pass
         lim = max(1, min(200, int(limit)))
         where: list[str] = []
         params: list[Any] = []
@@ -326,6 +362,10 @@ class DocumentationLifecycleEngine:
         allowed_projects: list[str] | None = None,
     ) -> dict[str, Any]:
         """Recover INTERRUPTED or RETRY_PENDING jobs within bounded max_retries and optional RBAC project scope."""
+        try:
+            self.reconcile_stale_inflight_jobs(stale_after_sec=300.0)
+        except Exception:
+            pass
         if allowed_projects is not None and "*" not in allowed_projects and not allowed_projects:
             return {"ok": True, "candidates": 0, "recovered": 0, "failed": 0}
         con = self._connect_jobs()
@@ -547,6 +587,8 @@ class DocumentationLifecycleEngine:
                         "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                     }
 
+        with self._active_jobs_lock:
+            self._active_job_ids.add(job_id)
         try:
             self._transition_job(job_id, "ASSEMBLING", snapshot_sha256=probe_snap.snapshot_sha256, inc_attempts=True)
             snapshot: CanonicalReportSnapshot = probe_snap
@@ -741,6 +783,9 @@ class DocumentationLifecycleEngine:
                 "error": str(exc),
                 "duration_ms": dur_ms,
             }
+        finally:
+            with self._active_jobs_lock:
+                self._active_job_ids.discard(job_id)
 
     def generate_completion_package(
         self,

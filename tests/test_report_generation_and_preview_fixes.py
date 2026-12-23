@@ -235,12 +235,12 @@ def test_frontend_preview_and_cache_buster_contracts() -> None:
     assert "window.StrixMarkdownPreview = { toHtml: renderSafeMarkdownHtml };" in docs_js
     assert "state.docsInitialPdfDocId" in docs_js
     assert "ctf_writeups" in docs_js and "otherDeliverableRows" in docs_js
-    assert "report-designer.js?v=1.0.4" in docs_js
+    assert "report-designer.js?v=1.0.5" in docs_js
 
     assert "max_detailed_findings: 35," in rd_js
     assert 'id="rd-max-detailed"' in rd_js
 
     assert 'data-rep-prev="${esc(r.rel_path)}"' in app_js
-    assert "docs-studio.js?v=1.0.4" in app_js
+    assert "docs-studio.js?v=1.0.5" in app_js
     assert "window.StrixMarkdownPreview" in app_js
-    assert "app.js?v=1.0.4" in idx_html
+    assert "app.js?v=1.0.6" in idx_html

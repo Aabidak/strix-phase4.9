@@ -221,7 +221,7 @@
     if (!_designerScriptPromise) {
       _designerScriptPromise = new Promise((resolve, reject) => {
         const s = document.createElement("script");
-        s.src = "/enterprise-ui/report-designer.js?v=1.0.4";
+        s.src = "/enterprise-ui/report-designer.js?v=1.0.5";
         s.onload = () => (window.StrixReportDesigner ? resolve(window.StrixReportDesigner) : reject(new Error("Report Designer unavailable")));
         s.onerror = () => reject(new Error("Failed to load Report Designer module"));
         document.head.appendChild(s);
@@ -310,20 +310,26 @@
     const pid = _cleanSessionId(state.projectId || "");
     const forceOpt = ctx._forceFresh ? { force: true } : undefined;
 
+    const _catchDoc = (fb) => (err) => {
+      if (err && (err.name === "AbortError" || err.code === 20 || /aborted/i.test(String(err.message || "")))) throw err;
+      return typeof fb === "function" ? fb(err) : fb;
+    };
     const [libRes, availLibRes, tmplRes] = await Promise.all([
-      apiGet("/api/docs/library?limit=50", forceOpt).catch(() => ({ documents: [], recent_jobs: [], failed_jobs: [], storage_stats: {} })),
-      apiGet("/api/docs/library?limit=10&only_available=1", forceOpt).catch(() => ({ documents: [] })),
-      apiGet("/api/docs/templates").catch(() => ({ profiles: [], appearances: [] })),
+      apiGet("/api/docs/library?limit=50", forceOpt).catch(_catchDoc(() => ({ documents: [], recent_jobs: [], failed_jobs: [], storage_stats: {} }))),
+      apiGet("/api/docs/library?limit=10&only_available=1", forceOpt).catch(_catchDoc(() => ({ documents: [] }))),
+      apiGet("/api/docs/templates").catch(_catchDoc(() => ({ profiles: [], appearances: [] }))),
     ]);
+    if (ctx.renderToken !== undefined && state && ctx.renderToken !== state.renderToken) return;
 
     const docs = libRes.documents || [];
     const availPlatformDocs = (availLibRes && availLibRes.documents) || docs.filter((d) => d && d.artifact_available === true);
     const effPid = pid || _cleanSessionId(availPlatformDocs[0] && availPlatformDocs[0].project_id) || _cleanSessionId(docs[0] && docs[0].project_id) || "";
     const encEffPid = encodeURIComponent(effPid);
     const [legacyRes, wsRes] = await Promise.all([
-      apiGet(`/api/ui/reports?project_id=${encEffPid}`, forceOpt).catch(() => ({ reports: [] })),
-      effPid ? apiGet(`/api/docs/project/${encEffPid}/workspace`, forceOpt).catch(() => null) : Promise.resolve(null),
+      apiGet(`/api/ui/reports?project_id=${encEffPid}`, forceOpt).catch(_catchDoc(() => ({ reports: [] }))),
+      effPid ? apiGet(`/api/docs/project/${encEffPid}/workspace`, forceOpt).catch(_catchDoc(() => null)) : Promise.resolve(null),
     ]);
+    if (ctx.renderToken !== undefined && state && ctx.renderToken !== state.renderToken) return;
     const failedJobs = libRes.failed_jobs || [];
     const recentJobs = libRes.recent_jobs || [];
     const stats = libRes.storage_stats || {};
