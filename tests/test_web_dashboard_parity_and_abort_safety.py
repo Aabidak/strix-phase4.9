@@ -423,10 +423,10 @@ def test_frontend_abort_safety_and_cache_buster_invariants() -> None:
     assert "findings_limit=0" in app_js
     assert "tokenRangeUserSelected: false" in app_js
     assert "window.StrixDocsStudio.dispose()" in app_js
-    assert "app.js?v=1.0.6" in idx_html
-    assert "docs-studio.js?v=1.0.5" in app_js
+    assert "app.js?v=1.0.7" in idx_html
+    assert "docs-studio.js?v=1.0.7" in app_js
     assert "p694-enhancements.js?v=1.0.5" in app_js
     assert "const _catchDoc = (fb) =>" in docs_js
-    assert "report-designer.js?v=1.0.5" in docs_js
+    assert "report-designer.js?v=1.0.7" in docs_js
     assert "function _isAbortErr(" in p694_js
     assert "function _isStaleCtx(" in p694_js

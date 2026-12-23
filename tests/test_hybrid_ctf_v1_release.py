@@ -690,4 +690,4 @@ def test_v1_topbar_project_picker_never_clipped_and_sidebar_no_overlap():
     assert "preventScroll: true" in app_js
     assert 'document.activeElement.tagName === "IFRAME"' in app_js
     assert 'id="user-workspace-label"' in idx_html
-    assert "app.css?v=1.0.1" in idx_html and "app.js?v=1.0.1" in idx_html
+    assert "app.css?v=1.0.7" in idx_html and "app.js?v=1.0.7" in idx_html

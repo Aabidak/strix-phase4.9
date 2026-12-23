@@ -228,6 +228,53 @@ def _ensure_safe_subdir(root: Path, child: Path) -> Path:
     return child
 
 
+def _safe_md_fence(text: str, lang: str = "text") -> str:
+    """Wrap text in a Markdown code fence strictly longer than any backtick sequence inside."""
+    body = str(text or "")
+    runs = [len(m.group(0)) for m in re.finditer(r"`+", body)]
+    n = max(3, max(runs, default=0) + 1)
+    fence = "`" * n
+    return f"{fence}{lang}\n{body}\n{fence}"
+
+
+def _truncate_balanced(text: str, max_len: int = 8000) -> str:
+    """Truncate text without leaving an odd/unclosed triple-backtick fence."""
+    s = str(text or "")
+    if len(s) > max_len:
+        s = s[:max_len].rstrip() + "\n... [truncated]"
+    if len(re.findall(r"(?m)^[ \t]*```", s)) % 2 == 1:
+        s += "\n```"
+    return s
+
+
+_CTF_FLAG_TOKEN_RE = re.compile(r"\b((?:(?i:ctf|flag|htb|thm|picoctf|strix|fl4g)|[A-Z][A-Z0-9_-]{1,15}))\{([^\s{};\"']{3,180})\}")
+
+
+def _mask_ctf_tokens_in_text(
+    text: str,
+    candidate_flag: str = "",
+    flag_display: str = "",
+    eff_disclosure: str = "masked",
+) -> str:
+    """Mask exact candidate_flag and genuine CTF flag tokens without mangling CSS/JS/code braces."""
+    out = str(text or "")
+    if eff_disclosure == "plaintext":
+        return out
+    eff_display = flag_display or (mask_flag(candidate_flag) if (candidate_flag and eff_disclosure == "masked") else "[REDACTED_BY_POLICY]")
+    if candidate_flag:
+        out = out.replace(candidate_flag, eff_display)
+    if "{" not in out:
+        return out
+
+    def _repl(m: re.Match[str]) -> str:
+        prefix, body = m.group(1), m.group(2)
+        if body.startswith("[REDACTED") or "***" in body or prefix.lower() in ("http", "https"):
+            return m.group(0)
+        return mask_flag(m.group(0)) if eff_disclosure == "masked" else "[REDACTED_BY_POLICY]"
+
+    return _CTF_FLAG_TOKEN_RE.sub(_repl, out)
+
+
 def _render_flag_display(flag_value: str, mode: str) -> str:
     if not flag_value:
         return "NOT_FOUND"
@@ -695,19 +742,25 @@ class CTFSessionDocumentationManager:
                     suffix += 1
 
         now = _utc_now()
+        recorded_ts = str((platform_receipt or {}).get("recorded_at_utc") or "").strip() or now
         flag_display = _render_flag_display(candidate_flag, eff_disclosure)
-        if candidate_flag and eff_disclosure != "plaintext":
-            supp_text = supp_text.replace(candidate_flag, flag_display)
+        supp_text = _mask_ctf_tokens_in_text(supp_text, candidate_flag, flag_display, eff_disclosure)
+        desc_safe = _mask_ctf_tokens_in_text(description.strip(), candidate_flag, flag_display, eff_disclosure)
+        meth_safe = _mask_ctf_tokens_in_text(methodology.strip(), candidate_flag, flag_display, eff_disclosure)
         obs_list = [
-            (str(o).replace(candidate_flag, flag_display) if (candidate_flag and eff_disclosure != "plaintext") else str(o))
+            _mask_ctf_tokens_in_text(str(o), candidate_flag, flag_display, eff_disclosure)
             for o in (observations or [])
             if str(o).strip()
         ]
         tools_list = [str(t) for t in (tools_used or []) if str(t).strip()]
-        cmd_list = [str(c) for c in (commands_recorded or []) if str(c).strip()]
+        cmd_list = [
+            _mask_ctf_tokens_in_text(str(c), candidate_flag, flag_display, eff_disclosure)
+            for c in (commands_recorded or [])
+            if str(c).strip()
+        ]
         contrib_list = sorted({str(contributor_id), *[str(a) for a in (contributing_agents or []) if str(a).strip()]})
 
-        # Render all 17 Section-9 fields explicitly
+        # Render all 17 Section-9 fields explicitly (fence-safe code blocks, disclosure masking across ALL fields)
         md_lines = [
             f"# Challenge {cnum}: {title} (`{safe_chal_id}`)",
             "",
@@ -717,7 +770,7 @@ class CTFSessionDocumentationManager:
             f"- **4. Actual Contributor Identifier:** `{contributor_id}` (contributors: {', '.join(f'`{x}`' for x in contrib_list)})",
             "",
             "## 5. Challenge Description",
-            description.strip() if description.strip() else "NOT_RECORDED",
+            desc_safe if desc_safe else "NOT_RECORDED",
             "",
             "## 6. Recorded Observations",
             *( [f"- {o}" for o in obs_list] if obs_list else ["- NOT_RECORDED"] ),
@@ -730,16 +783,16 @@ class CTFSessionDocumentationManager:
             ),
             "",
             "## 8. Recorded Analysis Methodology",
-            methodology.strip() if methodology.strip() else "NOT_RECORDED",
+            meth_safe if meth_safe else "NOT_RECORDED",
             "",
             "## 9. Actual Tools Used",
             *( [f"- `{t}`" for t in tools_list] if tools_list else ["- NONE_RECORDED"] ),
             "",
             "## 10. Existing Recorded Commands or Procedures",
-            *( ["```text", *cmd_list, "```"] if cmd_list else ["NOT_RECORDED"] ),
+            *( [_safe_md_fence(_truncate_balanced("\n".join(cmd_list), 8000), "text")] if cmd_list else ["NOT_RECORDED"] ),
             "",
             "## 11. Supporting Output and Evidence",
-            *( ["```text", supp_text[:8000], "```"] if supp_text else ["NOT_RECORDED"] ),
+            *( [_safe_md_fence(_truncate_balanced(supp_text, 8000), "text")] if supp_text else ["NOT_RECORDED"] ),
             "",
             "## 12. Recorded Flag Value (Subject to Disclosure Settings)",
             f"- **Disclosure Mode:** `{eff_disclosure}`",
@@ -767,7 +820,7 @@ class CTFSessionDocumentationManager:
             f"- **Submission Status:** `{verification['submission_status']}`",
             "",
             "## 17. Timestamp and Provenance",
-            f"- **Recorded At (UTC):** `{now}`",
+            f"- **Recorded At (UTC):** `{recorded_ts}`",
             f"- **Provenance Source:** `{provenance_source or 'native_hybrid_strix_ctf_session'}`",
             f"- **Model Used:** `{model_used or 'deterministic_local'}` | **Tokens Used:** `{int(tokens_used)}`",
             f"- **Knowledge References:** {', '.join(f'`{k}`' for k in (kb_references or [])) if kb_references else 'NONE_RECORDED'}",

@@ -125,7 +125,11 @@ def _doc_root() -> Path:
     env_p = os.environ.get("STRIX_DOC_PLATFORM_ROOT", "").strip()
     if env_p:
         return Path(env_p)
-    return default_p65_root() / "doc_platform"
+    try:
+        from nexus.doc_platform.lifecycle_engine import _default_doc_state_root
+        return _default_doc_state_root()
+    except Exception:
+        return default_p65_root() / "doc_platform"
 
 
 def _connect_ro(db_path: Path) -> sqlite3.Connection:
@@ -143,6 +147,57 @@ def _resolve_project_dir(project_id: str) -> tuple[str, Path]:
     if not str(pdir).startswith(str(root_resolved) + os.sep) or not pdir.is_dir():
         raise HTTPException(status_code=404, detail=f"Project not found: {pid}")
     return pid, pdir
+
+
+def _resolve_archive_project_dir(project_id: str) -> tuple[str, Path | None]:
+    """Resolve PRJ-*, NATIVE:<run>, CTF:<slug>, or Desktop CTF session names safely."""
+    pid = (project_id or "").strip()
+    if not pid or ".." in pid or "/" in pid or "\\" in pid or not re.fullmatch(r"[A-Za-z0-9.:_-]{2,120}", pid):
+        raise HTTPException(status_code=400, detail="Invalid project_id format")
+    if pid.startswith("NATIVE:"):
+        rn = pid.split("NATIVE:", 1)[1].strip()
+        if not rn or ".." in rn or "/" in rn or "\\" in rn:
+            raise HTTPException(status_code=400, detail="Invalid NATIVE run identifier")
+        for base in (STRIX_HOME / "strix_runs", _projects_root()):
+            cand = (base / rn).resolve()
+            if _is_within_root(cand, base) and cand.is_dir():
+                return pid, cand
+        return pid, None
+    if pid.startswith("CTF:"):
+        cn = pid.split("CTF:", 1)[1].strip()
+        if not cn or ".." in cn or "/" in cn or "\\" in cn:
+            raise HTTPException(status_code=400, detail="Invalid CTF project identifier")
+        cand = (_projects_root() / cn).resolve()
+        if _is_within_root(cand, _projects_root()) and cand.is_dir():
+            return pid, cand
+        return pid, None
+    cand = (_projects_root() / pid).resolve()
+    if _is_within_root(cand, _projects_root()) and cand.is_dir():
+        return pid, cand
+    try:
+        from ctf.session_documentation import CTFSessionDocumentationManager
+        mgr = CTFSessionDocumentationManager()
+        sc = (mgr.phase_root / pid).resolve()
+        if _is_within_root(sc, mgr.phase_root) and sc.is_dir():
+            return pid, sc
+    except Exception:
+        pass
+    raise HTTPException(status_code=404, detail=f"Project not found: {pid}")
+
+
+def _parse_iso_epoch(raw_ts: Any) -> float:
+    s = str(raw_ts or "").strip()
+    if not s:
+        return 0.0
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return 0.0
 
 
 def _safe_json(raw: Any, default: Any = None) -> Any:
@@ -1366,9 +1421,11 @@ def query_activity_timeline(
 # ==============================================================================
 # 5. DOCUMENTATION ARCHIVE, STALENESS & ATTACHMENT METADATA (Section 18)
 # ==============================================================================
-def build_docs_archive_summary(project_id: str) -> dict[str, Any]:
+def build_docs_archive_summary(project_id: str, *, allowed_projects: list[str] | None = None) -> dict[str, Any]:
     measured_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    if str(project_id or "").strip().upper() in ("", "UNKNOWN", "__ALL__", "NONE"):
+    all_formats = ["pdf", "docx", "html", "md", "json", "sarif", "evidence_zip", "manifest", "bundle_zip"]
+    raw_pid_s = str(project_id or "").strip()
+    if raw_pid_s.upper() in ("", "UNKNOWN", "__ALL__", "NONE", "STANDBY"):
         return {
             "project_id": "Standby",
             "measured_at_utc": measured_at,
@@ -1377,87 +1434,225 @@ def build_docs_archive_summary(project_id: str) -> dict[str, Any]:
                 "platform_indexed_docs": 0,
                 "scope_note": "No active project selected — isolated CTF workspace is in standby.",
             },
-            "retention_policy": {"status": "standby", "legal_hold_count": 0},
+            "retention_policy": {
+                "status": "standby",
+                "legal_hold_count": 0,
+                "supported_export_formats": all_formats,
+            },
+            "staleness": {
+                "latest_evidence_ts": "",
+                "latest_report_ts": "",
+                "report_stale_vs_evidence": False,
+                "status": "STANDBY",
+            },
             "evidence_staleness": {"stale": False, "total_evidence_count": 0, "latest_evidence_utc": "", "latest_document_utc": ""},
+            "project_documents": [],
             "documents": [],
-            "attachments": [],
+            "version_comparison_pairs": [],
             "version_pairs": [],
+            "evidence_attachments": {"total_recorded": 0, "showing": 0, "items": []},
+            "attachments": [],
         }
-    pid, pdir = _resolve_project_dir(project_id)
-    cached_ok, cached_val = _ARCHIVE_CACHE.get(pid)
+    pid, pdir = _resolve_archive_project_dir(raw_pid_s)
+    scope_tag = "*" if (allowed_projects is None or "*" in allowed_projects) else hashlib.sha256(",".join(sorted(allowed_projects)).encode("utf-8")).hexdigest()[:12]
+    cache_key = f"{pid}|{scope_tag}"
+    cached_ok, cached_val = _ARCHIVE_CACHE.get(cache_key)
     if cached_ok:
         return cached_val
-    doc_db = _doc_root() / "doc_index.db"
+    doc_root = _doc_root()
+    doc_db = doc_root / "doc_index.db"
     proj_docs: list[dict[str, Any]] = []
     platform_total = 0
+
+    allowed_mf_roots: list[Path] = [doc_root, _projects_root(), STRIX_HOME / "strix_runs"]
+    if os.environ.get("STRIX_CTF_DESKTOP_DIR"):
+        try:
+            from ctf.session_documentation import CTFSessionDocumentationManager
+            allowed_mf_roots.append(CTFSessionDocumentationManager().phase_root)
+        except Exception:
+            pass
 
     if doc_db.is_file():
         dcon = _connect_ro(doc_db)
         try:
             if _table_exists(dcon, "documents"):
-                platform_total = int(dcon.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+                if allowed_projects is None or "*" in allowed_projects:
+                    platform_total = int(dcon.execute("SELECT COUNT(*) FROM documents").fetchone()[0])
+                elif allowed_projects:
+                    ph = ",".join("?" for _ in allowed_projects)
+                    platform_total = int(
+                        dcon.execute(f"SELECT COUNT(*) FROM documents WHERE project_id IN ({ph})", tuple(allowed_projects)).fetchone()[0]
+                    )
+                else:
+                    platform_total = 0
                 cols = {c[1] for c in dcon.execute("PRAGMA table_info(documents)").fetchall()}
                 sel_cols = [c for c in ("document_id", "project_id", "title", "report_type", "version", "created_at_utc", "snapshot_sha256", "integrity_status", "file_size", "manifest_path", "legal_hold", "is_latest") if c in cols]
                 ord_col = "created_at_utc" if "created_at_utc" in cols else "rowid"
-                q = f"SELECT {', '.join(sel_cols)} FROM documents WHERE project_id = ? ORDER BY {ord_col} DESC LIMIT 50"
+                q = f"SELECT {', '.join(sel_cols)} FROM documents WHERE project_id = ? ORDER BY {ord_col} DESC LIMIT 100"
                 for r in dcon.execute(q, (pid,)).fetchall():
                     d = {c: r[c] for c in sel_cols}
                     mp = d.get("manifest_path")
+                    avail = False
                     if mp:
                         mp_path = Path(str(mp))
-                        if _is_within_root(mp_path, _doc_root()) and mp_path.is_file():
+                        in_allowed = _is_within_root(mp_path, *allowed_mf_roots)
+                        if not in_allowed:
+                            d["manifest_ro_check"] = {"valid": False, "error": "manifest_path_outside_allowed_roots_blocked"}
+                        elif mp_path.is_symlink() or not mp_path.is_file():
+                            d["manifest_ro_check"] = {"valid": False, "error": "manifest_missing_on_disk"}
+                        else:
                             d["manifest_ro_check"] = verify_bundle_manifest_ro(mp_path)
-                        elif not _is_within_root(mp_path, _doc_root()):
-                            d["manifest_ro_check"] = {"valid": False, "error": "manifest_path_outside_doc_root_blocked"}
+                            try:
+                                mf_obj = json.loads(mp_path.read_text(encoding="utf-8"))
+                                primary_ref = str(mf_obj.get("pdf_path") or mf_obj.get("storage_ref") or mf_obj.get("html_path") or "").strip()
+                                if primary_ref:
+                                    pr_p = Path(primary_ref)
+                                    avail = (not pr_p.is_symlink()) and _is_within_root(pr_p, *allowed_mf_roots) and pr_p.is_file()
+                                else:
+                                    avail = True
+                            except Exception:
+                                avail = False
+                    d["artifact_available"] = avail
+                    d["availability_status"] = "AVAILABLE" if avail else "MISSING_ON_DISK"
                     proj_docs.append(d)
         finally:
             dcon.close()
 
-    # Evidence attachment index from state.db (bounded top 100) + latest evidence timestamp for staleness check
+    # Evidence attachment index & UTC-epoch staleness across state.db, ctf_state.db, and Desktop manifests
     attachments: list[dict[str, Any]] = []
     latest_ev_ts = ""
+    latest_ev_epoch = 0.0
     total_ev_count = 0
-    db_p = pdir / "state.db"
-    if db_p.is_file():
-        con = _connect_ro(db_p)
-        try:
-            if _table_exists(con, "evidence_records"):
-                total_ev_count = int(con.execute("SELECT COUNT(*) FROM evidence_records").fetchone()[0])
-                mx = con.execute("SELECT MAX(timestamp) FROM evidence_records").fetchone()[0]
-                latest_ev_ts = str(mx or "")
-                for r in con.execute(
-                    "SELECT evidence_id, finding_id, tool_used, file_path, sha256, timestamp "
-                    "FROM evidence_records ORDER BY timestamp DESC LIMIT 60"
-                ).fetchall():
-                    fp = str(r["file_path"] or "")
-                    fp_path = Path(fp) if fp else None
-                    in_root = bool(fp_path is not None and _is_within_root(fp_path, pdir))
-                    exists = bool(in_root and fp_path is not None and fp_path.is_file())
-                    attachments.append({
-                        "evidence_id": str(r["evidence_id"] or ""),
-                        "finding_id": str(r["finding_id"] or ""),
-                        "tool_used": str(r["tool_used"] or ""),
-                        "filename": fp_path.name if fp_path else "",
-                        "sha256_prefix": str(r["sha256"] or "")[:16],
-                        "present_on_disk": exists,
-                        "bytes": fp_path.stat().st_size if (exists and fp_path is not None) else 0,
-                        "timestamp": str(r["timestamp"] or ""),
-                    })
-        finally:
-            con.close()
 
-    latest_doc_ts = proj_docs[0].get("created_at_utc", "") if proj_docs else ""
-    evidence_stale = bool(latest_doc_ts and latest_ev_ts and latest_ev_ts > latest_doc_ts)
+    def _bump_ev(raw_t: Any) -> None:
+        nonlocal latest_ev_ts, latest_ev_epoch
+        ep = _parse_iso_epoch(raw_t)
+        if ep > latest_ev_epoch:
+            latest_ev_epoch = ep
+            latest_ev_ts = datetime.datetime.fromtimestamp(ep, tz=datetime.timezone.utc).isoformat()
 
-    # Identify version pairs available for comparison
-    version_pairs = []
-    if len(proj_docs) >= 2:
-        version_pairs.append({
-            "older_id": proj_docs[1].get("document_id"),
-            "newer_id": proj_docs[0].get("document_id"),
-            "older_version": proj_docs[1].get("version"),
-            "newer_version": proj_docs[0].get("version"),
-        })
+    if pdir is not None and pdir.is_dir():
+        db_p = pdir / "state.db"
+        if db_p.is_file():
+            con = _connect_ro(db_p)
+            try:
+                if _table_exists(con, "evidence_records"):
+                    ecols = {c[1] for c in con.execute("PRAGMA table_info(evidence_records)").fetchall()}
+                    total_ev_count = int(con.execute("SELECT COUNT(*) FROM evidence_records").fetchone()[0])
+                    if "timestamp" in ecols:
+                        mx = con.execute("SELECT MAX(timestamp) FROM evidence_records").fetchone()[0]
+                        _bump_ev(mx)
+                    tool_col = "source_tool" if "source_tool" in ecols else ("tool_used" if "tool_used" in ecols else "''")
+                    fid_col = "finding_id" if "finding_id" in ecols else "''"
+                    fp_col = "file_path" if "file_path" in ecols else "''"
+                    sha_col = "sha256" if "sha256" in ecols else "''"
+                    ts_col = "timestamp" if "timestamp" in ecols else "''"
+                    eid_col = "evidence_id" if "evidence_id" in ecols else "rowid"
+                    order_sql = "ORDER BY timestamp DESC " if "timestamp" in ecols else ""
+                    for r in con.execute(
+                        f"SELECT {eid_col} AS evidence_id, {fid_col} AS finding_id, "
+                        f"{tool_col} AS tool_used, {fp_col} AS file_path, "
+                        f"{sha_col} AS sha256, {ts_col} AS timestamp "
+                        f"FROM evidence_records {order_sql}LIMIT 60"
+                    ).fetchall():
+                        fp = str(r["file_path"] or "")
+                        fp_path = Path(fp) if fp else None
+                        if fp_path is not None and not fp_path.is_absolute():
+                            fp_path = pdir / fp_path
+                        in_root = bool(fp_path is not None and _is_within_root(fp_path, pdir))
+                        exists = bool(in_root and fp_path is not None and not fp_path.is_symlink() and fp_path.is_file())
+                        attachments.append({
+                            "evidence_id": str(r["evidence_id"] or ""),
+                            "finding_id": str(r["finding_id"] or ""),
+                            "tool_used": str(r["tool_used"] or ""),
+                            "filename": fp_path.name if fp_path else "",
+                            "sha256_prefix": str(r["sha256"] or "")[:16],
+                            "present_on_disk": exists,
+                            "bytes": fp_path.stat().st_size if (exists and fp_path is not None) else 0,
+                            "timestamp": str(r["timestamp"] or ""),
+                        })
+                for tbl_cand, col_cands in (
+                    ("run_findings", ("updated_at", "created_at", "timestamp")),
+                    ("verification_records", ("verified_at", "updated_at", "created_at", "timestamp")),
+                ):
+                    if _table_exists(con, tbl_cand):
+                        tcols = {c[1] for c in con.execute(f"PRAGMA table_info({tbl_cand})").fetchall()}
+                        for cc in col_cands:
+                            if cc in tcols:
+                                _bump_ev(con.execute(f"SELECT MAX({cc}) FROM {tbl_cand}").fetchone()[0])
+            finally:
+                con.close()
+
+        ctf_db = pdir / "ctf_state.db"
+        if ctf_db.is_file():
+            try:
+                ccon = _connect_ro(ctf_db)
+                try:
+                    for tname in ("findings", "evidence", "verification_events"):
+                        if _table_exists(ccon, tname):
+                            tcols = {c[1] for c in ccon.execute(f"PRAGMA table_info({tname})").fetchall()}
+                            for cc in ("updated_at", "created_at", "timestamp", "recorded_at"):
+                                if cc in tcols:
+                                    _bump_ev(ccon.execute(f"SELECT MAX({cc}) FROM {tname}").fetchone()[0])
+                finally:
+                    ccon.close()
+            except Exception:
+                pass
+
+        for mf_name in ("session_manifest.json", "Evidence_Manifest.json"):
+            mfp = pdir / mf_name
+            if mfp.is_file() and not mfp.is_symlink():
+                mt = mfp.stat().st_mtime
+                if mt > latest_ev_epoch:
+                    latest_ev_epoch = mt
+                    latest_ev_ts = datetime.datetime.fromtimestamp(mt, tz=datetime.timezone.utc).isoformat()
+
+        # Check bound Desktop CTF session manifest if this is a NATIVE run
+        if pid.startswith("NATIVE:"):
+            try:
+                from ctf.session_documentation import CTFSessionDocumentationManager
+                bind_p = STRIX_HOME / "run" / "ctf_session_bindings.json"
+                if bind_p.is_file() and not bind_p.is_symlink():
+                    bmap = json.loads(bind_p.read_text(encoding="utf-8", errors="ignore"))
+                    bsn = str((bmap or {}).get(pid.split("NATIVE:", 1)[1]) or "").strip()
+                    if bsn:
+                        sd = (CTFSessionDocumentationManager().phase_root / bsn).resolve()
+                        if _is_within_root(sd, CTFSessionDocumentationManager().phase_root) and sd.is_dir():
+                            for mf_name in ("session_manifest.json", "Evidence_Manifest.json"):
+                                mfp = sd / mf_name
+                                if mfp.is_file() and not mfp.is_symlink():
+                                    mt = mfp.stat().st_mtime
+                                    if mt > latest_ev_epoch:
+                                        latest_ev_epoch = mt
+                                        latest_ev_ts = datetime.datetime.fromtimestamp(mt, tz=datetime.timezone.utc).isoformat()
+            except Exception:
+                pass
+
+    latest_doc_ts = str(proj_docs[0].get("created_at_utc") or "") if proj_docs else ""
+    latest_doc_epoch = _parse_iso_epoch(latest_doc_ts)
+    evidence_stale = bool(latest_doc_epoch > 0 and latest_ev_epoch > (latest_doc_epoch + 1.0))
+
+    # Build normalized consecutive version pairs grouped by report_type (profile_id)
+    version_pairs: list[dict[str, Any]] = []
+    by_profile: dict[str, list[dict[str, Any]]] = {}
+    for d in proj_docs:
+        rt = str(d.get("report_type") or "complete_technical")
+        by_profile.setdefault(rt, []).append(d)
+    for rt, grp in by_profile.items():
+        if len(grp) < 2:
+            continue
+        grp_sorted = sorted(grp, key=lambda x: (int(x.get("version") or 0), _parse_iso_epoch(x.get("created_at_utc"))))
+        for i in range(len(grp_sorted) - 1):
+            older, newer = grp_sorted[i], grp_sorted[i + 1]
+            version_pairs.append({
+                "from_doc": older.get("document_id"),
+                "to_doc": newer.get("document_id"),
+                "older_id": older.get("document_id"),
+                "newer_id": newer.get("document_id"),
+                "report_type": rt,
+                "older_version": older.get("version"),
+                "newer_version": newer.get("version"),
+            })
 
     out = {
         "project_id": pid,
@@ -1465,30 +1660,39 @@ def build_docs_archive_summary(project_id: str) -> dict[str, Any]:
         "scope_counts": {
             "project_indexed_docs": len(proj_docs),
             "platform_indexed_docs": platform_total,
-            "scope_note": "DISC-04 explicit split: project_indexed_docs is scoped strictly to this project; platform_indexed_docs spans all authorized projects.",
+            "scope_note": "DISC-04 explicit split: project_indexed_docs is scoped strictly to this project; platform_indexed_docs spans authorized projects only.",
         },
         "retention_policy": {
             "storage_mode": "local_first_immutable_versioned",
             "retention_days": "indefinite_manual_approval_required",
             "auto_purge_enabled": False,
             "signature_algorithm": "Ed25519 + SHA-256 manifest",
-            "supported_export_formats": ["pdf", "html", "sarif", "docx", "json", "evidence", "manifest"],
+            "supported_export_formats": all_formats,
         },
         "staleness": {
             "latest_evidence_ts": latest_ev_ts,
             "latest_report_ts": latest_doc_ts,
             "report_stale_vs_evidence": evidence_stale,
-            "status": "NO_PROJECT_REPORT" if not proj_docs else ("STALE_EVIDENCE_UPDATED" if evidence_stale else "CURRENT"),
+            "status": "NO_PROJECT_REPORT" if not proj_docs else ("STALE_NEW_EVIDENCE" if evidence_stale else "CURRENT"),
+        },
+        "evidence_staleness": {
+            "stale": evidence_stale,
+            "total_evidence_count": total_ev_count,
+            "latest_evidence_utc": latest_ev_ts,
+            "latest_document_utc": latest_doc_ts,
         },
         "project_documents": proj_docs,
+        "documents": proj_docs,
         "version_comparison_pairs": version_pairs,
+        "version_pairs": version_pairs,
         "evidence_attachments": {
             "total_recorded": total_ev_count,
             "showing": len(attachments),
             "items": attachments,
         },
+        "attachments": attachments,
     }
-    _ARCHIVE_CACHE.set(pid, out)
+    _ARCHIVE_CACHE.set(cache_key, out)
     return out
 
 
@@ -1991,13 +2195,17 @@ def register_artex_p610_routes(app: FastAPI) -> None:
 
     @app.get("/api/p610/docs/archive")
     def api_p610_docs_archive(
-        project_id: str = Query(..., min_length=2, max_length=80),
+        project_id: str = Query(default="", max_length=120),
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
-        sess = enforce_rbac(authorization, "reports:read", target_project=project_id)
-        check_project_scope(sess, project_id)
+        pid_clean = (project_id or "").strip()
+        if pid_clean.upper() in ("", "UNKNOWN", "__ALL__", "NONE", "STANDBY"):
+            sess = enforce_rbac(authorization, "reports:read")
+            return build_docs_archive_summary("", allowed_projects=(sess or {}).get("allowed_projects"))
+        sess = enforce_rbac(authorization, "reports:read", target_project=pid_clean)
+        check_project_scope(sess, pid_clean)
         try:
-            return build_docs_archive_summary(project_id)
+            return build_docs_archive_summary(pid_clean, allowed_projects=(sess or {}).get("allowed_projects"))
         except sqlite3.Error as exc:
             _raise_503_on_sqlite(exc, "docs_archive")
 

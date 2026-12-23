@@ -195,15 +195,76 @@ _VER_COLORS = {
 }
 
 
+_SVG_ALLOWED_TAGS = frozenset({
+    "svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline",
+    "polygon", "text", "tspan", "title", "desc", "defs", "lineargradient",
+    "radialgradient", "stop", "clippath", "pattern", "marker",
+})
+_SVG_ALLOWED_ATTRS = frozenset({
+    "xmlns", "xmlns:xlink", "viewbox", "width", "height", "x", "y", "x1", "y1",
+    "x2", "y2", "cx", "cy", "r", "rx", "ry", "dx", "dy", "d", "points", "fill",
+    "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity",
+    "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "opacity", "transform",
+    "font-family", "font-size", "font-weight", "font-style", "text-anchor",
+    "dominant-baseline", "alignment-baseline", "letter-spacing", "role",
+    "aria-label", "style", "id", "class", "offset", "stop-color", "stop-opacity",
+    "gradientunits", "clip-path", "preserveaspectratio", "marker-end", "marker-start",
+})
+
+
 def sanitize_svg_fragment(svg_text: str) -> str:
-    """Strip unsafe scripts, foreignObject, and event handlers from SVG fragments."""
+    """Strict ElementTree allowlist sanitizer removing unsafe tags, handlers, external URIs, and DTDs."""
     if not svg_text:
         return ""
-    s = re.sub(r"(?is)<script\b.*?</script>", "", svg_text)
-    s = re.sub(r"(?is)<foreignObject\b.*?</foreignObject>", "", s)
-    s = re.sub(r"(?i)\s+on[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s)
-    s = re.sub(r"(?i)(?:xlink:)?href\s*=\s*[\"']\s*(?:javascript:|data:text/html|https?:)", 'href="#blocked-', s)
-    return s
+    import xml.etree.ElementTree as ET
+
+    raw = str(svg_text).strip()
+    # Reject entity/DOCTYPE declarations up front
+    if re.search(r"(?i)<!\s*(DOCTYPE|ENTITY)", raw):
+        return ""
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        # Fallback: strip dangerous tags and attributes if fragment is non-strict XML
+        s = re.sub(r"(?is)<(script|foreignObject|iframe|object|embed|style|animate|set)\b.*?</\1>", "", raw)
+        s = re.sub(r"(?is)<(script|foreignObject|iframe|object|embed)\b[^>]*/?>", "", s)
+        s = re.sub(r"(?i)\s+on[a-z0-9_-]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", "", s)
+        s = re.sub(r"(?i)(?:xlink:)?href\s*=\s*[\"']\s*(?:javascript:|data:|https?:|ftp:|file:)", 'href="#blocked-', s)
+        return s
+
+    def _local_tag(tag: str) -> str:
+        return tag.split("}", 1)[-1].lower() if "}" in tag else tag.lower()
+
+    def _clean_style(val: str) -> str:
+        v = re.sub(r"(?i)url\s*\([^)]*\)", "", val)
+        v = re.sub(r"(?i)expression\s*\([^)]*\)", "", v)
+        v = re.sub(r"(?i)@import\b[^;]*;?", "", v)
+        return v
+
+    def _clean_node(el: Any) -> bool:
+        if _local_tag(str(el.tag)) not in _SVG_ALLOWED_TAGS:
+            return False
+        for k in list(el.attrib.keys()):
+            kl = _local_tag(str(k))
+            val = str(el.attrib[k] or "")
+            if kl.startswith("on") or kl not in _SVG_ALLOWED_ATTRS:
+                del el.attrib[k]
+                continue
+            if kl == "style":
+                el.attrib[k] = _clean_style(val)
+            elif "url(" in val.lower() and not re.fullmatch(r"\s*url\(#[-A-Za-z0-9_]+\)\s*", val):
+                del el.attrib[k]
+            elif kl in ("href", "xlink:href") and not val.strip().startswith("#"):
+                del el.attrib[k]
+        for child in list(el):
+            if not _clean_node(child):
+                el.remove(child)
+        return True
+
+    if not _clean_node(root):
+        return ""
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    return ET.tostring(root, encoding="unicode")
 
 
 def build_horizontal_bar_svg(items: list[tuple[str, int, str]], title: str, unit: str = "") -> str:
@@ -304,10 +365,22 @@ def _strip_md_fences(value: Any) -> str:
     return _MD_FENCE_RE.sub("", txt).strip()
 
 
+def _css_escape_str(value: Any) -> str:
+    return (
+        str(value or "")
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\r", " ")
+        .replace("\n", " ")
+        .replace("\x00", "")
+    )
+
+
 def _make_jinja_env() -> SandboxedEnvironment:
     """Strictly sandboxed Jinja2 environment with autoescape=True (blocks SSTI & XSS)."""
     env = SandboxedEnvironment(autoescape=True, trim_blocks=True, lstrip_blocks=True)
     env.filters["strip_fences"] = _strip_md_fences
+    env.filters["css_str"] = _css_escape_str
     return env
 
 
@@ -321,7 +394,7 @@ _MASTER_REPORT_TEMPLATE = r"""<!doctype html>
   size: A4 portrait;
   margin: 18mm 15mm 18mm 15mm;
   @top-left {
-    content: "STRIX · {{ snap.project_id }} · v{{ snap.document_version }}";
+    content: "STRIX · {{ snap.project_id | css_str }} · v{{ snap.document_version | css_str }}";
     font-family: Inter, "DejaVu Sans", sans-serif;
     font-size: 7.5pt;
     color: {{ app.subtext }};
@@ -330,7 +403,7 @@ _MASTER_REPORT_TEMPLATE = r"""<!doctype html>
     margin-bottom: 6pt;
   }
   @top-right {
-    content: "{{ profile.confidentiality }}";
+    content: "{{ profile.confidentiality | css_str }}";
     font-family: Inter, "DejaVu Sans", sans-serif;
     font-size: 7pt;
     font-weight: 600;
@@ -340,7 +413,7 @@ _MASTER_REPORT_TEMPLATE = r"""<!doctype html>
     margin-bottom: 6pt;
   }
   @bottom-left {
-    content: "Report ID: {{ snap.report_id }} · Snapshot: {{ snap.snapshot_sha256[:12] }}";
+    content: "Report ID: {{ snap.report_id | css_str }} · Snapshot: {{ snap.snapshot_sha256[:12] | css_str }}";
     font-family: "JetBrains Mono", "DejaVu Sans Mono", monospace;
     font-size: 7pt;
     color: {{ app.subtext }};
@@ -572,6 +645,12 @@ table.tbl tbody tr:nth-child(even) {
   margin: 8pt 0 10pt 0;
   padding: 7pt 9pt;
   background: #ffffff;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.finding-card div, .finding-card p, .finding-card td, .finding-card li {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .finding-hdr {
   page-break-after: avoid;
@@ -886,6 +965,9 @@ table.tbl tbody tr:nth-child(even) {
       {% endfor %}
     </tbody>
   </table>
+  {% if snap.evidence_references|length > 120 %}
+  <div class="notice"><strong>Truncation Notice:</strong> Showing first 120 of {{ snap.evidence_references|length }} evidence references in print layout; complete ledger is preserved in exported JSON and Evidence Pack ZIP.</div>
+  {% endif %}
   {% endif %}
 </section>
 {% endif %}
@@ -932,6 +1014,9 @@ table.tbl tbody tr:nth-child(even) {
       {% endfor %}
     </tbody>
   </table>
+  {% if snap.finding_records|length > 100 %}
+  <div class="notice"><strong>Truncation Notice:</strong> Showing first 100 of {{ snap.finding_records|length }} business-risk rows; complete dataset is preserved in exported JSON/SARIF artifacts.</div>
+  {% endif %}
   {% endif %}
 </section>
 {% endif %}
@@ -956,6 +1041,9 @@ table.tbl tbody tr:nth-child(even) {
       {% endfor %}
     </tbody>
   </table>
+  {% if snap.remediation_recommendations|length > 120 %}
+  <div class="notice"><strong>Truncation Notice:</strong> Showing first 120 of {{ snap.remediation_recommendations|length }} remediation actions; complete list is preserved in exported JSON/Markdown artifacts.</div>
+  {% endif %}
   {% endif %}
 </section>
 {% endif %}
@@ -1215,11 +1303,14 @@ def render_html_from_snapshot(
 
 
 def _offline_url_fetcher(url: str, timeout: int = 10, ssl_context: Any = None) -> dict[str, Any]:
-    """Strict allowlist offline url_fetcher for WeasyPrint: only inline data: URIs permitted (blocks http/https/ftp/file)."""
+    """Strict allowlist offline url_fetcher for WeasyPrint 70+: only inline data: URIs permitted."""
     low = (url or "").strip().lower()
     if not low.startswith("data:"):
         raise ValueError(f"Non-data URI fetching is disabled in offline STRIX PDF renderer: {url[:80]}")
     import weasyprint
+    urls_mod = getattr(weasyprint, "urls", None)
+    if urls_mod is not None and hasattr(urls_mod, "URLFetcher"):
+        return urls_mod.URLFetcher(allowed_protocols=("data",))(url)
     return weasyprint.default_url_fetcher(url, timeout=timeout, ssl_context=ssl_context)
 
 
@@ -1231,31 +1322,69 @@ def _render_reportlab_fallback_pdf(
     appearance_id: str,
     fallback_reason: str,
     pagination_coverage: dict[str, Any] | None = None,
+    design_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Tested ReportLab 5.1.0 fallback PDF renderer guaranteeing availability if WeasyPrint fails."""
+    """Tested ReportLab fallback PDF renderer honoring optional ReportDesigner colors/geometry/toggles."""
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.pagesizes import A3, A4, LETTER, landscape
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
     profile = DOCUMENT_PROFILES.get(profile_id, DOCUMENT_PROFILES["complete_technical"])
     app = DOCUMENT_APPEARANCES.get(appearance_id, DOCUMENT_APPEARANCES["enterprise_navy"])
+    dc = design_config or {}
+    pri_hex = str(dc.get("primary") or app["primary"])
+    acc_hex = str(dc.get("accent") or app["accent"])
+    doc_title = str(dc.get("title") or profile["title"])
+    doc_sub = str(dc.get("subtitle") or "")
+    doc_org = str(dc.get("org") or "Hybrid STRIX Automatic Documentation Platform")
+    m_mm = max(8.0, min(32.0, float(dc.get("margin_mm") or 16.0)))
+    f_pt = max(7.5, min(13.0, float(dc.get("font_size_pt") or 9.0)))
+    p_map = {"A3": A3, "A4": A4, "LETTER": LETTER, "Letter": LETTER}
+    psize = p_map.get(str(dc.get("paper_size") or "A4"), A4)
+    if str(dc.get("orientation") or "portrait").lower() == "landscape":
+        psize = landscape(psize)
+
     styles = getSampleStyleSheet()
-    h1 = ParagraphStyle("StrixH1", parent=styles["Heading1"], textColor=colors.HexColor(app["primary"]))
-    h2 = ParagraphStyle("StrixH2", parent=styles["Heading2"], textColor=colors.HexColor(app["primary"]))
-    body = ParagraphStyle("StrixBody", parent=styles["Normal"], fontSize=9, leading=13)
+    h1 = ParagraphStyle("StrixH1", parent=styles["Heading1"], textColor=colors.HexColor(pri_hex))
+    h2 = ParagraphStyle("StrixH2", parent=styles["Heading2"], textColor=colors.HexColor(acc_hex if dc.get("accent") else pri_hex))
+    body = ParagraphStyle("StrixBody", parent=styles["Normal"], fontSize=f_pt, leading=f_pt + 4.0)
+
+    def _draw_chrome(canvas_obj: Any, doc_obj: Any) -> None:
+        canvas_obj.saveState()
+        pw, ph = psize
+        canvas_obj.setFont("Helvetica", 7.5)
+        canvas_obj.setFillColor(colors.HexColor("#475569"))
+        if dc.get("show_header", True):
+            hdr_t = str(dc.get("header_text") or f"{doc_org} · {snapshot.project_id}")[:100]
+            canvas_obj.drawString(m_mm * mm, ph - (max(6.0, m_mm * 0.55) * mm), hdr_t)
+        if dc.get("show_footer", True):
+            ftr_t = str(dc.get("footer_text") or f"{snapshot.project_id} · {snapshot.snapshot_sha256[:12]}")[:100]
+            canvas_obj.drawString(m_mm * mm, max(5.0, m_mm * 0.45) * mm, ftr_t)
+        if dc.get("show_page_numbers", True):
+            canvas_obj.drawRightString(pw - (m_mm * mm), max(5.0, m_mm * 0.45) * mm, f"Page {doc_obj.page}")
+        canvas_obj.restoreState()
 
     buf = io.BytesIO()
-    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=16 * mm, rightMargin=16 * mm, topMargin=16 * mm, bottomMargin=16 * mm)
+    doc = SimpleDocTemplate(
+        buf, pagesize=psize,
+        leftMargin=m_mm * mm, rightMargin=m_mm * mm,
+        topMargin=max(m_mm, 14.0) * mm, bottomMargin=max(m_mm, 14.0) * mm,
+    )
+    usable_w = psize[0] - (2.0 * m_mm * mm)
     story = [
-        Paragraph(_html.escape(profile["title"]), h1),
-        Paragraph(_html.escape(f"Project: {snapshot.project_id} | Run: {snapshot.assessment_run_id} | Report: {snapshot.report_id} | v{snapshot.document_version}"), body),
+        Paragraph(_html.escape(doc_title), h1),
+    ]
+    if doc_sub:
+        story.append(Paragraph(_html.escape(doc_sub), body))
+    story.extend([
+        Paragraph(_html.escape(f"Organization: {doc_org} | Project: {snapshot.project_id} | Run: {snapshot.assessment_run_id} | Report: {snapshot.report_id} | v{snapshot.document_version}"), body),
         Paragraph(_html.escape(f"Snapshot SHA-256: {snapshot.snapshot_sha256}"), body),
         Paragraph(_html.escape(f"Renderer Note: Fallback ReportLab renderer invoked ({fallback_reason[:160]})."), body),
         Spacer(1, 8),
         Paragraph("Executive Summary & Canonical Counts", h2),
-    ]
+    ])
     rows = [
         ["Metric", "Value"],
         ["Unique Findings (All States)", str(len(snapshot.finding_records))],
@@ -1266,12 +1395,12 @@ def _render_reportlab_fallback_pdf(
         ["False Positives (Documented Below)", str(snapshot.verification_distribution.get("false_positive", 0))],
         ["Evidence References", str(snapshot.evidence_integrity_status.get("total_evidence_references", 0))],
     ]
-    t = Table(rows, colWidths=[65 * mm, 105 * mm])
+    t = Table(rows, colWidths=[usable_w * 0.42, usable_w * 0.58])
     t.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(app["primary"])),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(pri_hex)),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-        ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+        ("FONTSIZE", (0, 0), (-1, -1), max(7.5, f_pt - 0.5)),
     ]))
     story.append(t)
     story.append(Spacer(1, 8))
@@ -1296,12 +1425,12 @@ def _render_reportlab_fallback_pdf(
             ["Unsupported Statements / Conflicts", f"Unsupported: {us.get('count', 0)} | Conflicts: {ce.get('count', 0)} (auto_resolved=False)"],
             ["Advisory AI Status", f"ADVISORY ONLY ({adv.get('status', 'readonly')}) | ag12_overridden=False"],
         ]
-        t_ea = Table(ea_rows, colWidths=[72 * mm, 98 * mm])
+        t_ea = Table(ea_rows, colWidths=[usable_w * 0.44, usable_w * 0.56])
         t_ea.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(app["primary"])),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(pri_hex)),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
             ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("FONTSIZE", (0, 0), (-1, -1), max(7.0, f_pt - 1.0)),
         ]))
         story.append(t_ea)
         story.append(Spacer(1, 8))
@@ -1309,15 +1438,16 @@ def _render_reportlab_fallback_pdf(
     # Phase 6.7 Section 22 parity: explicit pagination & export coverage transparency notice
     pc = pagination_coverage or {}
     tot_f = int(pc.get("total_finding_count", len(snapshot.finding_records)))
-    cap_f = int(pc.get("max_detailed_cards_configured", 80))
+    cap_f = int(dc.get("max_detailed_findings") or pc.get("max_detailed_cards_configured", 80))
     exp_f = min(tot_f, cap_f)
     omit_f = max(0, tot_f - exp_f)
+    show_rem = bool(dc.get("show_remediation_section", True))
     story.append(
         Paragraph(
             _html.escape(
-                f"Report Coverage & Pagination Transparency (Phase 6.7): Total Findings={tot_f}, "
+                f"Report Coverage & Pagination Transparency: Total Findings={tot_f}, "
                 f"Fallback Cap Per Category={cap_f}, Expanded={exp_f}, Omitted Detailed={omit_f} (zero silent omission — "
-                f"complete dataset preserved in report_data.json, complete_technical.html, sarif_2.1.0.json, excel workbook, multi-volume PDF)."
+                f"complete dataset preserved in canonical JSON, HTML, Markdown, SARIF 2.1.0, and multi-volume exports)."
             ),
             body,
         )
@@ -1347,10 +1477,10 @@ def _render_reportlab_fallback_pdf(
                 if note:
                     line += f" | Rationale: {note[:220]}"
                 story.append(Paragraph(_html.escape(line), body))
-                if f.remediation_guidance and bk != "false_positive":
+                if show_rem and f.remediation_guidance and bk != "false_positive":
                     story.append(Paragraph(_html.escape(f"Remediation: {f.remediation_guidance[:400]}"), body))
             story.append(Spacer(1, 4))
-    doc.build(story)
+    doc.build(story, onFirstPage=_draw_chrome, onLaterPages=_draw_chrome)
     _atomic_write_bytes(pdf_path, buf.getvalue())
     return {"renderer_used": "reportlab_fallback", "fallback_reason": fallback_reason}
 
@@ -1379,6 +1509,9 @@ def stamp_and_verify_pdf(
     *,
     profile_id: str,
     renderer_used: str,
+    title_override: str = "",
+    author_override: str = "",
+    document_version_override: str = "",
 ) -> dict[str, Any]:
     """Use pypdf 7.2.0 to stamp clean metadata and verify page count & extractable searchable text."""
     import pypdf
@@ -1392,15 +1525,15 @@ def stamp_and_verify_pdf(
     writer = pypdf.PdfWriter()
     writer.append(reader)
     writer.add_metadata({
-        "/Title": f"{profile['title']} — {snapshot.project_id}",
-        "/Author": "Hybrid STRIX Automatic Documentation Platform",
+        "/Title": f"{title_override or profile['title']} — {snapshot.project_id}",
+        "/Author": author_override or "Hybrid STRIX Automatic Documentation Platform",
         "/Subject": f"Security Assessment Documentation ({snapshot.assessment_run_id})",
         "/Creator": f"Hybrid STRIX doc_platform v{DOC_PLATFORM_VERSION} ({renderer_used})",
         "/Producer": f"Hybrid STRIX / {renderer_used}",
         "/STRIXReportID": snapshot.report_id,
         "/STRIXProjectID": snapshot.project_id,
         "/STRIXSnapshotSHA256": snapshot.snapshot_sha256,
-        "/STRIXDocumentVersion": str(snapshot.document_version),
+        "/STRIXDocumentVersion": str(document_version_override or snapshot.document_version),
     })
     buf = io.BytesIO()
     writer.write(buf)
@@ -1608,7 +1741,22 @@ def render_docx_from_snapshot(
         row[0].text = str(k)
         row[1].text = str(v)
 
-    d.add_heading("2. Finding Documentation", level=1)
+    d.add_heading(f"2. Master Findings Register ({len(snapshot.finding_records)})", level=1)
+    if not snapshot.finding_records:
+        d.add_paragraph("No findings recorded in this snapshot.")
+    else:
+        rt = d.add_table(rows=1, cols=5)
+        for ci, lbl in enumerate(("Finding ID", "Title", "Severity", "AG-12 State", "CWE")):
+            rt.rows[0].cells[ci].text = lbl
+        for f in snapshot.finding_records:
+            row_c = rt.add_row().cells
+            row_c[0].text = f.finding_id
+            row_c[1].text = f.title[:140]
+            row_c[2].text = f.severity.upper()
+            row_c[3].text = f.verification_bucket
+            row_c[4].text = f.cwe or "—"
+
+    d.add_heading("3. Detailed Finding Documentation", level=1)
     if not snapshot.finding_records:
         d.add_paragraph("No findings recorded in this snapshot.")
     else:
@@ -1634,6 +1782,11 @@ def render_docx_from_snapshot(
             if f.counterevidence:
                 d.add_paragraph(f"Counterevidence: {f.counterevidence[:1200]}")
             d.add_paragraph(f"Remediation Guidance: {f.remediation_guidance[:1500]}")
+        if len(snapshot.finding_records) > 120:
+            d.add_paragraph(
+                f"Truncation Notice: Detailed cards rendered for first 120 of {len(snapshot.finding_records)} findings; "
+                f"all {len(snapshot.finding_records)} findings are enumerated in Section 2 Master Findings Register above."
+            )
 
     buf = io.BytesIO()
     d.save(buf)

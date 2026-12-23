@@ -655,7 +655,7 @@ def build_and_sign_document_manifest(
         "legal_hold": False,
         "signature_status": "ED25519_SIGNED_INTACT",
         "signature": sig,
-        "searchable_summary_text": searchable_summary_text[:16000],
+        "searchable_summary_text": searchable_summary_text[:64000],
     }
 
 

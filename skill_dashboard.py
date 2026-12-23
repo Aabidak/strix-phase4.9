@@ -363,26 +363,30 @@ def api_ctf_overview() -> dict[str, Any]:
 
 
 @app.get("/api/ctf/sessions")
-def api_ctf_sessions() -> dict[str, Any]:
+def api_ctf_sessions(authorization: str | None = Header(default=None)) -> dict[str, Any]:
     """List recorded operator CTF sessions under Desktop/Strix_Hybrid-CTF_V1/."""
+    from nexus.enterprise_p65.auth_guard import enforce_rbac
     from ctf.session_documentation import CTFSessionDocumentationManager
 
+    enforce_rbac(authorization, "reports:read")
     mgr = CTFSessionDocumentationManager()
-    sessions = mgr.list_sessions()
+    sessions = _ctf_mask_payload_deep(mgr.list_sessions())
     return {
         "ok": True,
         "phase_root": str(mgr.phase_root),
-        "count": len(sessions),
-        "sessions": sessions,
+        "count": len(sessions) if isinstance(sessions, list) else 0,
+        "sessions": sessions if isinstance(sessions, list) else [],
     }
 
 
 @app.get("/api/ctf/sessions/{session_name}")
-def api_ctf_session_detail(session_name: str) -> dict[str, Any]:
+def api_ctf_session_detail(session_name: str, authorization: str | None = Header(default=None)) -> dict[str, Any]:
     """Inspect one recorded CTF session with masked flags and hash-chain ledger check."""
+    from nexus.enterprise_p65.auth_guard import enforce_rbac
     from ctf.session_documentation import CTFSessionDocumentationManager, resolve_evidence_dir
     from ctf.verification_7state import AppendOnlyVerificationLedger
 
+    enforce_rbac(authorization, "reports:read")
     mgr = CTFSessionDocumentationManager()
     try:
         manifest = mgr.get_session(session_name)
@@ -398,17 +402,20 @@ def api_ctf_session_detail(session_name: str) -> dict[str, Any]:
     )
     return {
         "ok": True,
-        "session": manifest,
-        "verification_ledger": ledger_status,
+        "session": _ctf_mask_payload_deep(manifest),
+        "verification_ledger": _ctf_mask_payload_deep(ledger_status),
     }
 
 
 @app.get("/api/ctf/sessions/{session_name}/download/{artifact}")
-def api_ctf_session_download(session_name: str, artifact: str):
+def api_ctf_session_download(session_name: str, artifact: str, authorization: str | None = Header(default=None)):
     """Strictly contained read-only download of a session documentation artifact."""
-    from fastapi.responses import FileResponse
-    from ctf.session_documentation import CTFSessionDocumentationManager, sanitize_identifier
+    from fastapi.responses import FileResponse, Response
+    from nexus.enterprise_p65.auth_guard import enforce_rbac
+    from nexus.enterprise_p65.rbac_and_audit import redact_text_with_hash_tag
+    from ctf.session_documentation import CTFSessionDocumentationManager, _mask_ctf_tokens_in_text, sanitize_identifier
 
+    enforce_rbac(authorization, "reports:read")
     mgr = CTFSessionDocumentationManager()
     try:
         safe_session = sanitize_identifier(session_name, kind="session")
@@ -419,6 +426,14 @@ def api_ctf_session_download(session_name: str, artifact: str):
     session_dir = (mgr.phase_root / safe_session).resolve()
     if not session_dir.is_dir() or (mgr.phase_root / safe_session).is_symlink():
         raise HTTPException(status_code=404, detail="Session not found")
+
+    disclosure_mode = "masked"
+    try:
+        smf = json.loads((session_dir / "session_manifest.json").read_text(encoding="utf-8", errors="ignore"))
+        if isinstance(smf, dict) and smf.get("disclosure_mode"):
+            disclosure_mode = str(smf["disclosure_mode"]).strip().lower()
+    except Exception:
+        pass
 
     search_dirs = [
         session_dir,
@@ -448,11 +463,29 @@ def api_ctf_session_download(session_name: str, artifact: str):
         ".html": "text/html; charset=utf-8",
         ".md": "text/markdown; charset=utf-8",
         ".json": "application/json",
+        ".txt": "text/plain; charset=utf-8",
     }
+    sec_headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'",
+        "Content-Disposition": f'attachment; filename="{target.name}"',
+    }
+    suf = target.suffix.lower()
+    if disclosure_mode != "authorized_plaintext" and suf in (".md", ".html", ".json", ".txt"):
+        raw_txt = target.read_text(encoding="utf-8", errors="replace")
+        red_res = redact_text_with_hash_tag(raw_txt)
+        red_txt = red_res[0] if isinstance(red_res, tuple) else str(red_res)
+        red_txt = _mask_ctf_tokens_in_text(red_txt)
+        return Response(
+            content=red_txt.encode("utf-8"),
+            media_type=media_map.get(suf, "application/octet-stream"),
+            headers=sec_headers,
+        )
     return FileResponse(
         path=str(target),
-        media_type=media_map.get(target.suffix.lower(), "application/octet-stream"),
+        media_type=media_map.get(suf, "application/octet-stream"),
         filename=target.name,
+        headers=sec_headers,
     )
 
 
@@ -569,15 +602,45 @@ def api_ctf_workspace_start(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @app.get("/api/ctf/workspaces/{workspace_id}/writeup", response_class=HTMLResponse)
-def api_ctf_workspace_writeup(workspace_id: str) -> HTMLResponse:
+def api_ctf_workspace_writeup(
+    workspace_id: str,
+    mask_flags: bool = False,
+    authorization: str | None = Header(default=None),
+) -> HTMLResponse:
+    from nexus.enterprise_p65.auth_guard import enforce_rbac
+    from nexus.enterprise_p65.rbac_and_audit import redact_text_with_hash_tag
     from ctf import CTFWorkspaceEngine
-    ws = CTFWorkspaceEngine().load_workspace(workspace_id)
+    from ctf.session_documentation import _mask_ctf_tokens_in_text
+
+    enforce_rbac(authorization, "reports:read")
+    eng = CTFWorkspaceEngine()
+    ws = eng.load_workspace(workspace_id)
     if not ws:
         raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
-    html_p = Path((ws.get("writeup_files") or {}).get("html", ""))
-    if not html_p.is_file():
+    html_raw = str((ws.get("writeup_files") or {}).get("html", "")).strip()
+    if not html_raw:
         raise HTTPException(status_code=404, detail="Writeup HTML not found")
-    return HTMLResponse(html_p.read_text(encoding="utf-8"))
+    html_p = Path(html_raw)
+    if html_p.is_symlink() or not html_p.is_file():
+        raise HTTPException(status_code=404, detail="Writeup HTML not found")
+    ws_root = Path(str(ws.get("workspace_dir") or eng.base_root)).resolve()
+    try:
+        html_res = html_p.resolve()
+        html_res.relative_to(ws_root)
+    except Exception:
+        raise HTTPException(status_code=403, detail="Writeup path outside workspace boundary")
+    raw_txt = html_res.read_text(encoding="utf-8", errors="replace")
+    red_res = redact_text_with_hash_tag(raw_txt)
+    red_txt = red_res[0] if isinstance(red_res, tuple) else str(red_res)
+    if mask_flags:
+        red_txt = _mask_ctf_tokens_in_text(red_txt)
+    return HTMLResponse(
+        content=red_txt,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'",
+        },
+    )
 
 
 @app.get("/api/brain/ctf")
@@ -4019,14 +4082,15 @@ def api_get_extended_ecosystem(query: str = "", limit: int = 8) -> dict[str, Any
 
 
 @app.get("/api/findings/combined-pdf")
-def api_get_combined_findings_pdf(project_id: str = "", refresh: int = 0):
+def api_get_combined_findings_pdf(project_id: str = "", refresh: int = 0, authorization: str | None = Header(default=None)):
     """
     Compile (or serve up-to-date) `ALL_FINDINGS_COMBINED.pdf` combining all individual
     finding report files in the exact STRIX finding format.
-    Served on `:9095/api/findings/combined-pdf` and `:9096/api/brain/findings/combined-pdf`.
+    Served on `:9195/api/findings/combined-pdf` and `:9196/api/brain/findings/combined-pdf`.
     """
     import re as _re_pdf
     from fastapi.responses import FileResponse
+    from nexus.enterprise_p65.auth_guard import enforce_rbac
     from enterprise.combined_findings_pdf import generate_combined_findings_pdf
     from nexus.live_finding_lifecycle import find_active_native_run_dir_for_project
     from nexus.visual_brain_telemetry import (
@@ -4035,6 +4099,11 @@ def api_get_combined_findings_pdf(project_id: str = "", refresh: int = 0):
     )
 
     req_pid_pdf = (project_id or "").strip()
+    enforce_rbac(authorization, "reports:read", target_project=req_pid_pdf or None)
+    _pdf_sec_headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'",
+    }
     if req_pid_pdf.startswith("CTF:"):
         cid_name = req_pid_pdf.split("CTF:", 1)[1].strip()
         if not cid_name or "/" in cid_name or "\\" in cid_name or ".." in cid_name:
@@ -4064,6 +4133,7 @@ def api_get_combined_findings_pdf(project_id: str = "", refresh: int = 0):
             path=pdf_path_s,
             media_type="application/pdf",
             filename=f"{cid_name}_FINDINGS.pdf",
+            headers=_pdf_sec_headers,
         )
 
     standalone_nrd = _resolve_standalone_native_run_dir(req_pid_pdf)
@@ -4120,6 +4190,7 @@ def api_get_combined_findings_pdf(project_id: str = "", refresh: int = 0):
             path=str(out_pdf),
             media_type="application/pdf",
             filename=_nat_pdf_name,
+            headers=_pdf_sec_headers,
         )
 
     ro_store = _call_resolve_active_store(project_id, read_only=True)
@@ -4253,6 +4324,7 @@ def api_get_combined_findings_pdf(project_id: str = "", refresh: int = 0):
         path=str(out_pdf),
         media_type="application/pdf",
         filename=_pdf_fname,
+        headers=_pdf_sec_headers,
     )
 
 

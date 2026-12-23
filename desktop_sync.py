@@ -330,13 +330,27 @@ def find_existing_desktop_domain_dir(domain: str, base_dir: Path = DESKTOP_BASE)
     return None
 
 
+def _resolve_ctf_home_safe() -> str:
+    """Resolve active STRIX CTF home strictly without ever referencing Enterprise ~/.strix."""
+    try:
+        from strix_paths import get_strix_home
+        return str(get_strix_home())
+    except Exception:
+        for var in ("STRIX_CTF_HOME", "STRIX_HOME"):
+            val = os.environ.get(var, "").strip()
+            if val and "/.strix" not in val and not val.rstrip("/").endswith(".strix"):
+                return os.path.expanduser(val)
+        return str(Path(__file__).resolve().parent)
+
+
 def _redact_sync_text(raw: Any) -> str:
     txt = str(raw if raw is not None else "")
     if not txt:
         return txt
     try:
-        if __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix") not in sys.path:
-            sys.path.insert(0, __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
+        _home_s = _resolve_ctf_home_safe()
+        if _home_s not in sys.path:
+            sys.path.insert(0, _home_s)
         from enterprise.safety import redact_sensitive
         txt = redact_sensitive(txt)
     except Exception:
@@ -798,12 +812,13 @@ def render_enterprise_summary_md(
     _ag12_rid = str(os.environ.get("STRIX_ACTIVE_RUN_ID") or run_meta.get("enterprise_run_id") or "").strip()
     try:
         import sys as _ds_sys
-        if __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix") not in _ds_sys.path:
-            _ds_sys.path.insert(0, __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
+        _home_s = _resolve_ctf_home_safe()
+        if _home_s not in _ds_sys.path:
+            _ds_sys.path.insert(0, _home_s)
         from enterprise.state import AssessmentStateStore as _DsStore
         from nexus.finding_accuracy import enforce_confirmed_promotion_gate as _ds_gate
         from nexus.live_finding_lifecycle import _match_decision as _ds_match, load_verification_decisions as _ds_load_dec
-        _ep_root = Path(os.environ.get("STRIX_PROJECTS_ROOT") or __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "ctf_projects"))
+        _ep_root = Path(os.environ.get("STRIX_PROJECTS_ROOT") or os.path.join(_home_s, "ctf_projects"))
         _cand_pdir: Path | None = None
         if _ag12_pid and (_ep_root / _ag12_pid).is_dir():
             _cand_pdir = _ep_root / _ag12_pid
@@ -2134,8 +2149,9 @@ def render_agent_communication_and_intelligence_md(run_dir: Path, dest_dir: Path
     invoked MCP tools, executed Methodologies, communicated TTPs, and Live Verification Queue status.
     """
     try:
-        if __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix") not in sys.path:
-            sys.path.insert(0, __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
+        _home_s = _resolve_ctf_home_safe()
+        if _home_s not in sys.path:
+            sys.path.insert(0, _home_s)
         from nexus.live_finding_lifecycle import _redact_live_evidence, find_project_and_run_for_native_dir
         from nexus.visual_brain_telemetry import build_agents_view, build_mcp_view, build_methodologies_view
     except Exception:
@@ -2334,8 +2350,9 @@ def sync_run_to_dest(
     # 4. Combine all individual finding files (vulnerabilities/*.md) into one print-ready `<targetname>-<type>.pdf`
     if not skip_pdf_render:
         try:
-            if __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix") not in sys.path:
-                sys.path.insert(0, __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
+            _home_s = _resolve_ctf_home_safe()
+            if _home_s not in sys.path:
+                sys.path.insert(0, _home_s)
             from enterprise.combined_findings_pdf import generate_combined_findings_pdf
 
             pdf_name = infer_combined_pdf_filename(dest_dir, domain, run_dir, ext="pdf")
@@ -2387,7 +2404,7 @@ def sync_run_to_dest(
             in_mem_ok = (ck_key not in ckpt_map) or ((now_m - float(ckpt_map[ck_key])) >= 90.0)
             if in_mem_ok:
                 explicit_pdir = os.environ.get("STRIX_ACTIVE_PROJECT_DIR", "").strip()
-                projects_root = Path(os.environ.get("STRIX_PROJECTS_DIR", "").strip() or __import__("os").path.join(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"), "ctf_projects"))
+                projects_root = Path(os.environ.get("STRIX_PROJECTS_DIR", "").strip() or os.path.join(_resolve_ctf_home_safe(), "ctf_projects"))
                 pdir = Path(explicit_pdir) if explicit_pdir else (projects_root / active_pid)
                 if pdir.is_dir():
                     safe_rk = re.sub(r"[^A-Za-z0-9_.-]+", "_", active_rid or run_dir.name)[:64]
@@ -2404,8 +2421,9 @@ def sync_run_to_dest(
                             stamp_p.write_text(f"{now_w:.3f}\n", encoding="utf-8")
                         except OSError:
                             pass
-                        if __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix") not in sys.path:
-                            sys.path.insert(0, __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
+                        _home_s2 = _resolve_ctf_home_safe()
+                        if _home_s2 not in sys.path:
+                            sys.path.insert(0, _home_s2)
                         from enterprise.state import AssessmentStateStore
                         from nexus.native_bridge import reconcile_native_strix_telemetry
                         store = AssessmentStateStore(pdir)
@@ -3550,7 +3568,7 @@ def _sync_ctf_session_from_native_run_locked(
 
     _sweep_root_clutter_into_grouped_folders(session_dir)
 
-    # Read run.json session token usage & primary model (read-only)
+    # Read run.json session token usage & primary model (read-only, including llm_usage fallback & TOKEN_USAGE.json)
     run_total_tokens = 0
     run_model_label = ""
     run_json_path = run_dir / "run.json"
@@ -3561,9 +3579,20 @@ def _sync_ctf_session_from_native_run_locked(
                 lu = rj_obj.get("llm_usage") or {}
                 if isinstance(lu, dict):
                     run_total_tokens = int(lu.get("total_tokens") or 0)
-                run_model_label = str(rj_obj.get("model") or "").strip()
+                    run_model_label = str(lu.get("model") or lu.get("active_model") or "").strip()
+                if not run_model_label:
+                    run_model_label = str(rj_obj.get("model") or rj_obj.get("active_model") or "").strip()
         except Exception:
             pass
+    if not run_model_label:
+        tu_p = session_dir / "TOKEN_USAGE.json"
+        if tu_p.is_file():
+            try:
+                tu_obj = json.loads(tu_p.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(tu_obj, dict):
+                    run_model_label = str(tu_obj.get("active_model") or tu_obj.get("model") or "").strip()
+            except Exception:
+                pass
 
     # Read complete agent name & task metadata from `.state/agents.json`
     agent_names: dict[str, str] = {}
@@ -3633,7 +3662,7 @@ def _sync_ctf_session_from_native_run_locked(
         bl = str(fi.get("best_lab") or "")
         return bl in ("", lab_code.upper())
 
-    def _resolve_best_agent_for_flag(fl: str, default_contrib: str, lab_code: str = "") -> str:
+    def _resolve_best_agent_for_flag(fl: str, default_contrib: str, lab_code: str = "", default_sid: str = "") -> str:
         fi = flag_intel.get(fl) or {}
         sids = list(fi.get("sids") or [])
         lab_u = lab_code.upper() if lab_code else ""
@@ -3644,7 +3673,7 @@ def _sync_ctf_session_from_native_run_locked(
                 if nm and _agent_assigned_lab(nm, s_id) == lab_u:
                     return nm
             # 2. Exact lab-assigned default_contrib or by_lab[lab_u] if present in sids
-            if default_contrib and _agent_assigned_lab(default_contrib) == lab_u:
+            if default_contrib and _agent_assigned_lab(default_contrib, default_sid) == lab_u:
                 return default_contrib
             bl_sid = by_lab.get(lab_u, "")
             if bl_sid and bl_sid in sids and agent_names.get(bl_sid, "").strip():
@@ -3659,9 +3688,19 @@ def _sync_ctf_session_from_native_run_locked(
                 return nm
         # 4. Non-mismatched default_contrib
         if default_contrib and default_contrib != "RecordedNativeAgent" and default_contrib.lower() not in ("root agent", "root"):
-            if not lab_u or _agent_assigned_lab(default_contrib) in ("", lab_u):
+            if not lab_u or _agent_assigned_lab(default_contrib, default_sid) in ("", lab_u):
                 return default_contrib
-        # 5. Fallback: first chronological non-Root agent in sids, then default_contrib
+        # 5. Fallback: prefer non-Root agent in sids unassigned/matching lab, then default_contrib, then first non-Root in sids (never fabricate Worker-LAB-XXX)
+        for s_id in sids:
+            nm = agent_names.get(s_id, "").strip()
+            if not nm or nm.lower() in ("root agent", "root"):
+                continue
+            asgn = _agent_assigned_lab(nm, s_id)
+            if lab_u and asgn and asgn != lab_u:
+                continue
+            return nm
+        if default_contrib and (not lab_u or _agent_assigned_lab(default_contrib, default_sid) in ("", lab_u)):
+            return default_contrib
         for s_id in sids:
             nm = agent_names.get(s_id, "").strip()
             if nm and nm.lower() not in ("root agent", "root"):
@@ -3948,7 +3987,7 @@ def _sync_ctf_session_from_native_run_locked(
                 cand_flag = ""
             fi = flag_intel.get(cand_flag) or {}
             sid_match = _best_sid_for_lab_flag(eff_lab, cand_flag, aid)
-            contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib, eff_lab) if cand_flag else base_contrib
+            contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib, eff_lab, aid) if cand_flag else base_contrib
             val_ok_ev = bool(_VALIDATOR_OK_RX.search(ev_text)) and not bool(_VALIDATOR_FAIL_RX.search(ev_text)) and (cand_flag in ev_text if cand_flag else False)
             flag_accepted = bool(cand_flag and (fi.get("accepted") or val_ok_ev))
             flag_diff_ws = bool(cand_flag and not flag_accepted and fi.get("diff_ws"))
@@ -4041,7 +4080,7 @@ def _sync_ctf_session_from_native_run_locked(
                 continue
             fi = flag_intel.get(cand_flag) or {}
             sid_match = _best_sid_for_lab_flag(eff_lab, cand_flag, sid_s)
-            contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib, eff_lab)
+            contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib, eff_lab, sid_s)
             match_lines = _extract_matching_lines(f"{res_sum}\n" + "\n".join(f_list), keep_flag=cand_flag, allowed_lab=eff_lab)
             single_lab_finish = (len(pairs) == 1 and (not worker_default_lab or worker_default_lab == eff_lab))
             local_title_src = ""
@@ -4115,6 +4154,29 @@ def _sync_ctf_session_from_native_run_locked(
                 "tokens_used": 0,
             })
 
+    # Helper to split raw vulnerability markdown into distinct sections (avoids triplication & heading injection)
+    def _split_vuln_md_sections(md_body: str) -> tuple[str, str, str]:
+        sec_desc: list[str] = []
+        sec_tech: list[str] = []
+        sec_ev: list[str] = []
+        cur = sec_desc
+        for ln in md_body.splitlines():
+            s = ln.strip()
+            if s.startswith("## ") or s.startswith("# "):
+                h_low = s.lstrip("#").strip().lower()
+                if any(k in h_low for k in ("evidence", "proof of concept", "poc", "reproduction", "output", "request")):
+                    cur = sec_ev
+                elif any(k in h_low for k in ("analysis", "methodology", "root cause", "technical", "counterevidence")):
+                    cur = sec_tech
+                else:
+                    cur = sec_desc
+                continue
+            cur.append(ln)
+        d_txt = "\n".join(sec_desc).strip() or md_body[:1200]
+        t_txt = "\n".join(sec_tech).strip()
+        e_txt = "\n".join(sec_ev).strip()
+        return d_txt[:1800], t_txt[:2600], e_txt[:3600]
+
     # Source C: Individual vulnerabilities/*.md reports split cleanly by LAB-XXX / flag
     if src_vulns_dir.is_dir():
         for vmd in sorted(src_vulns_dir.glob("*.md")):
@@ -4125,6 +4187,9 @@ def _sync_ctf_session_from_native_run_locked(
             title_line = body.splitlines()[0].lstrip("#").strip() if body.splitlines() else stem
             default_lab = _extract_authoritative_lab_code(target_url=_extract_target_url(body), title=title_line, body_text=body)
             vmd_flags = [f for f in _extract_real_flags(body) if f not in rejected_or_invented]
+            parsed_desc, parsed_tech, parsed_ev = _split_vuln_md_sections(body)
+            raw_copy_p = notes_dir / "raw_vulnerabilities" / vmd.name
+            art_list = [str(raw_copy_p)] if raw_copy_p.is_file() else [str(vmd)]
             for p_lab, cand_flag in _partition_flags_by_target(vmd_flags, default_lab):
                 eff_lab = p_lab
                 if cand_flag and eff_lab and not _flag_allowed_for_lab(cand_flag, eff_lab):
@@ -4134,7 +4199,7 @@ def _sync_ctf_session_from_native_run_locked(
                 ckey = f"LAB:{eff_lab}" if eff_lab else (f"FLAG:{cand_flag}" if cand_flag else _canonical_finding_key(chal_id, title_line, "", _extract_target_url(body), ""))
                 fi = flag_intel.get(cand_flag) or {}
                 sid_match = _best_sid_for_lab_flag(eff_lab, cand_flag)
-                contrib = _resolve_best_agent_for_flag(cand_flag, "RecordedNativeAgent", eff_lab) if cand_flag else "RecordedNativeAgent"
+                contrib = _resolve_best_agent_for_flag(cand_flag, "RecordedNativeAgent", eff_lab)
                 flag_accepted = bool(cand_flag and (fi.get("accepted") or (_VALIDATOR_OK_RX.search(body) and not _VALIDATOR_FAIL_RX.search(body))))
                 flag_diff_ws = bool(cand_flag and not flag_accepted and fi.get("diff_ws"))
                 exec_cmds = _scoped_commands_for_challenge(eff_lab, cand_flag, sid_match)
@@ -4150,18 +4215,18 @@ def _sync_ctf_session_from_native_run_locked(
                     "cwe": "",
                     "cvss": "",
                     "severity": "",
-                    "summary_text": body[:1800],
+                    "summary_text": parsed_desc,
                     "impact_text": "",
-                    "tech_analysis": body[:3000],
+                    "tech_analysis": parsed_tech,
                     "poc_steps": "",
                     "poc_script": "",
                     "remediation": "",
                     "findings_list": [],
                     "exec_commands": exec_cmds,
-                    "evidence_text": body[:4000],
+                    "evidence_text": parsed_ev,
                     "validator_outputs": _build_val_outputs_for_flag(cand_flag),
                     "tools_used": _infer_tools_from_text(body, "\n".join(exec_cmds)),
-                    "local_artifacts": [],
+                    "local_artifacts": art_list,
                     "candidate_flag": cand_flag,
                     "flag_accepted": flag_accepted,
                     "flag_diff_ws": flag_diff_ws,
@@ -4371,7 +4436,7 @@ def _sync_ctf_session_from_native_run_locked(
                         if cand_flag and eff_lab and not _flag_allowed_for_lab(cand_flag, eff_lab):
                             cand_flag = ""
                         fi = flag_intel.get(cand_flag) or {}
-                        contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib, eff_lab) if cand_flag else base_contrib
+                        contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib, eff_lab, c_aid) if cand_flag else base_contrib
                         sid_match = _best_sid_for_lab_flag(eff_lab, cand_flag, c_aid)
                         flag_accepted = bool(cand_flag and fi.get("accepted"))
                         flag_diff_ws = bool(cand_flag and not flag_accepted and fi.get("diff_ws"))
@@ -4503,12 +4568,15 @@ def _sync_ctf_session_from_native_run_locked(
             "tokens_used": 0,
         })
 
-    # One-time v4 -> v5 live manifest upgrade: purge stale crammed multi-flag/non-LAB reports and rotate old ledger
-    desired_disclosure = os.environ.get("STRIX_CTF_DISCLOSURE_MODE", "plaintext").strip().lower()
-    if desired_disclosure not in ("masked", "redacted", "plaintext"):
-        desired_disclosure = "plaintext"
-
+    # Respect explicit STRIX_CTF_DISCLOSURE_MODE or locked session setting; local Desktop native runs default to plaintext
     manifest = mgr.get_session(session_name)
+    env_disc = os.environ.get("STRIX_CTF_DISCLOSURE_MODE", "").strip().lower()
+    if env_disc in ("masked", "redacted", "plaintext"):
+        desired_disclosure = env_disc
+    elif manifest.get("disclosure_mode_locked") and str(manifest.get("disclosure_mode") or "").strip().lower() in ("masked", "redacted", "plaintext"):
+        desired_disclosure = str(manifest["disclosure_mode"]).strip().lower()
+    else:
+        desired_disclosure = "plaintext"
     migrated = False
     if int(manifest.get("native_sync_version") or 1) < 7 or manifest.get("layout_mode") != "grouped":
         old_chals = list(manifest.get("challenges") or [])

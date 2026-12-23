@@ -995,7 +995,8 @@
     if (sel) {
       sel.innerHTML = state.projectsList.map((p) => {
         const pid = p.project_id || p.id || "";
-        const lbl = redactTarget(p.target_label || p.target || pid);
+        const rawLbl = cleanId(p.target_label) || cleanId(p.target) || pid;
+        const lbl = redactTarget(rawLbl);
         return `<option value="${esc(pid)}" ${pid === prev ? "selected" : ""}>${esc(lbl)} (${esc(pid)})</option>`;
       }).join("") || `<option value="">No projects found</option>`;
     }
@@ -1018,8 +1019,12 @@
       btn.classList.remove("is-live");
       return;
     }
+    const cleanLbl = (v) => {
+      const s = String(v || "").trim();
+      return (!s || s === "—" || s.toUpperCase() === "UNKNOWN" || s.toUpperCase() === "N/A") ? "" : s;
+    };
     const isLive = Boolean(cur.is_live || String(cur.run_status || cur.status || "").toLowerCase() === "running");
-    const baseName = redactTarget(cur.target_label || cur.target || cur.project_id || "Active Project");
+    const baseName = redactTarget(cleanLbl(cur.target_label) || cleanLbl(cur.target) || cleanLbl(cur.project_id) || "Active Project");
     const name = cur.session_name && !baseName.includes(cur.session_name) ? `${cur.session_name} (${baseName})` : baseName;
     lbl.textContent = name;
     lbl.title = `${name} (${cur.project_id || ""})`;
@@ -1059,9 +1064,13 @@
     const liveItems = filtered.filter((p) => Boolean(p.is_live || String(p.run_status || p.status || "").toLowerCase() === "running"));
     const otherItems = filtered.filter((p) => !liveItems.includes(p));
 
+    const cleanOptLbl = (v) => {
+      const s = String(v || "").trim();
+      return (!s || s === "—" || s.toUpperCase() === "UNKNOWN" || s.toUpperCase() === "N/A") ? "" : s;
+    };
     const renderOpt = (p, isLive) => {
       const pid = p.project_id || p.id || "";
-      const baseName = redactTarget(p.target_label || p.target || pid);
+      const baseName = redactTarget(cleanOptLbl(p.target_label) || cleanOptLbl(p.target) || pid);
       const name = p.session_name && !baseName.includes(p.session_name) ? `${p.session_name} (${baseName})` : baseName;
       const st = String(p.run_status || p.status || "idle").toLowerCase();
       const selected = pid === state.projectId;
@@ -1173,6 +1182,9 @@
     const dr = $("detail-drawer");
     const wasOpen = dr && dr.classList.contains("open");
     if (dr) dr.classList.remove("open");
+    if (window.StrixDocsStudio && typeof window.StrixDocsStudio.disposeDrawer === "function") {
+      try { window.StrixDocsStudio.disposeDrawer(); } catch (_) {}
+    }
     if (wasOpen && state._lastDrawerOpener && state._lastDrawerOpener.isConnected) {
       try { state._lastDrawerOpener.focus(); } catch (_) {}
       state._lastDrawerOpener = null;
@@ -2111,7 +2123,7 @@
   }
   async function _strixLoadP610() {
     _ensureLazyCss("/enterprise-ui/p610-visual-intel.css?v=7.0.0");
-    await _ensureLazyScript("/enterprise-ui/p610-visual-intel.js?v=7.0.0");
+    await _ensureLazyScript("/enterprise-ui/p610-visual-intel.js?v=1.0.7");
   }
   async function _strixLoadV8() {
     await _ensureLazyScript("/enterprise-ui/v8-intelligence.js?v=8.2.2");
@@ -3133,7 +3145,7 @@
               <div class="card-header">
                 <div>
                   <h3 class="card-title">Subdomain Scope &amp; Allowlist Policy</h3>
-                  <p class="card-subtitle">Saves persistently in ~/.strix/strix_config.json and applies to future scope checks (active run scope_manifest.json remains immutable unless explicitly updated in Active Run Scope Manifest)</p>
+                  <p class="card-subtitle">Saves persistently in ~/strix-ctf/strix_config.json and applies to future scope checks (active run scope_manifest.json remains immutable unless explicitly updated in Active Run Scope Manifest)</p>
                 </div>
                 <span class="badge ${subPol.allow_all_subdomains ? "st-verified" : "st-info"}" id="sub-pol-badge">${subPol.allow_all_subdomains ? "Wildcard *.root Enabled" : "Strict Explicit Scope"}</span>
               </div>
@@ -3685,7 +3697,7 @@
           ${tab === "hierarchy" ? `
             <div class="card" style="background:var(--surface-secondary);margin-bottom:14px;">
               <div class="card-header">
-                <div><h3 class="card-title">Bounded Hierarchy, Concurrency &amp; Budget Limits</h3><p class="card-subtitle">Saved directly to ~/.strix/strix_config.json [agent_hierarchy] and enforced by HierarchicalAgentManager</p></div>
+                <div><h3 class="card-title">Bounded Hierarchy, Concurrency &amp; Budget Limits</h3><p class="card-subtitle">Saved directly to ~/strix-ctf/strix_config.json [agent_hierarchy] and enforced by HierarchicalAgentManager</p></div>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-save-ah-cfg">Save Hierarchy Limits</button>
               </div>
               <div class="control-bar" style="margin-bottom:0;">
@@ -5559,7 +5571,7 @@
           const rp = `ctf_session/${sn}/${rf}`;
           const dlUrl = `/api/ui/reports/download?rel_path=${encodeURIComponent(rp)}`;
           if (!window.StrixMarkdownPreview) {
-            await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.5").catch(() => {});
+            await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.7").catch(() => {});
           }
           const p = await apiGet(`/api/ui/reports/preview?rel_path=${encodeURIComponent(rp)}`);
           const rawTxt = String(p.content || "");
@@ -6135,7 +6147,7 @@
     const container = $("page-container");
     container.classList.remove("flush");
     if (!window.StrixDocsStudio) {
-      await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.5").catch(() => {});
+      await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.7").catch(() => {});
       if (myToken !== undefined && myToken !== state.renderToken) return;
     }
     if (window.StrixDocsStudio && typeof window.StrixDocsStudio.renderDocumentationCenter === "function") {
@@ -6604,7 +6616,7 @@
           <div class="card-header">
             <div>
               <h2 class="card-title">${fmtNum(activeTotalMeth)}-Methodology Readiness (${fmtNum(fullRuntimeMeth)} Runtime Catalog), Bulk Workflow &amp; Configuration</h2>
-              <p class="card-subtitle">All configuration, approval, and profile edits persist to ~/.strix/strix_config.json and reflect across STRIX runs</p>
+              <p class="card-subtitle">All configuration, approval, and profile edits persist to ~/strix-ctf/strix_config.json and reflect across STRIX runs</p>
             </div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               <select id="rd-profile" class="select">
@@ -7181,10 +7193,17 @@
     }
   }
 
+  let _shellMetaAbort = null;
   async function hydrateShellMetadata(force = false) {
     try {
+      if (_shellMetaAbort && force) {
+        try { _shellMetaAbort.abort(); } catch (_) {}
+      }
+      if (!_shellMetaAbort || _shellMetaAbort.signal.aborted) {
+        _shellMetaAbort = new AbortController();
+      }
       const qPid = state.projectId ? `project_id=${encodeURIComponent(state.projectId)}&compact=1` : "compact=1";
-      const d = await apiGet(`/api/ui/overview-summary?${qPid}`, { force, ttlMs: 8000, signal: undefined });
+      const d = await apiGet(`/api/ui/overview-summary?${qPid}`, { force, ttlMs: 8000, signal: _shellMetaAbort.signal });
       if (!d) return;
       state.overview = d;
       populateProjectsDropdown(d.available_projects, d.project_id);
@@ -7806,7 +7825,12 @@
     if ($("btn-hdr-report-designer")) {
       $("btn-hdr-report-designer").onclick = () => {
         state.docsInitialTab = "designer";
-        navigate("reports");
+        window.__strixDesiredStudioTab = "designer";
+        if (state.route === "reports" && window.StrixDocsStudio && typeof window.StrixDocsStudio.openTab === "function") {
+          window.StrixDocsStudio.openTab("designer");
+        } else {
+          navigate("reports");
+        }
       };
     }
     $("btn-help").onclick = openHelpModal;

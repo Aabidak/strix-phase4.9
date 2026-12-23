@@ -28,7 +28,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-_FLAG_TOKEN_RE = re.compile(r"\b([A-Za-z0-9_-]{2,16})\{([^}\r\n]{1,180})\}")
+_FLAG_TOKEN_RE = re.compile(r"\b((?:(?i:ctf|flag|htb|thm|picoctf|strix|fl4g)|[A-Z][A-Z0-9_-]{1,15}))\{([^\s{};\"']{3,180})\}")
 
 
 def _mask_flag_tokens(text: Any) -> str:
@@ -39,7 +39,7 @@ def _mask_flag_tokens(text: Any) -> str:
     def _repl(m: re.Match[str]) -> str:
         prefix = m.group(1)
         body = m.group(2)
-        if body.startswith("[REDACTED:") or prefix.lower() in ("http", "https"):
+        if body.startswith("[REDACTED") or "***" in body or prefix.lower() in ("http", "https"):
             return m.group(0)
         digest = hashlib.sha256(body.encode("utf-8", errors="ignore")).hexdigest()[:8]
         return f"CTF{{[REDACTED:{digest}]}}"
@@ -86,8 +86,11 @@ def _safe_redact(text: Any, max_len: int = 8000) -> str:
     s = str(text)
     if len(s) > max_len:
         s = s[:max_len] + " …[truncated]"
-    red, _ = redact_text_with_hash_tag(s)
-    return red
+    try:
+        red, _ = redact_text_with_hash_tag(s)
+        return _mask_flag_tokens(red)
+    except Exception:
+        return "[REDACTED_DUE_TO_SANITIZER_ERROR]"
 
 
 def _normalize_severity(raw: Any) -> str:
@@ -321,38 +324,101 @@ def _collect_evidence_refs(project_dir: Path | None, findings: list[dict[str, An
     refs: list[CanonicalEvidenceRef] = []
     seen_ids: set[str] = set()
     img_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+    ev_cap = 1500
 
-    # 1. Inspect project evidence directory read-only if present
+    # 1. Inspect project evidence directory using bounded os.scandir/walk (never materializes 25k+ paths in RAM)
     if project_dir is not None and (project_dir / "evidence").is_dir():
-        for fp in sorted((project_dir / "evidence").rglob("*")):
-            if not fp.is_file() or fp.name.startswith("."):
-                continue
-            rel = str(fp.relative_to(project_dir))
-            eid = f"FILE-{hashlib.sha256(rel.encode('utf-8')).hexdigest()[:10].upper()}"
-            if eid in seen_ids:
-                continue
-            seen_ids.add(eid)
-            try:
-                st = fp.stat()
-                sha = _sha256_file_cached(fp, st) if st.st_size <= 25 * 1024 * 1024 else ""
-                ts = datetime.datetime.fromtimestamp(st.st_mtime, tz=datetime.timezone.utc).isoformat()
-                istate = "PRESENT_INTACT" if sha else "PRESENT_LARGE_UNHASHED"
-            except OSError:
-                sha, ts, istate = "", "", "UNREADABLE"
-            refs.append(
-                CanonicalEvidenceRef(
-                    evidence_id=eid,
-                    source_tool="project_evidence_dir",
-                    original_evidence_ref=rel,
-                    file_path=rel,
-                    sha256=sha,
-                    captured_at_utc=ts,
-                    integrity_state=istate,
-                    is_image=fp.suffix.lower() in img_exts,
+        ev_root = project_dir / "evidence"
+        collected_files = 0
+        for dirpath, dirnames, filenames in os.walk(ev_root):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            for fn in sorted(filenames):
+                if fn.startswith("."):
+                    continue
+                fp = Path(dirpath) / fn
+                if fp.is_symlink():
+                    continue
+                rel = str(fp.relative_to(project_dir))
+                eid = f"FILE-{hashlib.sha256(rel.encode('utf-8')).hexdigest()[:10].upper()}"
+                if eid in seen_ids:
+                    continue
+                seen_ids.add(eid)
+                try:
+                    st = fp.stat()
+                    sha = _sha256_file_cached(fp, st) if st.st_size <= 25 * 1024 * 1024 else ""
+                    ts = datetime.datetime.fromtimestamp(st.st_mtime, tz=datetime.timezone.utc).isoformat()
+                    istate = "PRESENT_INTACT" if sha else "PRESENT_LARGE_UNHASHED"
+                except OSError:
+                    sha, ts, istate = "", "", "UNREADABLE"
+                refs.append(
+                    CanonicalEvidenceRef(
+                        evidence_id=eid,
+                        source_tool="project_evidence_dir",
+                        original_evidence_ref=rel,
+                        file_path=rel,
+                        sha256=sha,
+                        captured_at_utc=ts,
+                        integrity_state=istate,
+                        is_image=fp.suffix.lower() in img_exts,
+                    )
                 )
-            )
-            if len(refs) >= 500:
+                collected_files += 1
+                if collected_files >= 500 or len(refs) >= ev_cap:
+                    break
+            if collected_files >= 500 or len(refs) >= ev_cap:
                 break
+
+    # 1b. Read-only state.db evidence_records ingestion (was previously skipped!)
+    if project_dir is not None and (project_dir / "state.db").is_file() and len(refs) < ev_cap:
+        con_er = None
+        try:
+            con_er = sqlite3.connect(f"file:{(project_dir / 'state.db').resolve()}?mode=ro", uri=True, timeout=3.0)
+            con_er.row_factory = sqlite3.Row
+            tables_er = {r[0] for r in con_er.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "evidence_records" in tables_er:
+                for row in con_er.execute("SELECT * FROM evidence_records ORDER BY rowid ASC LIMIT 1200"):
+                    rd = dict(row)
+                    eid = str(rd.get("evidence_id") or "").strip()
+                    if not eid or eid in seen_ids:
+                        continue
+                    seen_ids.add(eid)
+                    fp_rel = _safe_redact(rd.get("file_path") or rd.get("artifact_path") or "", 512).strip()
+                    f_sha = str(rd.get("sha256") or "")
+                    istate = "RECORDED_REFERENCE"
+                    if fp_rel and not Path(fp_rel).is_absolute() and ".." not in Path(fp_rel).parts:
+                        cand_er = (project_dir.resolve() / fp_rel).resolve()
+                        if project_dir.resolve() in cand_er.parents and cand_er.is_file():
+                            istate = "PRESENT_INTACT"
+                            if not f_sha:
+                                try:
+                                    f_sha = _sha256_file_cached(cand_er, cand_er.stat())
+                                except OSError:
+                                    pass
+                        else:
+                            istate = "MISSING_HISTORICAL"
+                    refs.append(
+                        CanonicalEvidenceRef(
+                            evidence_id=eid,
+                            finding_id=str(rd.get("finding_id") or ""),
+                            source_tool=str(rd.get("source_tool") or "state_db"),
+                            original_evidence_ref=fp_rel or eid,
+                            file_path=fp_rel,
+                            sha256=f_sha,
+                            captured_at_utc=str(rd.get("timestamp") or rd.get("created_at") or ""),
+                            integrity_state=istate,
+                            is_image=Path(fp_rel).suffix.lower() in img_exts,
+                        )
+                    )
+                    if len(refs) >= ev_cap:
+                        break
+        except Exception:
+            pass
+        finally:
+            if con_er is not None:
+                try:
+                    con_er.close()
+                except Exception:
+                    pass
 
     # 2. Extract evidence references embedded in findings (without fabricating missing files)
     for f in findings:
@@ -392,7 +458,7 @@ def _collect_evidence_refs(project_dir: Path | None, findings: list[dict[str, An
                         st = cand.stat()
                         istate = "PRESENT_INTACT"
                         if not f_sha and st.st_size <= 25 * 1024 * 1024:
-                            f_sha = hashlib.sha256(cand.read_bytes()).hexdigest()
+                            f_sha = _sha256_file_cached(cand, st)
                     except OSError:
                         pass
                 elif s_item.startswith("evidence/") or s_item.endswith((".png", ".txt", ".json", ".xml", ".har")):
@@ -907,11 +973,10 @@ def build_canonical_snapshot(
                 pass
 
         # Reconcile canonical Desktop CTF session challenges & verdicts so Report Designer,
-        # Docs Studio, and POST /api/docs/generate match Overview/Findings (187 / 112 confirmed).
+        # Docs Studio, and POST /api/docs/generate match Overview/Findings (including NATIVE:* & 0-row state.db).
         if (
             pdir is not None
             and not synthetic_demonstration
-            and canonical_ag12_summary is not None
             and (os.environ.get("STRIX_TEST_MODE") != "1" or os.environ.get("STRIX_CTF_DESKTOP_DIR"))
         ):
             ctf_ch_by_lab: dict[str, dict[str, Any]] = {}
@@ -968,7 +1033,17 @@ def build_canonical_snapshot(
                         rf_item["verified_by"] = str(cm["contributor_id"])
 
             added_canon_ctf = 0
-            for cf in (canonical_ag12_summary.get("canonical_findings") or []):
+            canon_cf_list = list((canonical_ag12_summary or {}).get("canonical_findings") or [])
+            if not canon_cf_list and ctf_ch_by_lab:
+                for cid_m, cm in sorted(ctf_ch_by_lab.items()):
+                    canon_cf_list.append({
+                        "finding_id": cid_m,
+                        "title": cm.get("title") or cid_m,
+                        "verification_status": "confirmed" if str(cm.get("verification_status") or "").upper() in ("SOLVED_VERIFIED", "FLAG_FOUND_UNSUBMITTED") else "unverified",
+                        "category": cm.get("category") or "",
+                        "agent_name": cm.get("contributor_id") or "",
+                    })
+            for cf in canon_cf_list:
                 if not isinstance(cf, dict):
                     continue
                 cfid = str(cf.get("finding_id") or cf.get("id") or "").strip()

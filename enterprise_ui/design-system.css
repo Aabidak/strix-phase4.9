@@ -1499,33 +1499,63 @@ dialog.cmd-palette-dialog[open] {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
-  padding: 10px 14px;
+  gap: 10px 14px;
+  padding: 9px 12px;
   background: var(--surface-primary);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md, 8px);
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   font-size: 12px;
   color: var(--text-secondary);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
 }
 .ds-summary-metric {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
 }
 .ds-summary-metric strong {
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
-  font-size: 13.5px;
+  font-size: 13px;
 }
 .ds-underline-tabs {
   display: flex;
   flex-wrap: nowrap;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: thin;
   gap: 2px;
   border-bottom: 1px solid var(--border-default);
-  margin-bottom: 14px;
+  margin-bottom: 12px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  -webkit-overflow-scrolling: touch;
+}
+.ds-tab-panel, #ds-report-designer-host, #ds-archive-p610-host {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.ds-compact-designer {
+  margin-bottom: 8px !important;
+  padding-bottom: 6px !important;
+}
+.ds-compact-designer .page-title {
+  font-size: 17px !important;
+  margin-bottom: 0 !important;
+}
+.ds-compact-designer .ds-sub-hide-designer {
+  display: none !important;
 }
 .ds-utab {
   background: transparent;
@@ -1560,11 +1590,20 @@ dialog.cmd-palette-dialog[open] {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  padding: 8px 12px;
+  padding: 8px 10px;
   background: var(--surface-secondary);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm, 6px);
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.page-container, .shell-main, #main-content, #page-container {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 .pdf-workspace-grid {
   display: grid;

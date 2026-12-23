@@ -19,6 +19,8 @@
   let _drawerPdfLoadingTask = null;
   let _drawerPdfInstance = null;
   let _drawerPdfRenderTask = null;
+  let _activeStudioSwitchTab = null;
+  const _pdfTextCache = new Map();
 
   function _escMd(v) {
     return String(v == null ? "" : v)
@@ -42,10 +44,13 @@
     let i = 0;
     while (i < lines.length) {
       const ln = lines[i];
-      if (/^\s*```/.test(ln)) {
+      const fm = /^\s*(`{3,})([^\n`]*)$/.exec(ln);
+      if (fm) {
+        const fence = fm[1];
+        const closeRe = new RegExp(`^\\s*` + "`".repeat(fence.length) + `+\\s*$`);
         const codeLines = [];
         i++;
-        while (i < lines.length && !/^\s*```/.test(lines[i])) {
+        while (i < lines.length && !closeRe.test(lines[i])) {
           codeLines.push(_escMd(lines[i]));
           i++;
         }
@@ -134,14 +139,16 @@
     }
   }
 
-  const EXPORT_FORMATS_7 = [
+  const EXPORT_FORMATS_9 = [
     { fmt: "pdf", label: "PDF", ext: "pdf" },
-    { fmt: "html", label: "HTML", ext: "html" },
-    { fmt: "sarif", label: "SARIF 2.1.0", ext: "sarif.json" },
     { fmt: "docx", label: "DOCX", ext: "docx" },
-    { fmt: "json", label: "JSON Snapshot", ext: "json" },
-    { fmt: "evidence", label: "Evidence Pack (JSON)", ext: "evidence.json" },
+    { fmt: "html", label: "HTML", ext: "html" },
+    { fmt: "md", label: "Markdown", ext: "md" },
+    { fmt: "json", label: "Canonical JSON", ext: "json" },
+    { fmt: "sarif", label: "SARIF 2.1.0", ext: "sarif.json" },
+    { fmt: "evidence_zip", label: "Evidence Pack ZIP", ext: "evidence_pack.zip" },
     { fmt: "manifest", label: "Signed Manifest", ext: "manifest.json" },
+    { fmt: "bundle_zip", label: "Bundle ZIP", ext: "bundle.zip" },
   ];
 
   function loadECharts() {
@@ -221,7 +228,7 @@
     if (!_designerScriptPromise) {
       _designerScriptPromise = new Promise((resolve, reject) => {
         const s = document.createElement("script");
-        s.src = "/enterprise-ui/report-designer.js?v=1.0.5";
+        s.src = "/enterprise-ui/report-designer.js?v=1.0.7";
         s.onload = () => (window.StrixReportDesigner ? resolve(window.StrixReportDesigner) : reject(new Error("Report Designer unavailable")));
         s.onerror = () => reject(new Error("Failed to load Report Designer module"));
         document.head.appendChild(s);
@@ -234,6 +241,9 @@
     _disposeDrawerPdf();
     _disposePdf();
     _disposeTables();
+    if (window.StrixP610VisualIntel && typeof window.StrixP610VisualIntel.dispose === "function") {
+      try { window.StrixP610VisualIntel.dispose(); } catch (_) {}
+    }
     if (window.StrixReportDesigner && typeof window.StrixReportDesigner.dispose === "function") {
       try { window.StrixReportDesigner.dispose(); } catch (_) {}
     }
@@ -285,15 +295,18 @@
         throw new Error(`HTTP ${resp.status}${txt ? `: ${txt.slice(0, 120)}` : ""}`);
       }
       const blob = await resp.blob();
+      const cd = resp.headers.get("Content-Disposition") || "";
+      const cm = /filename="([^"]+)"/i.exec(cd);
+      const fname = cm ? cm[1] : `${docId}.${ext}`;
       const objUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = objUrl;
-      a.download = `${docId}.${ext}`;
+      a.download = fname;
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
-      if (toast) toast(`Downloaded ${fmt.toUpperCase()} (${_fmtBytes(blob.size)})`);
+      if (toast) toast(`Downloaded ${fname} (${_fmtBytes(blob.size)})`);
     } catch (e) {
       if (toast) toast(`Export ${fmt.toUpperCase()} unavailable: ${e.message}`);
     }
@@ -307,31 +320,46 @@
       const s = String(v || "").trim();
       return (!s || s === "—" || s.toUpperCase() === "UNKNOWN" || s.toUpperCase() === "N/A") ? "" : s;
     };
-    const pid = _cleanSessionId(state.projectId || "");
+    let pid = _cleanSessionId(state.projectId || "");
+    if (!pid && !state.overview) {
+      // Brief wait (<= 1200ms) on cold boot for shell hydration only — never cross-select another project!
+      const tWait = Date.now();
+      while (!pid && !state.overview && (Date.now() - tWait) < 1200) {
+        await new Promise((r) => setTimeout(r, 80));
+        if (ctx.renderToken !== undefined && state && ctx.renderToken !== state.renderToken) return;
+        pid = _cleanSessionId(state.projectId || "");
+      }
+    }
     const forceOpt = ctx._forceFresh ? { force: true } : undefined;
+    const effPid = pid;
+    const encEffPid = encodeURIComponent(effPid);
+
+    // Paint lightweight Studio header immediately so perceived navigation is instant
+    container.innerHTML = `
+      <div class="page-header ds-studio-header">
+        <div>
+          <h1 class="page-title">Documentation Studio</h1>
+          <p class="page-subtitle">Canonical reports, 9 verified exports, PDF.js viewer, FTS5 search &amp; Ed25519 manifest integrity</p>
+        </div>
+        <div class="u-text-xs u-muted mono">${effPid ? esc(_redDoc(effPid)) : "Standby"} · Loading…</div>
+      </div>
+    `;
 
     const _catchDoc = (fb) => (err) => {
       if (err && (err.name === "AbortError" || err.code === 20 || /aborted/i.test(String(err.message || "")))) throw err;
       return typeof fb === "function" ? fb(err) : fb;
     };
-    const [libRes, availLibRes, tmplRes] = await Promise.all([
-      apiGet("/api/docs/library?limit=50", forceOpt).catch(_catchDoc(() => ({ documents: [], recent_jobs: [], failed_jobs: [], storage_stats: {} }))),
-      apiGet("/api/docs/library?limit=10&only_available=1", forceOpt).catch(_catchDoc(() => ({ documents: [] }))),
+    const [libRes, tmplRes, legacyRes, wsRes] = await Promise.all([
+      apiGet(`/api/docs/library?limit=50${effPid ? `&project_id=${encEffPid}` : ""}`, forceOpt).catch(_catchDoc(() => ({ documents: [], recent_jobs: [], failed_jobs: [], storage_stats: {} }))),
       apiGet("/api/docs/templates").catch(_catchDoc(() => ({ profiles: [], appearances: [] }))),
-    ]);
-    if (ctx.renderToken !== undefined && state && ctx.renderToken !== state.renderToken) return;
-
-    const docs = libRes.documents || [];
-    const availPlatformDocs = (availLibRes && availLibRes.documents) || docs.filter((d) => d && d.artifact_available === true);
-    const effPid = pid || _cleanSessionId(availPlatformDocs[0] && availPlatformDocs[0].project_id) || _cleanSessionId(docs[0] && docs[0].project_id) || "";
-    const encEffPid = encodeURIComponent(effPid);
-    const [legacyRes, wsRes] = await Promise.all([
       apiGet(`/api/ui/reports?project_id=${encEffPid}`, forceOpt).catch(_catchDoc(() => ({ reports: [] }))),
       effPid ? apiGet(`/api/docs/project/${encEffPid}/workspace`, forceOpt).catch(_catchDoc(() => null)) : Promise.resolve(null),
     ]);
     if (ctx.renderToken !== undefined && state && ctx.renderToken !== state.renderToken) return;
-    const failedJobs = libRes.failed_jobs || [];
-    const recentJobs = libRes.recent_jobs || [];
+
+    const docs = libRes.documents || [];
+    const failedJobs = (libRes.failed_jobs || []).filter((j) => !effPid || !j.project_id || j.project_id === effPid);
+    const recentJobs = (libRes.recent_jobs || []).filter((j) => !effPid || !j.project_id || j.project_id === effPid);
     const stats = libRes.storage_stats || {};
     const profiles = tmplRes.profiles || [];
     const appearances = tmplRes.appearances || [];
@@ -349,26 +377,10 @@
     const validWsDoc = (wsRes && wsRes.latest_document && wsRes.latest_document.artifact_available !== false)
       ? wsRes.latest_document
       : versions.find((d) => d && d.artifact_available === true) || null;
-    // Strict project isolation: NEVER substitute another project's report into Exports (7) or PDF Viewer!
+    // Strict project isolation: NEVER substitute another project's report into Exports (9) or PDF Viewer!
     const primaryDoc = validWsDoc;
     const primaryDocId = (primaryDoc && primaryDoc.document_id) || "";
     const primaryIsPlatformFallback = false;
-
-    const requestedTab = (state && state.docsInitialTab) ? String(state.docsInitialTab) : "";
-    if (state && state.docsInitialTab) state.docsInitialTab = "";
-    const requestedPdfDocId = (state && state.docsInitialPdfDocId) ? String(state.docsInitialPdfDocId) : "";
-    if (state && state.docsInitialPdfDocId) state.docsInitialPdfDocId = "";
-    const activeState = {
-      tab: requestedTab || (wsRes ? "overview" : "library"),
-      searchQuery: "",
-      profileFilter: "",
-      pdfDocId: requestedPdfDocId || primaryDocId,
-      pdfPage: 1,
-      pdfScale: 1.15,
-      pdfSearch: "",
-      pdfMatchPages: [],
-      pdfMatchIdx: 0,
-    };
 
     const ctfWriteupRows = legacyReps.filter((r) => String((r && r.rel_path) || "").startsWith("ctf_session/"));
     const otherDeliverableRows = legacyReps.filter((r) => !String((r && r.rel_path) || "").startsWith("ctf_session/"));
@@ -385,19 +397,39 @@
       ["pdf", "PDF Viewer"],
       ["history", `History (${versions.length})`],
       ["archive", "Archive"],
-      ["library", `Library (${stats.indexed_documents || docs.length})`],
+      ["library", `Library (${docs.length})`],
       ...(otherDeliverableRows.length > 0 || ctfWriteupRows.length === 0
         ? [["legacy", otherDeliverableRows.length > 0 ? `Deliverables (${otherDeliverableRows.length})` : "Legacy (0)"]]
         : []),
     ];
+    const validTabIds = new Set(UNIFIED_TABS.map(([id]) => id));
+    const desiredGlobalTab = window.__strixDesiredStudioTab ? String(window.__strixDesiredStudioTab) : "";
+    if (window.__strixDesiredStudioTab) window.__strixDesiredStudioTab = "";
+    const requestedTab = desiredGlobalTab || ((state && state.docsInitialTab) ? String(state.docsInitialTab) : "");
+    if (state && state.docsInitialTab) state.docsInitialTab = "";
+    const requestedPdfDocId = (state && state.docsInitialPdfDocId) ? String(state.docsInitialPdfDocId) : "";
+    if (state && state.docsInitialPdfDocId) state.docsInitialPdfDocId = "";
+    const initTabCandidate = requestedTab || (wsRes ? "overview" : "library");
+    const activeState = {
+      tab: validTabIds.has(initTabCandidate) ? initTabCandidate : (wsRes ? "overview" : "library"),
+      searchQuery: "",
+      profileFilter: "",
+      libraryScope: effPid ? "session" : "all",
+      pdfDocId: requestedPdfDocId || primaryDocId,
+      pdfPage: 1,
+      pdfScale: 1.15,
+      pdfSearch: "",
+      pdfMatchPages: [],
+      pdfMatchIdx: 0,
+    };
 
     container.innerHTML = `
-      <div class="page-header">
+      <div class="page-header ds-studio-header${activeState.tab === "designer" ? " ds-compact-designer" : ""}" id="ds-page-header">
         <div>
-          <h1 class="page-title">Documentation Studio</h1>
-          <p class="page-subtitle">Canonical reports, 7 signed/verified exports, PDF.js viewer with thumbnails &amp; selectable text, FTS5 search &amp; Ed25519 manifest integrity</p>
+          <h1 class="page-title">${activeState.tab === "designer" ? "Documentation Studio — Report Designer" : "Documentation Studio"}</h1>
+          <p class="page-subtitle ds-sub-hide-designer">Canonical reports, 9 verified exports, PDF.js viewer with thumbnails &amp; selectable text, FTS5 search &amp; Ed25519 manifest integrity</p>
         </div>
-        <div class="page-actions u-flex-wrap u-items-center u-gap-2">
+        <div class="page-actions ds-hide-on-designer u-flex-wrap u-items-center u-gap-2">
           <select id="doc-profile-sel" class="form-input" aria-label="Document Profile">
             ${profiles.map((p) => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join("")}
           </select>
@@ -413,25 +445,25 @@
       </div>
 
       ${failedJobs.length ? `
-        <div class="notice-warn u-flex-wrap u-items-center u-justify-between u-gap-2">
+        <div class="notice-warn ds-hide-on-designer u-flex-wrap u-items-center u-justify-between u-gap-2">
           <span><strong>${failedJobs.length} Failed / Interrupted Documentation Job(s)</strong> — Prior published documents remain intact.</span>
           <button type="button" class="btn btn-sm" id="btn-doc-recover">Recover Interrupted Jobs</button>
         </div>
       ` : ""}
 
-      <!-- Slim Summary Strip (replaces nested KPI-inside-KPI clutter) -->
-      <div class="ds-summary-strip" role="region" aria-label="Documentation summary metrics">
+      <!-- Slim Summary Strip (collapsed on Report Designer tab for maximum canvas space) -->
+      <div class="ds-summary-strip ds-hide-on-designer" role="region" aria-label="Documentation summary metrics">
         <span class="ds-summary-metric"><span>Session:</span> <strong class="mono">${esc(effPid ? _redDoc(effPid) : "Standby (No Session Selected)")}</strong></span>
         <span class="ds-summary-metric"><span>Canonical Findings:</span> <strong>${findings.length}</strong> <span class="u-muted">(${verDist.confirmed || 0} verified · ${verDist.unverified || 0} unv · ${verDist.inconclusive || 0} inc · ${verDist.false_positive || 0} FP · ${verDist.interrupted_review || 0} intr)</span></span>
         <span class="ds-summary-metric"><span>Project Docs:</span> <strong>${versions.length}</strong> <span class="u-muted">· Platform Library: <strong>${esc(stats.indexed_documents || 0)}</strong> (${_fmtBytes(stats.total_indexed_bytes || 0)})</span></span>
         <span class="ds-summary-metric"><span>Evidence Completeness:</span> <strong>${evStat.completeness_pct ?? 0}%</strong></span>
       </div>
 
-      <!-- All 7 Verified Export Formats (Authenticated Blob Fetch) -->
-      <div class="ds-export-bar" role="region" aria-label="Report export formats">
-        <span class="u-text-xs u-muted" style="font-weight:700;text-transform:uppercase;letter-spacing:0.04em;">${_icon("download", 12)} Exports (7):</span>
+      <!-- All 9 Verified Export Formats (Authenticated Blob Fetch) -->
+      <div class="ds-export-bar ds-hide-on-designer" role="region" aria-label="Report export formats">
+        <span class="u-text-xs u-muted" style="font-weight:700;text-transform:uppercase;letter-spacing:0.04em;">${_icon("download", 12)} Exports (9):</span>
         ${primaryDocId ? `<span class="mono u-text-xs u-muted" title="${esc(primaryDocId)}">${esc(primaryDocId.length > 28 ? primaryDocId.slice(0, 28) + "…" : primaryDocId)}${primaryIsPlatformFallback ? " · verified on-disk" : ""}</span>` : ""}
-        ${primaryDocId ? EXPORT_FORMATS_7.map((x) => `
+        ${primaryDocId ? EXPORT_FORMATS_9.map((x) => `
           <button type="button" class="btn btn-sm" data-ds-export="${esc(x.fmt)}" data-ds-ext="${esc(x.ext)}" title="Download verified ${esc(x.label)} for ${esc(primaryDocId)}">
             ${esc(x.label)}
           </button>
@@ -448,7 +480,7 @@
         `).join("")}
       </div>
 
-      <div id="ds-tab-panel" role="tabpanel" aria-labelledby="ds-tab-${activeState.tab}"></div>
+      <div id="ds-tab-panel" class="ds-tab-panel" role="tabpanel" aria-labelledby="ds-tab-${activeState.tab}"></div>
     `;
 
     const panel = container.querySelector("#ds-tab-panel");
@@ -533,17 +565,36 @@
       }
     });
 
-    function switchTab(nextTab) {
+    function switchTab(nextTab, extraOpts) {
+      if (!validTabIds.has(nextTab)) return;
       _disposeStudio();
+      if (extraOpts && extraOpts.pdfDocId) {
+        activeState.pdfDocId = String(extraOpts.pdfDocId);
+        activeState.pdfPage = 1;
+      }
       activeState.tab = nextTab;
       container.querySelectorAll("[data-ds-tab]").forEach((b) => {
         const isAct = b.getAttribute("data-ds-tab") === nextTab;
         b.setAttribute("aria-selected", String(isAct));
         b.setAttribute("tabindex", isAct ? "0" : "-1");
       });
+      const hdr = container.querySelector("#ds-page-header");
+      if (hdr) {
+        hdr.classList.toggle("ds-compact-designer", nextTab === "designer");
+        const h1 = hdr.querySelector(".page-title");
+        if (h1) h1.textContent = nextTab === "designer" ? "Documentation Studio — Report Designer" : "Documentation Studio";
+      }
+      container.querySelectorAll(".ds-hide-on-designer").forEach((el) => {
+        el.style.display = nextTab === "designer" ? "none" : "";
+      });
       if (panel) panel.setAttribute("aria-labelledby", `ds-tab-${nextTab}`);
       renderActiveTab();
     }
+    _activeStudioSwitchTab = switchTab;
+    // Sync initial compact state when opening directly on designer tab
+    container.querySelectorAll(".ds-hide-on-designer").forEach((el) => {
+      el.style.display = activeState.tab === "designer" ? "none" : "";
+    });
 
     container.querySelectorAll("[data-ds-tab]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.getAttribute("data-ds-tab")));
@@ -846,6 +897,10 @@
 
       if (tab === "pdf") {
         const docChoices = versions.filter((d) => d && d.artifact_available !== false);
+        if (activeState.pdfDocId && !docChoices.some((d) => d.document_id === activeState.pdfDocId)) {
+          const extMatch = docs.find((d) => d && d.document_id === activeState.pdfDocId);
+          docChoices.unshift(extMatch || { document_id: activeState.pdfDocId, title: activeState.pdfDocId, version: "?" });
+        }
         if (!activeState.pdfDocId && docChoices.length) activeState.pdfDocId = docChoices[0].document_id;
         panel.innerHTML = `
           <div class="card">
@@ -950,6 +1005,7 @@
               }
             } catch (_) {}
           }
+          try { page.cleanup(); } catch (_) {}
           const ind = panel.querySelector("#pdf-page-ind");
           if (ind) ind.textContent = `Page ${p} / ${pdfInstance.numPages}`;
           panel.querySelectorAll(".pdf-thumb-btn").forEach((tb) => {
@@ -1033,11 +1089,20 @@
               return;
             }
             const hits = [];
-            for (let i = 1; i <= pdfInstance.numPages; i++) {
-              const pg = await pdfInstance.getPage(i);
-              const tc = await pg.getTextContent();
-              const joined = tc.items.map((it) => it.str).join(" ").toLowerCase();
-              if (joined.includes(term)) hits.push(i);
+            let cacheArr = _pdfTextCache.get(activeState.pdfDocId);
+            if (!cacheArr || cacheArr.length !== pdfInstance.numPages) {
+              cacheArr = [];
+              for (let i = 1; i <= pdfInstance.numPages; i++) {
+                const pg = await pdfInstance.getPage(i);
+                const tc = await pg.getTextContent();
+                cacheArr.push(tc.items.map((it) => it.str).join(" ").toLowerCase());
+                try { pg.cleanup(); } catch (_) {}
+              }
+              if (_pdfTextCache.size > 6) _pdfTextCache.delete(_pdfTextCache.keys().next().value);
+              _pdfTextCache.set(activeState.pdfDocId, cacheArr);
+            }
+            for (let i = 0; i < cacheArr.length; i++) {
+              if (cacheArr[i].includes(term)) hits.push(i + 1);
             }
             activeState.pdfMatchPages = hits;
             activeState.pdfMatchIdx = 0;
@@ -1153,10 +1218,15 @@
       }
 
       if (tab === "library") {
+        let libDocsState = docs.slice();
         panel.innerHTML = `
           <div class="card u-mb-3">
             <div class="u-flex-wrap u-items-center u-gap-2 u-mb-3">
-              <input id="doc-fts-input" type="search" class="form-input" style="flex:1;min-width:220px;" placeholder="Search indexed documents via SQLite FTS5 (project, finding, CWE, title)..." value="${esc(activeState.searchQuery)}" aria-label="Full-text search indexed documents" />
+              <input id="doc-fts-input" type="search" class="form-input" style="flex:1;min-width:180px;" placeholder="Search indexed documents via SQLite FTS5 (project, finding, CWE, title)..." value="${esc(activeState.searchQuery)}" aria-label="Full-text search indexed documents" />
+              <select id="doc-scope-sel" class="form-input" aria-label="Library session scope">
+                ${effPid ? `<option value="session" ${activeState.libraryScope === "session" ? "selected" : ""}>Current Session (${esc(_redDoc(effPid.slice(0, 22)))})</option>` : ""}
+                <option value="all" ${(!effPid || activeState.libraryScope === "all") ? "selected" : ""}>All Authorized Sessions</option>
+              </select>
               <select id="doc-type-filter" class="form-input" aria-label="Filter library by profile">
                 <option value="">All Profiles</option>
                 ${profiles.map((p) => `<option value="${esc(p.id)}" ${activeState.profileFilter === p.id ? "selected" : ""}>${esc(p.id)}</option>`).join("")}
@@ -1245,11 +1315,22 @@
         const runLibSearch = async () => {
           const q = panel.querySelector("#doc-fts-input").value.trim();
           const pf = panel.querySelector("#doc-type-filter").value;
+          const scSel = panel.querySelector("#doc-scope-sel");
+          const sc = scSel ? scSel.value : activeState.libraryScope;
           activeState.searchQuery = q;
           activeState.profileFilter = pf;
-          if (!q) { drawDocRows(pf ? docs.filter((d) => d.report_type === pf) : docs, false); return; }
+          activeState.libraryScope = sc;
+          const pidQ = (sc === "session" && effPid) ? `&project_id=${encEffPid}` : "";
+          if (!q) {
+            try {
+              const lr = await apiGet(`/api/docs/library?limit=50${pidQ}`);
+              libDocsState = lr.documents || [];
+            } catch (_) {}
+            drawDocRows(pf ? libDocsState.filter((d) => d.report_type === pf) : libDocsState, false);
+            return;
+          }
           try {
-            const res = await apiGet(`/api/docs/search?q=${encodeURIComponent(q)}&limit=50`);
+            const res = await apiGet(`/api/docs/search?q=${encodeURIComponent(q)}&limit=50${pidQ}`);
             const hits = pf ? (res.items || []).filter((d) => d.report_type === pf) : (res.items || []);
             drawDocRows(hits, true);
           } catch (e) {
@@ -1257,12 +1338,16 @@
           }
         };
         panel.querySelector("#btn-doc-fts").addEventListener("click", runLibSearch);
+        const scopeSelEl = panel.querySelector("#doc-scope-sel");
+        if (scopeSelEl) scopeSelEl.addEventListener("change", runLibSearch);
         panel.querySelector("#doc-fts-input").addEventListener("keydown", (ev) => { if (ev.key === "Enter") runLibSearch(); });
         panel.querySelector("#btn-doc-fts-clear").addEventListener("click", () => {
           activeState.searchQuery = "";
           activeState.profileFilter = "";
+          activeState.libraryScope = effPid ? "session" : "all";
           panel.querySelector("#doc-fts-input").value = "";
           panel.querySelector("#doc-type-filter").value = "";
+          if (scopeSelEl) scopeSelEl.value = activeState.libraryScope;
           drawDocRows(docs, false);
         });
         return;
@@ -1527,5 +1612,14 @@
     renderActiveTab();
   }
 
-  window.StrixDocsStudio = { renderDocumentationCenter, dispose: _disposeStudio, ensureEcharts: loadECharts };
+  window.StrixDocsStudio = {
+    renderDocumentationCenter,
+    dispose: _disposeStudio,
+    disposeDrawer: _disposeDrawerPdf,
+    openTab: (tabId, extraOpts) => {
+      if (typeof _activeStudioSwitchTab === "function") _activeStudioSwitchTab(tabId, extraOpts);
+    },
+    ensureEcharts: loadECharts,
+    downloadFormat: _downloadDocFormat,
+  };
 })();

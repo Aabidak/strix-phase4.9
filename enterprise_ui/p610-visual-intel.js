@@ -869,8 +869,9 @@
   // 4. DOCUMENTATION STUDIO ARCHIVE & EVIDENCE ATTACHMENTS (Section 18)
   // =========================================================================
   async function renderDocsArchiveP610(container, projectId) {
+    _disposeCy();
     const pid = String(projectId || "").trim();
-    if (!pid || pid.toUpperCase() === "UNKNOWN") {
+    if (!pid || pid.toUpperCase() === "UNKNOWN" || pid.toUpperCase() === "STANDBY") {
       container.innerHTML = `<div class="state-box"><h4>Standby — No Active CTF Session Selected</h4><p>Start or select an operator CTF session (<code>bin/strix --session My_CTF_2026</code>) to inspect archived reports and evidence attachments.</p></div>`;
       return;
     }
@@ -889,29 +890,65 @@
     const ret = data.retention_policy || {};
     const stl = data.staleness || {};
     const docs = Array.isArray(data.project_documents) ? data.project_documents : [];
+    const pairs = Array.isArray(data.version_comparison_pairs) ? data.version_comparison_pairs : [];
     const atts = (data.evidence_attachments && data.evidence_attachments.items) || [];
+    const profilesSet = Array.from(new Set(docs.map((d) => String(d.report_type || "")).filter(Boolean)));
 
     const stlLabels = {
       NO_PROJECT_REPORT: "No Project Report",
-      STALE_NEW_EVIDENCE: "Stale (New Evidence)",
-      STALE_EVIDENCE_UPDATED: "Stale (Evidence Updated)",
+      STALE_NEW_EVIDENCE: "STALE_NEW_EVIDENCE",
+      STALE_EVIDENCE_UPDATED: "STALE_NEW_EVIDENCE",
       CURRENT: "Current & Synced",
+      STANDBY: "Standby",
     };
-    const stlPretty = stlLabels[String(stl.status || "").toUpperCase()] || String(stl.status || "Current");
+    const stlUpper = String(stl.status || "").toUpperCase();
+    const stlPretty = stlLabels[stlUpper] || String(stl.status || "Current");
+    const stlBadgeCls = stl.report_stale_vs_evidence ? "st-pending" : (stlUpper === "CURRENT" ? "st-verified" : "st-muted");
     const latestEvTs = stl.latest_evidence_ts ? `${String(stl.latest_evidence_ts).slice(0, 19).replace("T", " ")}Z` : "—";
+
     container.innerHTML = `
       <div class="kpi-grid kpi-grid-4 p694-mb-2">
         <div class="kpi-card"><div class="kpi-label">Project Indexed Docs (DISC-04)</div><div class="kpi-value mono">${Number(sc.project_indexed_docs || 0)}</div><div class="kpi-sub">Scoped strictly to ${_esc(_red(pid))}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Platform Library Total (DISC-04)</div><div class="kpi-value mono">${Number(sc.platform_indexed_docs || 0)}</div><div class="kpi-sub">All authorized projects combined</div></div>
-        <div class="kpi-card"><div class="kpi-label">Evidence Staleness Status</div><div class="kpi-value mono" style="font-size:17px;">${_esc(stlPretty)}</div><div class="kpi-sub">Latest ev: ${_esc(latestEvTs)}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Retention Policy</div><div class="kpi-value mono" style="font-size:17px;">Local Immutable</div><div class="kpi-sub">Auto-purge: ${ret.auto_purge_enabled ? "On" : "Off"} · Ed25519 Signed</div></div>
+        <div class="kpi-card"><div class="kpi-label">Platform Library Total (DISC-04)</div><div class="kpi-value mono">${Number(sc.platform_indexed_docs || 0)}</div><div class="kpi-sub">Authorized projects only</div></div>
+        <div class="kpi-card"><div class="kpi-label">Evidence Staleness Status</div><div class="kpi-value mono" style="font-size:15px;"><span class="badge ${stlBadgeCls}">${_esc(stlPretty)}</span></div><div class="kpi-sub">Latest ev: ${_esc(latestEvTs)}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Retention Policy</div><div class="kpi-value mono" style="font-size:16px;">Local Immutable</div><div class="kpi-sub">Auto-purge: ${ret.auto_purge_enabled ? "On" : "Off"} · Ed25519 Signed</div></div>
       </div>
 
-      <div class="card p694-mb-2">
-        <div class="card-header">
-          <h3 class="card-title">Versioned Project Archive Records (${docs.length})</h3>
-          <span class="muted-xs">7 Export Formats Preserved: ${(ret.supported_export_formats || []).map((f) => f.toUpperCase()).join(" · ")}</span>
+      ${pairs.length ? `
+        <div class="card p694-mb-2">
+          <div class="card-header">
+            <h3 class="card-title">Version Diff Comparison (${pairs.length} Pair(s))</h3>
+            <div class="u-flex-wrap u-items-center u-gap-2">
+              <select id="p610-diff-pair-sel" class="form-input" aria-label="Select version comparison pair">
+                ${pairs.map((p, idx) => `<option value="${idx}">${_esc(p.report_type || "report")}: v${_esc(p.older_version)} (${_esc(String(p.from_doc || p.older_id).slice(0, 18))}) -> v${_esc(p.newer_version)} (${_esc(String(p.to_doc || p.newer_id).slice(0, 18))})</option>`).join("")}
+              </select>
+              <button type="button" class="btn btn-sm btn-primary" id="p610-btn-run-diff">Compare Versions</button>
+            </div>
+          </div>
+          <div id="p610-diff-result" class="u-text-sm u-muted"></div>
         </div>
+      ` : ""}
+
+      <div class="card p694-mb-2">
+        <div class="card-header u-flex-wrap u-gap-2">
+          <div>
+            <h3 class="card-title">Versioned Project Archive Records (${docs.length})</h3>
+            <span class="muted-xs">${(ret.supported_export_formats || []).length || 9} Export Formats: ${(ret.supported_export_formats || []).map((f) => f.toUpperCase()).join(" · ")}</span>
+          </div>
+          <div class="u-flex-wrap u-items-center u-gap-2">
+            <input type="search" id="p610-arch-search" class="form-input" style="min-width:170px;" placeholder="Filter doc ID, title, SHA..." aria-label="Search archived reports" />
+            <select id="p610-arch-profile" class="form-input" aria-label="Filter archive by profile">
+              <option value="">All Profiles</option>
+              ${profilesSet.map((pf) => `<option value="${_esc(pf)}">${_esc(pf)}</option>`).join("")}
+            </select>
+            <select id="p610-arch-status" class="form-input" aria-label="Filter archive by availability">
+              <option value="">All Statuses</option>
+              <option value="AVAILABLE">Available</option>
+              <option value="MISSING_ON_DISK">MISSING_ON_DISK</option>
+            </select>
+          </div>
+        </div>
+        <div id="p610-arch-verify-out" class="u-mb-2"></div>
         <div id="p610-arch-docs-host"></div>
       </div>
 
@@ -924,28 +961,123 @@
       </div>
     `;
 
-    if (global.StrixDataTable) {
-      _regTable(global.StrixDataTable.render(document.getElementById("p610-arch-docs-host"), {
-        columns: [
-          { key: "doc_id", label: "Document ID", sortable: true, mono: true },
-          { key: "type", label: "Report Type", sortable: true },
-          { key: "ver", label: "Version", sortable: true, mono: true },
-          { key: "created", label: "Created UTC", sortable: true, mono: true, className: "u-nowrap" },
-          { key: "integrity", label: "Ed25519 / Integrity", sortable: true },
-          { key: "sha", label: "Snapshot SHA-256", mono: true },
-        ],
-        rows: docs.map((d) => ({
-          doc_id: d.document_id, type: d.report_type || "report", ver: `v${d.version || 1}`,
-          created: String(d.created_at_utc || "—").slice(0, 19).replace("T", " "),
-          integrity: d.integrity_status || "signed",
-          sha: String(d.snapshot_sha256 || "—").slice(0, 16),
-        })),
-        searchable: docs.length > 0,
-        pageSize: 10,
-        emptyTitle: "No Versioned Project Reports",
-        emptyMessage: "No versioned project reports generated yet for this project (platform library has " + Number(sc.platform_indexed_docs || 0) + " documents across other projects).",
-      }));
+    const diffBtn = container.querySelector("#p610-btn-run-diff");
+    if (diffBtn) {
+      diffBtn.addEventListener("click", async () => {
+        const sel = container.querySelector("#p610-diff-pair-sel");
+        const out = container.querySelector("#p610-diff-result");
+        const pair = pairs[Number(sel ? sel.value : 0)];
+        if (!pair || !out) return;
+        out.textContent = "Computing canonical diff...";
+        try {
+          const fromId = pair.from_doc || pair.older_id;
+          const toId = pair.to_doc || pair.newer_id;
+          const d = await _apiGet(`/api/docs/project/${encodeURIComponent(pid)}/versions/diff?from_doc=${encodeURIComponent(fromId)}&to_doc=${encodeURIComponent(toId)}`);
+          out.innerHTML = `<div class="u-flex-wrap u-gap-3"><span><strong>Snapshot Changed:</strong> <code>${_esc(String(d.snapshot_changed))}</code></span><span><strong>Template Changed:</strong> <code>${_esc(String(d.template_or_appearance_changed))}</code></span><span><strong>Added:</strong> <code>${(d.findings_added || []).length}</code></span><span><strong>Removed:</strong> <code>${(d.findings_removed || []).length}</code></span><span><strong>AG-12 Changes:</strong> <code>${(d.verification_state_changes || []).length}</code></span></div>`;
+        } catch (err) {
+          out.innerHTML = `<span class="badge st-error">Diff failed: ${_esc(err.message)}</span>`;
+        }
+      });
+    }
 
+    const docsHost = container.querySelector("#p610-arch-docs-host");
+    const verifyOut = container.querySelector("#p610-arch-verify-out");
+    let _docsTbl = null;
+
+    function _renderFilteredDocs() {
+      const q = (container.querySelector("#p610-arch-search")?.value || "").trim().toLowerCase();
+      const pf = container.querySelector("#p610-arch-profile")?.value || "";
+      const st = container.querySelector("#p610-arch-status")?.value || "";
+      const filtered = docs.filter((d) => {
+        const av = d.availability_status || (d.artifact_available === false ? "MISSING_ON_DISK" : "AVAILABLE");
+        if (pf && String(d.report_type || "") !== pf) return false;
+        if (st && av !== st) return false;
+        if (q) {
+          const hay = `${d.document_id || ""} ${d.title || ""} ${d.report_type || ""} ${d.snapshot_sha256 || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      const rows = filtered.map((d) => ({
+        doc_id: d.document_id,
+        type: d.report_type || "report",
+        ver: `v${d.version || 1}`,
+        created: String(d.created_at_utc || "—").slice(0, 19).replace("T", " "),
+        availability: d.availability_status || (d.artifact_available === false ? "MISSING_ON_DISK" : "AVAILABLE"),
+        integrity: d.integrity_status || "signed",
+        sha: String(d.snapshot_sha256 || "—").slice(0, 16),
+      }));
+      if (_docsTbl && typeof _docsTbl.setRows === "function") {
+        _docsTbl.setRows(rows);
+        return;
+      }
+      if (global.StrixDataTable) {
+        _docsTbl = global.StrixDataTable.render(docsHost, {
+          columns: [
+            { key: "doc_id", label: "Document ID", sortable: true, mono: true },
+            { key: "type", label: "Report Type", sortable: true },
+            { key: "ver", label: "Version", sortable: true, mono: true },
+            { key: "created", label: "Created UTC", sortable: true, mono: true, className: "u-nowrap" },
+            {
+              key: "availability", label: "Disk Status", sortable: true,
+              render: (r) => `<span class="badge ${r.availability === "AVAILABLE" ? "st-verified" : "st-error"}">${_esc(r.availability)}</span>`,
+            },
+            { key: "integrity", label: "Integrity", sortable: true },
+            { key: "sha", label: "SHA-256", mono: true },
+            {
+              key: "_actions", label: "Actions", sortable: false,
+              render: (r) => `<span style="white-space:nowrap;display:inline-flex;gap:3px;flex-wrap:wrap;">` +
+                `<button type="button" class="btn btn-sm" data-arch-view="${_esc(r.doc_id)}">View PDF</button>` +
+                `<button type="button" class="btn btn-sm" data-arch-dl="${_esc(r.doc_id)}" data-arch-fmt="pdf" data-arch-ext="pdf">PDF</button>` +
+                `<button type="button" class="btn btn-sm" data-arch-dl="${_esc(r.doc_id)}" data-arch-fmt="docx" data-arch-ext="docx">DOCX</button>` +
+                `<button type="button" class="btn btn-sm" data-arch-dl="${_esc(r.doc_id)}" data-arch-fmt="html" data-arch-ext="html">HTML</button>` +
+                `<button type="button" class="btn btn-sm" data-arch-dl="${_esc(r.doc_id)}" data-arch-fmt="md" data-arch-ext="md">MD</button>` +
+                `<button type="button" class="btn btn-sm" data-arch-dl="${_esc(r.doc_id)}" data-arch-fmt="bundle_zip" data-arch-ext="bundle.zip">Bundle</button>` +
+                `<button type="button" class="btn btn-sm" data-arch-verify="${_esc(r.doc_id)}">Verify</button>` +
+                `</span>`,
+            },
+          ],
+          rows,
+          searchable: false,
+          pageSize: 10,
+          emptyTitle: "No Versioned Project Reports",
+          emptyMessage: "No matching versioned project reports for this session (authorized platform library has " + Number(sc.platform_indexed_docs || 0) + " documents).",
+        });
+        _regTable(_docsTbl);
+      }
+    }
+    _renderFilteredDocs();
+    ["#p610-arch-search", "#p610-arch-profile", "#p610-arch-status"].forEach((sel) => {
+      const el = container.querySelector(sel);
+      if (el) el.addEventListener(sel === "#p610-arch-search" ? "input" : "change", _renderFilteredDocs);
+    });
+    if (docsHost) {
+      docsHost.addEventListener("click", async (ev) => {
+        const vb = ev.target.closest("[data-arch-view]");
+        if (vb && global.StrixDocsStudio && typeof global.StrixDocsStudio.openTab === "function") {
+          global.StrixDocsStudio.openTab("pdf", { pdfDocId: vb.getAttribute("data-arch-view") });
+          return;
+        }
+        const dl = ev.target.closest("[data-arch-dl]");
+        if (dl && global.StrixDocsStudio && typeof global.StrixDocsStudio.downloadFormat === "function") {
+          global.StrixDocsStudio.downloadFormat(dl.getAttribute("data-arch-dl"), dl.getAttribute("data-arch-fmt"), dl.getAttribute("data-arch-ext"));
+          return;
+        }
+        const vr = ev.target.closest("[data-arch-verify]");
+        if (vr && verifyOut) {
+          const did = vr.getAttribute("data-arch-verify");
+          verifyOut.innerHTML = `<span class="u-text-xs u-muted">Verifying Ed25519 signature for <code>${_esc(did)}</code>...</span>`;
+          try {
+            const res = await _apiGet(`/api/docs/document/${encodeURIComponent(did)}/verify`);
+            verifyOut.innerHTML = `<div class="notice-${res.valid ? "info" : "warn"} u-text-xs"><strong>${_esc(did)}</strong>: <span class="badge ${res.valid ? "st-verified" : "st-error"}">${_esc(res.status || (res.valid ? "VALID" : "INVALID"))}</span> · sig_valid=<code>${_esc(String(res.signature_valid))}</code> · key=<code>${_esc(res.key_id || "—")}</code></div>`;
+          } catch (err) {
+            verifyOut.innerHTML = `<div class="notice-warn u-text-xs">Verification failed: ${_esc(err.message)}</div>`;
+          }
+        }
+      });
+    }
+
+    if (global.StrixDataTable) {
       _regTable(global.StrixDataTable.render(document.getElementById("p610-arch-atts-host"), {
         columns: [
           { key: "eid", label: "Evidence ID", sortable: true, mono: true, className: "u-nowrap" },
