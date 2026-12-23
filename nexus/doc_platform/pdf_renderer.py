@@ -1042,7 +1042,7 @@ table.tbl tbody tr:nth-child(even) {
     </tbody>
   </table>
   {% if snap.remediation_recommendations|length > 120 %}
-  <div class="notice"><strong>Truncation Notice:</strong> Showing first 120 of {{ snap.remediation_recommendations|length }} remediation actions; complete list is preserved in exported JSON/Markdown artifacts.</div>
+  <div class="notice"><strong>Truncation Notice:</strong> Showing first 120 of {{ snap.remediation_recommendations|length }} remediation actions; complete list is preserved in exported JSON/HTML artifacts.</div>
   {% endif %}
   {% endif %}
 </section>
@@ -1447,7 +1447,7 @@ def _render_reportlab_fallback_pdf(
             _html.escape(
                 f"Report Coverage & Pagination Transparency: Total Findings={tot_f}, "
                 f"Fallback Cap Per Category={cap_f}, Expanded={exp_f}, Omitted Detailed={omit_f} (zero silent omission — "
-                f"complete dataset preserved in canonical JSON, HTML, Markdown, SARIF 2.1.0, and multi-volume exports)."
+                f"complete dataset preserved in canonical JSON, HTML, SARIF 2.1.0, and multi-volume exports)."
             ),
             body,
         )

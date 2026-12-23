@@ -141,27 +141,26 @@ def test_css_escape_page_rules():
     assert "\\\\" in esc
 
 
-def test_all_10_templates_and_new_controls_html_and_markdown():
+def test_all_10_templates_and_baseline_controls_html():
     from nexus.doc_platform.report_designer import (
         REPORT_DESIGNER_TEMPLATES,
         ReportDesignConfig,
         filter_snapshot_for_design,
         render_designer_html,
-        render_designer_markdown,
     )
 
     snap = _make_sample_snapshot(6, include_secrets=True)
     assert len(REPORT_DESIGNER_TEMPLATES) == 10
 
+    # Ensure unrequested extra controls remain absent from baseline ReportDesignConfig
+    for removed_field in ("secondary_color", "table_align", "chart_style", "logo_placement"):
+        assert removed_field not in ReportDesignConfig.model_fields
+
     for tpl_id in REPORT_DESIGNER_TEMPLATES:
         cfg = ReportDesignConfig(
             template_id=tpl_id,
             report_subtitle_override="Custom QA Subtitle",
-            secondary_color="#223344",
-            table_align="center",
-            logo_placement="header_only",
-            chart_style="stacked_pill",
-            paragraph_align="right",
+            paragraph_align="center",
         )
         html_res = render_designer_html(snap, cfg)
         html = html_res["html"]
@@ -171,20 +170,13 @@ def test_all_10_templates_and_new_controls_html_and_markdown():
         assert "synth_secret_token_99" not in html
         assert "Custom QA Subtitle" in html
 
-        md_res = render_designer_markdown(snap, cfg)
-        md = md_res["markdown"]
-        assert "Custom QA Subtitle" in md
-        assert "synth_secret_token_99" not in md
-        assert "sk_live_TESTONLY" not in md
-        assert "````text" in md  # 4-backtick fence wraps inner triple-backtick observations!
-
     # Empty selected_finding_ids MUST return 0 findings, not all findings
     empty_cfg = ReportDesignConfig(selected_finding_ids=[])
     filtered = filter_snapshot_for_design(snap, empty_cfg)
     assert len(filtered.finding_records) == 0
 
 
-def test_all_9_exports_manifest_verification_and_evidence_blocking():
+def test_all_baseline_exports_manifest_verification_and_evidence_blocking():
     from nexus.artex_p610.defensive_guards import verify_bundle_manifest_ro
     from nexus.doc_platform.report_designer import (
         ReportDesignConfig,
@@ -225,11 +217,15 @@ def test_all_9_exports_manifest_verification_and_evidence_blocking():
         assert _sha256_file(p_pdf) == prev["pdf_sha256"]
         assert pdf_meta["parity_with_preview"] is True
 
-        # Check all 9 formats
-        for fmt in ("pdf", "docx", "html", "md", "json", "sarif", "evidence_zip", "manifest", "bundle_zip"):
+        # Check all 8 baseline Designer export actions (7 core formats + bundle_zip)
+        for fmt in ("pdf", "docx", "html", "json", "sarif", "evidence_zip", "manifest", "bundle_zip"):
             out_p, mime, fname, _ = svc.export_artifact(pid_prev, fmt)
             assert out_p.is_file() and out_p.stat().st_size > 20, f"{fmt} missing or empty"
             assert fname
+
+        # Ensure removed md designer format is rejected
+        with pytest.raises(ValueError):
+            svc.export_artifact(pid_prev, "md")
 
         # Verify signed manifest standalone
         p_mf, _, _, _ = svc.export_artifact(pid_prev, "manifest")
@@ -239,9 +235,9 @@ def test_all_9_exports_manifest_verification_and_evidence_blocking():
         mf_ver = verify_signed_designer_manifest(p_mf, key_manager=km)
         assert mf_ver["valid"] is True
 
-        # Verify bundle_zip passes verify_bundle_manifest_ro()
+        # Verify bundle_zip contains exactly 7 baseline formats and passes verify_bundle_manifest_ro()
         p_bnd, _, _, bmeta = svc.export_artifact(pid_prev, "bundle_zip")
-        assert bmeta["formats"] == 8
+        assert bmeta["formats"] == 7
         ro_bnd = verify_bundle_manifest_ro(p_bnd)
         assert ro_bnd["valid"] is True, f"bundle_zip invalid: {ro_bnd}"
 
@@ -303,8 +299,113 @@ def test_api_archive_standby_and_native_ids(monkeypatch):
     standby = build_docs_archive_summary("", allowed_projects=["*"])
     assert standby["project_id"] == "Standby"
     assert standby["staleness"]["status"] == "STANDBY"
-    assert "bundle_zip" in standby["retention_policy"]["supported_export_formats"]
+    assert standby["retention_policy"]["supported_export_formats"] == [
+        "pdf", "html", "sarif", "docx", "json", "evidence", "manifest",
+    ]
     assert standby["project_documents"] == []
+
+
+def test_g18_archive_cache_invalidation_and_hits_over_http(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    import nexus.artex_p610.visual_intelligence_api as via
+
+    proj_root = tmp_path / "ctf_projects"
+    doc_root = tmp_path / "doc_platform"
+    pdir = proj_root / "PRJ-CACHE-A"
+    pdir_b = proj_root / "PRJ-CACHE-B"
+    pdir.mkdir(parents=True)
+    pdir_b.mkdir(parents=True)
+    doc_root.mkdir(parents=True)
+
+    monkeypatch.setenv("STRIX_PROJECTS_ROOT", str(proj_root))
+    monkeypatch.setenv("STRIX_P66_DOC_STATE_ROOT", str(doc_root))
+    monkeypatch.setenv("STRIX_DOC_PLATFORM_ROOT", str(doc_root))
+    monkeypatch.delenv("STRIX_REQUIRE_RBAC", raising=False)
+
+    # Create doc_index.db with one doc per project dated 2026-12-23T10:00:00+00:00
+    dcon = sqlite3.connect(str(doc_root / "doc_index.db"))
+    dcon.execute(
+        "CREATE TABLE documents (document_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, "
+        "report_type TEXT, version INTEGER, created_at_utc TEXT, snapshot_sha256 TEXT, "
+        "integrity_status TEXT, file_size INTEGER, manifest_path TEXT, legal_hold INTEGER, is_latest INTEGER)"
+    )
+    for pid, did in (("PRJ-CACHE-A", "DOC-A-1"), ("PRJ-CACHE-B", "DOC-B-1")):
+        mp = doc_root / f"{did}.manifest.json"
+        pdf_p = doc_root / f"{did}.pdf"
+        pdf_p.write_bytes(b"%PDF-1.4\n%test\n")
+        mp.write_text(json.dumps({"document_id": did, "pdf_path": str(pdf_p), "files": {}}), encoding="utf-8")
+        dcon.execute(
+            "INSERT INTO documents VALUES (?, ?, ?, 'complete_technical', 1, '2026-12-23T10:00:00+00:00', ?, 'ED25519_SIGNED_INTACT', 15, ?, 0, 1)",
+            (did, pid, f"Title {did}", "a" * 64, str(mp)),
+        )
+    dcon.commit()
+    dcon.close()
+
+    # Seed state.db for both projects with older evidence -> both CURRENT
+    for p_item, pid in ((pdir, "PRJ-CACHE-A"), (pdir_b, "PRJ-CACHE-B")):
+        con = sqlite3.connect(str(p_item / "state.db"))
+        con.execute(
+            "CREATE TABLE evidence_records (evidence_id TEXT, project_id TEXT, finding_id TEXT, "
+            "source_tool TEXT, file_path TEXT, sha256 TEXT, timestamp TEXT)"
+        )
+        con.execute(
+            "INSERT INTO evidence_records VALUES ('EV-0', ?, 'F-0', 'httpx', 'evidence/e0.txt', '0000', '2026-12-23T09:50:00+00:00')",
+            (pid,),
+        )
+        con.commit()
+        con.close()
+
+    via.invalidate_archive_cache()
+    app = FastAPI()
+    via.register_artex_p610_routes(app)
+    tc = TestClient(app)
+
+    r1 = tc.get("/api/p610/docs/archive?project_id=PRJ-CACHE-A")
+    assert r1.status_code == 200
+    assert r1.json()["staleness"]["status"] == "CURRENT"
+    hits_before = via._ARCHIVE_CACHE.stats()["hits"]
+
+    # Repeated unchanged request must hit _ARCHIVE_CACHE
+    r2 = tc.get("/api/p610/docs/archive?project_id=PRJ-CACHE-A")
+    assert r2.status_code == 200
+    assert via._ARCHIVE_CACHE.stats()["hits"] == hits_before + 1
+
+    # Add newer evidence to Project A ONLY within TTL window -> must IMMEDIATELY report STALE_NEW_EVIDENCE
+    con_a = sqlite3.connect(str(pdir / "state.db"))
+    con_a.execute(
+        "INSERT INTO evidence_records VALUES ('EV-NEW', 'PRJ-CACHE-A', 'F-1', 'curl', 'evidence/e1.txt', '1111', '2026-12-23T10:05:00+00:00')"
+    )
+    con_a.commit()
+    con_a.close()
+
+    r3_a = tc.get("/api/p610/docs/archive?project_id=PRJ-CACHE-A")
+    assert r3_a.status_code == 200
+    assert r3_a.json()["staleness"]["status"] == "STALE_NEW_EVIDENCE"
+    assert r3_a.json()["evidence_staleness"]["total_evidence_count"] == 2
+
+    # Cross-session isolation: Project B stays CURRENT
+    r3_b = tc.get("/api/p610/docs/archive?project_id=PRJ-CACHE-B")
+    assert r3_b.status_code == 200
+    assert r3_b.json()["staleness"]["status"] == "CURRENT"
+
+    # Publish newer v2 report for Project A -> immediately returns CURRENT + version comparison pair
+    mp2 = doc_root / "DOC-A-2.manifest.json"
+    pdf2 = doc_root / "DOC-A-2.pdf"
+    pdf2.write_bytes(b"%PDF-1.4\n%test2\n")
+    mp2.write_text(json.dumps({"document_id": "DOC-A-2", "pdf_path": str(pdf2), "files": {}}), encoding="utf-8")
+    dcon = sqlite3.connect(str(doc_root / "doc_index.db"))
+    dcon.execute(
+        "INSERT INTO documents VALUES ('DOC-A-2', 'PRJ-CACHE-A', 'Title DOC-A-2', 'complete_technical', 2, '2026-12-23T10:10:00+00:00', ?, 'ED25519_SIGNED_INTACT', 16, ?, 0, 1)",
+        ("b" * 64, str(mp2)),
+    )
+    dcon.commit()
+    dcon.close()
+
+    r4_a = tc.get("/api/p610/docs/archive?project_id=PRJ-CACHE-A")
+    assert r4_a.status_code == 200
+    assert r4_a.json()["staleness"]["status"] == "CURRENT"
+    assert len(r4_a.json()["version_comparison_pairs"]) == 1
 
 
 def test_post_qa_vendor_split_root_archive_unauth_and_topbar_unknown_guards(tmp_path, monkeypatch):

@@ -1,0 +1,122 @@
+{
+  "schema_version": "strix-hybrid-ctf-v1-cutover-runbook",
+  "product_name": "STRIX Hybrid CTF V1",
+  "technical_id": "Strix_Hybrid-CTF_V1",
+  "release_id": "Strix_Hybrid-CTF_V1-V1.0.0",
+  "version": "V1.0.0",
+  "source_candidate_dir": "$HOME/strix-hybrid-ctf-v1",
+  "target_production_dir": "$HOME/strix-ctf",
+  "expected_strix_real_sha256": "4d1c8f24e191098c3c575fea34cea663cae3b6c557823927161e89cd0ef483e8",
+  "isolated_ctf_ports": {
+    "router": 9192,
+    "dashboard": 9195,
+    "brain": 9196
+  },
+  "reserved_enterprise_ports_forbidden": [9092, 9095, 9096],
+  "requires_explicit_operator_approval": true,
+  "deployment_exclusions": [
+    ".git",
+    ".agents",
+    "assurance",
+    "ctf_projects",
+    "tests",
+    ".pytest_cache",
+    "__pycache__",
+    "run",
+    "logs",
+    "strix_runs",
+    "sessions",
+    ".venv",
+    "skill-registry/tool_health.json",
+    "skill-registry/toolchain_verified.json",
+    "config/cli-config.private.json",
+    "config/api_keys.env",
+    "*.db-wal",
+    "*.db-shm",
+    "*.quark.log"
+  ],
+  "stages": [
+    {
+      "stage": "01_pre_cutover_atomic_backup",
+      "description": "Stop existing deployed CTF services on 9192/9195/9196 only (NEVER touch Enterprise 9092/9095/9096) and create a timestamped restorable archive plus atomic mv backup.",
+      "commands": [
+        "bash $HOME/strix-ctf/stop_strix_ctf.sh",
+        "BACKUP_TAG=$(date -u +%Y%m%dT%H%M%SZ)",
+        "tar --numeric-owner -czf $HOME/strix-ctf-precutover-${BACKUP_TAG}.tar.gz -C $HOME strix-ctf",
+        "sha256sum $HOME/strix-ctf-precutover-${BACKUP_TAG}.tar.gz > $HOME/strix-ctf-precutover-${BACKUP_TAG}.sha256",
+        "mv $HOME/strix-ctf $HOME/strix-ctf-precutover-prev-${BACKUP_TAG}"
+      ]
+    },
+    {
+      "stage": "02_candidate_integrity_gate",
+      "description": "Verify STRIX Hybrid CTF V1 FREEZE_MANIFEST.json has 0 drift and bin/strix.real SHA-256 matches unmodified reference before copying.",
+      "commands": [
+        "sha256sum $HOME/strix-hybrid-ctf-v1/bin/strix.real",
+        "$HOME/strix-hybrid-ctf-v1/.venv/bin/python -c \"import hashlib,json,os; from pathlib import Path; r=Path(os.path.expandvars('$HOME/strix-hybrid-ctf-v1')); fm=json.loads((r/'assurance/manifests/FREEZE_MANIFEST.json').read_text()); drift=[k for k,v in fm['files'].items() if not (r/k).is_file() or hashlib.sha256((r/k).read_bytes()).hexdigest()!=(v if isinstance(v,str) else v['sha256'])]; print('DRIFT=',len(drift)); assert not drift\""
+      ]
+    },
+    {
+      "stage": "03_install_v1_clean_copy",
+      "description": "Copy clean V1 runtime into $HOME/strix-ctf excluding ctf_projects, tests, caches, logs, runtime DB sidecars, and private credentials; create fresh isolated .venv.",
+      "commands": [
+        "rsync -a --exclude='.git' --exclude='.agents' --exclude='assurance' --exclude='ctf_projects' --exclude='tests' --exclude='.pytest_cache' --exclude='__pycache__' --exclude='run' --exclude='logs' --exclude='strix_runs' --exclude='sessions' --exclude='.venv' --exclude='skill-registry/tool_health.json' --exclude='skill-registry/toolchain_verified.json' --exclude='config/cli-config.private.json' --exclude='config/api_keys.env' --exclude='*.db-wal' --exclude='*.db-shm' --exclude='*.quark.log' $HOME/strix-hybrid-ctf-v1/ $HOME/strix-ctf/",
+        "mkdir -p $HOME/strix-ctf/{run,logs,strix_runs,sessions,ctf_projects}",
+        "python3 -m venv --system-site-packages $HOME/strix-ctf/.venv",
+        "chmod 0755 $HOME/strix-ctf/bin/strix $HOME/strix-ctf/bin/strix-ctf $HOME/strix-ctf/bin/strix.real"
+      ]
+    },
+    {
+      "stage": "04_ctf_config_and_workspace_migration",
+      "description": "Preserve all pre-existing student evidence, historical CTF projects, Desktop session folders (Strix_Hybrid-CTF_V1 and legacy Strix_ctf-*), and operator-supplied 0600 private configs without overwriting or touching ~/.strix.",
+      "commands": [
+        "cp -an $HOME/strix-ctf-precutover-prev-${BACKUP_TAG}/ctf_projects/. $HOME/strix-ctf/ctf_projects/ || true",
+        "if [ -f $HOME/strix-ctf-precutover-prev-${BACKUP_TAG}/config/api_keys.env ]; then cp -p $HOME/strix-ctf-precutover-prev-${BACKUP_TAG}/config/api_keys.env $HOME/strix-ctf/config/api_keys.env && chmod 0600 $HOME/strix-ctf/config/api_keys.env; fi",
+        "if [ -f $HOME/strix-ctf-precutover-prev-${BACKUP_TAG}/config/cli-config.private.json ]; then cp -p $HOME/strix-ctf-precutover-prev-${BACKUP_TAG}/config/cli-config.private.json $HOME/strix-ctf/config/cli-config.private.json && chmod 0600 $HOME/strix-ctf/config/cli-config.private.json; fi"
+      ]
+    },
+    {
+      "stage": "05_dependency_ordered_startup",
+      "description": "Start Router (127.0.0.1:9192) first, gate on HTTP 200 /health, then start consolidated Dashboard & Visual Brain (127.0.0.1:9195,9196) with MALLOC_ARENA_MAX=2.",
+      "commands": [
+        "MALLOC_ARENA_MAX=2 STRIX_CTF_ROUTER_PORT=9192 STRIX_CTF_DASHBOARD_PORT=9195 STRIX_CTF_BRAIN_PORT=9196 bash $HOME/strix-ctf/start_strix_ctf.sh"
+      ]
+    },
+    {
+      "stage": "06_post_cutover_8point_health_check",
+      "description": "Verify all 8 live health, security, branding, and Enterprise non-interference assertions immediately after startup.",
+      "checks": [
+        "HTTP 200 on http://127.0.0.1:9192/health",
+        "HTTP 200 on http://127.0.0.1:9195/health",
+        "HTTP 200 on http://127.0.0.1:9195/api/observability/health",
+        "HTTP 200 on http://127.0.0.1:9195/api/ctf/overview (version == V1.0.0)",
+        "HTTP 200 on http://127.0.0.1:9196/brain",
+        "HTTP 401 fail-closed on http://127.0.0.1:9195/api/admin/ctf/private-evidence?reveal=1",
+        "Enterprise 127.0.0.1:9092/health & :9095/api/observability/health unchanged PIDs and HTTP 200",
+        "bin/strix --help exits 0 with STRIX Hybrid CTF banner"
+      ]
+    }
+  ],
+  "automatic_rollback_criteria": [
+    "Any of 9192/9195/9196 fails /health HTTP 200 within 15 seconds",
+    "/api/admin/ctf/private-evidence?reveal=1 returns HTTP status other than 401",
+    "bin/strix.real SHA-256 differs from 4d1c8f24e191098c3c575fea34cea663cae3b6c557823927161e89cd0ef483e8",
+    "SQLite PRAGMA quick_check != ok on knowledge-base/strix_kb.db or strix_ctf_expanded_kb.db",
+    "Any unexpected change or interruption detected on Enterprise ports 9092/9095/9096",
+    "Dashboard steady-state Total PSS exceeds 512 MB or SQLite FD count climbs monotonically"
+  ],
+  "rollback_commands": [
+    "bash $HOME/strix-ctf/stop_strix_ctf.sh || true",
+    "mv $HOME/strix-ctf $HOME/strix-ctf-failed-cutover-$(date -u +%Y%m%dT%H%M%SZ)",
+    "mv $HOME/strix-ctf-precutover-prev-${BACKUP_TAG} $HOME/strix-ctf",
+    "bash $HOME/strix-ctf/start_strix_ctf.sh"
+  ],
+  "post_cutover_monitoring": {
+    "dashboard_total_pss_threshold_mb": 512,
+    "router_pss_expected_mb": "< 40 MB",
+    "max_open_fds_alert": 128,
+    "sqlite_page_cache_policy": "PRAGMA cache_size=-1024; PRAGMA temp_store=MEMORY;",
+    "heap_hygiene_interval_sec": 90,
+    "malloc_arena_max": 2,
+    "check_command": "curl -sf http://127.0.0.1:9195/api/observability/health && curl -sf http://127.0.0.1:9195/api/p610/resources/detailed"
+  }
+}

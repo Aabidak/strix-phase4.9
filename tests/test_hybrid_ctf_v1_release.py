@@ -17,7 +17,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_v1_official_product_identity_constants_and_configs():
+def test_v1_official_product_identity_constants_and_configs(tmp_path: Path):
     import strix_paths
 
     assert strix_paths.APP_NAME == "STRIX Hybrid CTF V1"
@@ -28,13 +28,22 @@ def test_v1_official_product_identity_constants_and_configs():
     assert strix_paths.VISUAL_BRAIN_NAME == "STRIX Hybrid CTF Visual Brain"
     assert strix_paths.DEFAULT_DESKTOP_ROOT_NAME == "Strix_Hybrid-CTF_V1"
 
+    # In fresh source-only checkouts before ./install.sh runs, materialize secret-free 0600 defaults in tmp_path
+    strix_paths.ensure_default_v1_config_files(strix_home=tmp_path, template_root=REPO_ROOT)
+
     for rel in ("cli-config.example.json", "config/cli-config.example.json", "config/cli-config.json", "config/providers.example.json", "config/providers.json"):
-        obj = json.loads((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        cand = REPO_ROOT / rel
+        if not cand.is_file():
+            cand = tmp_path / rel
+        obj = json.loads(cand.read_text(encoding="utf-8"))
         assert obj["product_name"] == "STRIX Hybrid CTF V1", rel
         assert obj["technical_id"] == "Strix_Hybrid-CTF_V1", rel
         assert obj["version"] == "V1.0.0", rel
 
-    settings = json.loads((REPO_ROOT / "config/settings.json").read_text(encoding="utf-8"))
+    settings_p = REPO_ROOT / "config/settings.json"
+    if not settings_p.is_file():
+        settings_p = tmp_path / "config/settings.json"
+    settings = json.loads(settings_p.read_text(encoding="utf-8"))
     assert settings["app_name"] == "STRIX Hybrid CTF V1"
     assert settings["technical_id"] == "Strix_Hybrid-CTF_V1"
     assert settings["version"] == "V1.0.0"
@@ -401,7 +410,7 @@ def test_v1_live_agent_finish_extraction_sarif_dedup_and_no_placeholders(tmp_pat
     assert res["ok"] is True and res["total"] == 2
     sdir = fake_desk / "Strix_Hybrid-CTF_V1" / "SyncV2_Test"
     manifest = json.loads((sdir / "evidence" / "Evidence_Manifest.json").read_text(encoding="utf-8"))
-    assert manifest["native_sync_version"] == 4
+    assert manifest["native_sync_version"] == 7
     assert manifest["layout_mode"] == "grouped"
     assert manifest["disclosure_mode"] == "plaintext"
     by_id = {c["challenge_id"]: c for c in manifest["challenges"]}

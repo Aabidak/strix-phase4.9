@@ -58,7 +58,11 @@ strix_runs/
 sessions/
 bin/strix.real
 
-assurance/
+assurance/*
+!assurance/cutover/
+assurance/cutover/*
+!assurance/cutover/CONTROLLED_CUTOVER_RUNBOOK.json
+mcp-servers.json
 *.pyc
 enterprise_p65_state/
 sandbox_tool_inventory_cache.json

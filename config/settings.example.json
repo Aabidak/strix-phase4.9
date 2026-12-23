@@ -1,0 +1,20 @@
+{
+  "app_name": "STRIX Hybrid CTF V1",
+  "technical_id": "Strix_Hybrid-CTF_V1",
+  "version": "V1.0.0",
+  "desktop_root_name": "Strix_Hybrid-CTF_V1",
+  "operating_profile": "auto",
+  "ai_operating_profile": "BALANCED",
+  "learning_mode": "guided",
+  "investigation_profile": "standard",
+  "preferred_model": "auto",
+  "default_flag_prefix": "",
+  "router_port": 9192,
+  "dashboard_port": 9195,
+  "visual_brain_port": 9196,
+  "budget_max_time_sec": 60.0,
+  "budget_max_tool_calls": 36,
+  "budget_max_http_requests": 80,
+  "budget_max_rounds": 4,
+  "auto_export_writeup": true
+}

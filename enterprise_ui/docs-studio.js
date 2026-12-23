@@ -139,16 +139,14 @@
     }
   }
 
-  const EXPORT_FORMATS_9 = [
+  const EXPORT_FORMATS_7 = [
     { fmt: "pdf", label: "PDF", ext: "pdf" },
-    { fmt: "docx", label: "DOCX", ext: "docx" },
     { fmt: "html", label: "HTML", ext: "html" },
-    { fmt: "md", label: "Markdown", ext: "md" },
-    { fmt: "json", label: "Canonical JSON", ext: "json" },
     { fmt: "sarif", label: "SARIF 2.1.0", ext: "sarif.json" },
-    { fmt: "evidence_zip", label: "Evidence Pack ZIP", ext: "evidence_pack.zip" },
+    { fmt: "docx", label: "DOCX", ext: "docx" },
+    { fmt: "json", label: "JSON Snapshot", ext: "json" },
+    { fmt: "evidence", label: "Evidence Pack (JSON)", ext: "evidence.json" },
     { fmt: "manifest", label: "Signed Manifest", ext: "manifest.json" },
-    { fmt: "bundle_zip", label: "Bundle ZIP", ext: "bundle.zip" },
   ];
 
   function loadECharts() {
@@ -339,7 +337,7 @@
       <div class="page-header ds-studio-header">
         <div>
           <h1 class="page-title">Documentation Studio</h1>
-          <p class="page-subtitle">Canonical reports, 9 verified exports, PDF.js viewer, FTS5 search &amp; Ed25519 manifest integrity</p>
+          <p class="page-subtitle">Canonical reports, 7 signed/verified exports, PDF.js viewer, FTS5 search &amp; Ed25519 manifest integrity</p>
         </div>
         <div class="u-text-xs u-muted mono">${effPid ? esc(_redDoc(effPid)) : "Standby"} · Loading…</div>
       </div>
@@ -377,7 +375,7 @@
     const validWsDoc = (wsRes && wsRes.latest_document && wsRes.latest_document.artifact_available !== false)
       ? wsRes.latest_document
       : versions.find((d) => d && d.artifact_available === true) || null;
-    // Strict project isolation: NEVER substitute another project's report into Exports (9) or PDF Viewer!
+    // Strict project isolation: NEVER substitute another project's report into Exports (7) or PDF Viewer!
     const primaryDoc = validWsDoc;
     const primaryDocId = (primaryDoc && primaryDoc.document_id) || "";
     const primaryIsPlatformFallback = false;
@@ -427,7 +425,7 @@
       <div class="page-header ds-studio-header${activeState.tab === "designer" ? " ds-compact-designer" : ""}" id="ds-page-header">
         <div>
           <h1 class="page-title">${activeState.tab === "designer" ? "Documentation Studio — Report Designer" : "Documentation Studio"}</h1>
-          <p class="page-subtitle ds-sub-hide-designer">Canonical reports, 9 verified exports, PDF.js viewer with thumbnails &amp; selectable text, FTS5 search &amp; Ed25519 manifest integrity</p>
+          <p class="page-subtitle ds-sub-hide-designer">Canonical reports, 7 signed/verified exports, PDF.js viewer with thumbnails &amp; selectable text, FTS5 search &amp; Ed25519 manifest integrity</p>
         </div>
         <div class="page-actions ds-hide-on-designer u-flex-wrap u-items-center u-gap-2">
           <select id="doc-profile-sel" class="form-input" aria-label="Document Profile">
@@ -459,11 +457,11 @@
         <span class="ds-summary-metric"><span>Evidence Completeness:</span> <strong>${evStat.completeness_pct ?? 0}%</strong></span>
       </div>
 
-      <!-- All 9 Verified Export Formats (Authenticated Blob Fetch) -->
+      <!-- All 7 Verified Export Formats (Authenticated Blob Fetch) -->
       <div class="ds-export-bar ds-hide-on-designer" role="region" aria-label="Report export formats">
-        <span class="u-text-xs u-muted" style="font-weight:700;text-transform:uppercase;letter-spacing:0.04em;">${_icon("download", 12)} Exports (9):</span>
+        <span class="u-text-xs u-muted" style="font-weight:700;text-transform:uppercase;letter-spacing:0.04em;">${_icon("download", 12)} Exports (7):</span>
         ${primaryDocId ? `<span class="mono u-text-xs u-muted" title="${esc(primaryDocId)}">${esc(primaryDocId.length > 28 ? primaryDocId.slice(0, 28) + "…" : primaryDocId)}${primaryIsPlatformFallback ? " · verified on-disk" : ""}</span>` : ""}
-        ${primaryDocId ? EXPORT_FORMATS_9.map((x) => `
+        ${primaryDocId ? EXPORT_FORMATS_7.map((x) => `
           <button type="button" class="btn btn-sm" data-ds-export="${esc(x.fmt)}" data-ds-ext="${esc(x.ext)}" title="Download verified ${esc(x.label)} for ${esc(primaryDocId)}">
             ${esc(x.label)}
           </button>

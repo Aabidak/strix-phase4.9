@@ -4511,6 +4511,18 @@ def _sync_ctf_session_from_native_run_locked(
         th = _extract_flag_theme(fl)
         if th and th in solved_themes_g:
             continue
+        # Do not spawn a spurious FLAG-* entry from a single-lab worker's unmapped validator submission
+        # when that worker's assigned LAB-XXX is already registered with its own recovered flag.
+        fi_sids = [str(s) for s in (fi.get("sids") or []) if str(s).strip()]
+        if (not fi.get("server_seen")) and fi_sids:
+            all_bound_and_merged = True
+            for s_id in fi_sids:
+                asgn_lab = _agent_assigned_lab(agent_names.get(s_id, ""), s_id)
+                if not asgn_lab or f"LAB:{asgn_lab}" not in merged:
+                    all_bound_and_merged = False
+                    break
+            if all_bound_and_merged:
+                continue
         g_entries.append(("", fl, fi))
 
     for eff_lab, cand_flag, fi in g_entries:

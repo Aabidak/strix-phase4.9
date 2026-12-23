@@ -22,12 +22,11 @@
     { fmt: "pdf", label: "PDF", primary: true, title: "Download exact preview-matched PDF" },
     { fmt: "docx", label: "DOCX", primary: false, title: "Download styled OOXML Word document" },
     { fmt: "html", label: "HTML", primary: false, title: "Download self-contained styled HTML" },
-    { fmt: "md", label: "Markdown", primary: false, title: "Download fence-safe redacted Markdown" },
     { fmt: "json", label: "JSON", primary: false, title: "Download style-independent canonical JSON" },
     { fmt: "sarif", label: "SARIF 2.1.0", primary: false, title: "Download style-independent OASIS SARIF 2.1.0" },
     { fmt: "evidence_zip", label: "Evidence ZIP", primary: false, title: "Download project-scoped redacted Evidence Pack ZIP" },
     { fmt: "manifest", label: "Signed Manifest", primary: false, title: "Download Ed25519 cryptographically signed manifest" },
-    { fmt: "bundle_zip", label: "All Formats ZIP", primary: false, title: "Download Multi-Format Bundle ZIP (all 8 formats)" },
+    { fmt: "bundle_zip", label: "All Formats ZIP", primary: false, title: "Download Multi-Format Bundle ZIP (all 7 formats)" },
   ];
 
   let _pdfjsPromise = null;
@@ -192,7 +191,6 @@
       template_id: "enterprise_executive",
       profile_id: "complete_technical",
       primary_color: "",
-      secondary_color: "",
       accent_color: "",
       background_color: "",
       text_color: "",
@@ -200,7 +198,6 @@
       font_size_pt: 10.0,
       heading_align: "left",
       paragraph_align: "left",
-      table_align: "left",
       paper_size: "A4",
       orientation: "portrait",
       margin_mm: 18.0,
@@ -213,8 +210,6 @@
       footer_text: "",
       confidentiality_label: "",
       logo_id: "",
-      logo_placement: "cover_and_header",
-      chart_style: "horizontal_bar",
       show_cover_page: true,
       show_toc: true,
       show_header: true,
@@ -227,7 +222,7 @@
       severity_filter: [...SEV_ALL],
       verification_filter: [...VER_ALL],
       selected_finding_ids: null,
-      max_detailed_findings: 250,
+      max_detailed_findings: 35,
     };
   }
 
@@ -289,7 +284,6 @@
       logoDataUri: "",
       isGenerating: false,
       previewReady: false,
-      lockCustomPalette: false,
       lastError: "",
       selectedPresetId: "",
       docxCache: null,
@@ -405,10 +399,10 @@
                 <div class="rd-field">
                   <label for="rd-max-detailed">Detailed Dossier Cards Depth (Master Register always includes all selected)</label>
                   <select id="rd-max-detailed" class="form-input">
-                    <option value="35" ${Number(cfg.max_detailed_findings) === 35 ? "selected" : ""}>Top 35 (Fast Preview)</option>
+                    <option value="35" ${Number(cfg.max_detailed_findings) === 35 ? "selected" : ""}>Top 35 (Fast Live Preview)</option>
                     <option value="75" ${Number(cfg.max_detailed_findings) === 75 ? "selected" : ""}>Top 75</option>
                     <option value="150" ${Number(cfg.max_detailed_findings) === 150 ? "selected" : ""}>Top 150</option>
-                    <option value="250" ${Number(cfg.max_detailed_findings) === 250 ? "selected" : ""}>Top 250 (Default)</option>
+                    <option value="300" ${Number(cfg.max_detailed_findings) === 300 ? "selected" : ""}>Top 300</option>
                     <option value="500" ${Number(cfg.max_detailed_findings) === 500 ? "selected" : ""}>Top 500</option>
                     <option value="1000" ${Number(cfg.max_detailed_findings) >= 1000 ? "selected" : ""}>All Findings (up to 1000)</option>
                   </select>
@@ -437,13 +431,6 @@
                     </div>
                   </div>
                   <div class="rd-field">
-                    <label>Secondary / Surface HEX</label>
-                    <div class="rd-color-row">
-                      <input type="color" id="rd-col-secondary-pick" value="${esc(cfg.secondary_color || pal.surface || "#F3F6FB")}" />
-                      <input type="text" id="rd-col-secondary-hex" class="form-input" placeholder="${esc(pal.surface || "#F3F6FB")}" value="${esc(cfg.secondary_color)}" />
-                    </div>
-                  </div>
-                  <div class="rd-field">
                     <label>Accent HEX</label>
                     <div class="rd-color-row">
                       <input type="color" id="rd-col-accent-pick" value="${esc(cfg.accent_color || pal.accent || "#1D63DC")}" />
@@ -465,13 +452,7 @@
                     </div>
                   </div>
                 </div>
-                <div class="u-flex-wrap u-items-center u-justify-between u-gap-2">
-                  <label class="u-flex u-items-center u-gap-1 u-text-xs" style="cursor:pointer;">
-                    <input type="checkbox" id="rd-lock-palette" ${ui.lockCustomPalette ? "checked" : ""} />
-                    <span>Lock custom palette across templates</span>
-                  </label>
-                  <button type="button" class="btn btn-sm" id="rd-btn-reset-colors">Reset Template Palette</button>
-                </div>
+                <button type="button" class="btn btn-sm" id="rd-btn-reset-colors">Reset Template Palette</button>
 
                 <div class="rd-grid-2">
                   <div class="rd-field">
@@ -502,23 +483,6 @@
                       <option value="left" ${cfg.paragraph_align === "left" ? "selected" : ""}>Left</option>
                       <option value="justify" ${cfg.paragraph_align === "justify" ? "selected" : ""}>Justify</option>
                       <option value="center" ${cfg.paragraph_align === "center" ? "selected" : ""}>Center</option>
-                      <option value="right" ${cfg.paragraph_align === "right" ? "selected" : ""}>Right</option>
-                    </select>
-                  </div>
-                  <div class="rd-field">
-                    <label for="rd-tbl-align">Table Cell Alignment</label>
-                    <select id="rd-tbl-align" class="form-input">
-                      <option value="left" ${cfg.table_align === "left" ? "selected" : ""}>Left</option>
-                      <option value="center" ${cfg.table_align === "center" ? "selected" : ""}>Center</option>
-                      <option value="right" ${cfg.table_align === "right" ? "selected" : ""}>Right</option>
-                    </select>
-                  </div>
-                  <div class="rd-field">
-                    <label for="rd-chart-style">Chart Style</label>
-                    <select id="rd-chart-style" class="form-input">
-                      <option value="horizontal_bar" ${cfg.chart_style === "horizontal_bar" ? "selected" : ""}>Horizontal Bars</option>
-                      <option value="stacked_pill" ${cfg.chart_style === "stacked_pill" ? "selected" : ""}>Stacked Distribution Pill</option>
-                      <option value="compact_grid" ${cfg.chart_style === "compact_grid" ? "selected" : ""}>Compact Metric Grid</option>
                     </select>
                   </div>
                 </div>
@@ -576,10 +540,6 @@
                   <input type="text" id="rd-title-ovr" class="form-input" placeholder="Leave blank for profile default" value="${esc(cfg.report_title_override)}" />
                 </div>
                 <div class="rd-field">
-                  <label for="rd-subtitle-ovr">Custom Report Subtitle</label>
-                  <input type="text" id="rd-subtitle-ovr" class="form-input" placeholder="Leave blank for profile subtitle" value="${esc(cfg.report_subtitle_override)}" />
-                </div>
-                <div class="rd-field">
                   <label for="rd-conf-lbl">Confidentiality Label</label>
                   <input type="text" id="rd-conf-lbl" class="form-input" placeholder="Profile default (e.g. CONFIDENTIAL)" value="${esc(cfg.confidentiality_label)}" />
                 </div>
@@ -600,14 +560,6 @@
                     <button type="button" class="btn btn-sm" id="rd-logo-clear">Clear</button>
                   </div>
                   <div id="rd-logo-preview-wrap" class="u-text-xs u-muted"></div>
-                </div>
-                <div class="rd-field">
-                  <label for="rd-logo-place">Logo Placement</label>
-                  <select id="rd-logo-place" class="form-input">
-                    <option value="cover_and_header" ${cfg.logo_placement === "cover_and_header" ? "selected" : ""}>Cover &amp; Running Header</option>
-                    <option value="cover_only" ${cfg.logo_placement === "cover_only" ? "selected" : ""}>Cover Page Only</option>
-                    <option value="header_only" ${cfg.logo_placement === "header_only" ? "selected" : ""}>Running Header Only</option>
-                  </select>
                 </div>
                 <div class="rd-checks">
                   <label><input type="checkbox" id="rd-tog-cover" ${cfg.show_cover_page ? "checked" : ""} /> Cover Page</label>
@@ -768,7 +720,6 @@
       const pal = _getActiveTemplate().palette || {};
       const pairs = [
         ["primary", "primary_color", pal.primary || "#0F2942"],
-        ["secondary", "secondary_color", pal.surface || "#F3F6FB"],
         ["accent", "accent_color", pal.accent || "#1D63DC"],
         ["bg", "background_color", pal.bg || "#FFFFFF"],
         ["text", "text_color", pal.text || "#0F172A"],
@@ -1104,11 +1055,9 @@
         const d = ui.docxCache;
         const tk = d.theme_tokens || {};
         const priCol = tk.primary || "#0F2544";
-        const secCol = tk.secondary || priCol;
         const accCol = tk.accent || "#1D5FD1";
         const pAlign = tk.paragraph_align || "left";
         const hAlign = tk.heading_align || "left";
-        const tAlign = tk.table_align || "left";
         const fontFam = tk.font_family || "'Liberation Sans', Arial, sans-serif";
         const logoUri = tk.logo_data_uri || "";
         const pageStyle = `font-family:${fontFam};font-size:${Math.max(9.5, Number(tk.font_size_pt || 10))}pt;border-top:4px solid ${priCol};`;
@@ -1118,7 +1067,7 @@
             const st = String(b.style || "");
             if (st.includes("Title") || st === "Heading 0") return `<h1 style="color:${priCol};text-align:${hAlign};">${esc(b.text)}</h1>`;
             if (st === "Heading 1") return `<h2 style="color:${priCol};text-align:${hAlign};border-bottom:1.5px solid ${accCol};padding-bottom:3px;">${esc(b.text)}</h2>`;
-            if (st === "Heading 2") return `<h3 style="color:${secCol};text-align:${hAlign};">${esc(b.text)}</h3>`;
+            if (st === "Heading 2") return `<h3 style="color:${priCol};text-align:${hAlign};">${esc(b.text)}</h3>`;
             return `<p style="text-align:${pAlign};color:#1e293b;">${esc(b.text)}</p>`;
           }
           if (b.kind === "table") {
@@ -1128,8 +1077,8 @@
             }
             const rows = (b.preview_rows || []).map((r, ri) =>
               `<tr>${r.map((c) => ri === 0
-                ? `<th style="background:${priCol};color:#fff;text-align:${tAlign};">${esc(c)}</th>`
-                : `<td style="text-align:${tAlign};${ri % 2 === 0 ? "background:#f8fafc;" : ""}">${esc(c)}</td>`).join("")}</tr>`
+                ? `<th style="background:${priCol};color:#fff;text-align:left;">${esc(c)}</th>`
+                : `<td style="text-align:left;${ri % 2 === 0 ? "background:#f8fafc;" : ""}">${esc(c)}</td>`).join("")}</tr>`
             ).join("");
             const trunc = b.truncated_rows > 0 ? `<div style="font-size:10.5px;color:#64748b;margin-top:2px;">… +${b.truncated_rows} additional OOXML rows in downloaded .docx</div>` : "";
             return `<table><tbody>${rows}</tbody></table>${trunc}`;
@@ -1197,17 +1146,14 @@
     }
 
     function _bindEvents() {
-      // 1. Template gallery clicks (resets custom colors unless Lock Custom Palette is checked)
+      // 1. Template gallery clicks (resets custom colors to selected template palette)
       host.querySelectorAll("[data-rd-tpl]").forEach((btn) => {
         btn.addEventListener("click", () => {
           cfg.template_id = btn.getAttribute("data-rd-tpl");
-          if (!ui.lockCustomPalette) {
-            cfg.primary_color = "";
-            cfg.secondary_color = "";
-            cfg.accent_color = "";
-            cfg.background_color = "";
-            cfg.text_color = "";
-          }
+          cfg.primary_color = "";
+          cfg.accent_color = "";
+          cfg.background_color = "";
+          cfg.text_color = "";
           host.querySelectorAll("[data-rd-tpl]").forEach((b) => {
             const act = b.getAttribute("data-rd-tpl") === cfg.template_id;
             b.classList.toggle("active", act);
@@ -1320,7 +1266,6 @@
       const hexRe = /^#[0-9A-Fa-f]{6}$/;
       [
         ["primary", "primary_color"],
-        ["secondary", "secondary_color"],
         ["accent", "accent_color"],
         ["bg", "background_color"],
         ["text", "text_color"],
@@ -1338,11 +1283,9 @@
           else if (hexRe.test(val)) { cfg[key] = val.toUpperCase(); if (pk) pk.value = cfg[key]; _schedulePreview(450); }
         });
       });
-      const lockPal = host.querySelector("#rd-lock-palette");
-      if (lockPal) lockPal.addEventListener("change", () => { ui.lockCustomPalette = Boolean(lockPal.checked); });
       const resetCol = host.querySelector("#rd-btn-reset-colors");
       if (resetCol) resetCol.addEventListener("click", () => {
-        cfg.primary_color = ""; cfg.secondary_color = ""; cfg.accent_color = ""; cfg.background_color = ""; cfg.text_color = "";
+        cfg.primary_color = ""; cfg.accent_color = ""; cfg.background_color = ""; cfg.text_color = "";
         _syncPaletteInputsToTemplate();
         _schedulePreview(220);
       });
@@ -1360,12 +1303,6 @@
       if (ha) ha.addEventListener("change", () => { cfg.heading_align = ha.value; _schedulePreview(300); });
       const pa = host.querySelector("#rd-p-align");
       if (pa) pa.addEventListener("change", () => { cfg.paragraph_align = pa.value; _schedulePreview(300); });
-      const ta = host.querySelector("#rd-tbl-align");
-      if (ta) ta.addEventListener("change", () => { cfg.table_align = ta.value; _schedulePreview(300); });
-      const cs = host.querySelector("#rd-chart-style");
-      if (cs) cs.addEventListener("change", () => { cfg.chart_style = cs.value; _schedulePreview(300); });
-      const lp = host.querySelector("#rd-logo-place");
-      if (lp) lp.addEventListener("change", () => { cfg.logo_placement = lp.value; _schedulePreview(300); });
 
       // 4. Paper size, orientation, margins, spacing
       const ps = host.querySelector("#rd-paper-size");
@@ -1391,7 +1328,6 @@
         ["#rd-org-name", "organization_name"],
         ["#rd-client-name", "client_name"],
         ["#rd-title-ovr", "report_title_override"],
-        ["#rd-subtitle-ovr", "report_subtitle_override"],
         ["#rd-conf-lbl", "confidentiality_label"],
         ["#rd-hdr-txt", "header_text"],
         ["#rd-ftr-txt", "footer_text"],

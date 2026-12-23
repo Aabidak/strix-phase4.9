@@ -237,7 +237,7 @@ def test_frontend_preview_and_cache_buster_contracts() -> None:
     assert "ctf_writeups" in docs_js and "otherDeliverableRows" in docs_js
     assert "report-designer.js?v=1.0.7" in docs_js
 
-    assert "max_detailed_findings: 250," in rd_js
+    assert "max_detailed_findings: 35," in rd_js
     assert 'id="rd-max-detailed"' in rd_js
 
     assert 'data-rep-prev="${esc(r.rel_path)}"' in app_js

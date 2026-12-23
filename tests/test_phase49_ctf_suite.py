@@ -325,7 +325,16 @@ def test_playbook_and_router_placeholder_safety(monkeypatch):
 def test_portability_no_hardcoded_host_paths():
     bad = []
     needle = "/home/" + "kali"
-    runtime_generated = {"config/mcp-config.json", "config/api_keys.env", "config/cli-config.json", "config/settings.json"}
+    runtime_generated = {
+        "config/mcp-config.json",
+        "config/api_keys.env",
+        "config/cli-config.json",
+        "config/providers.json",
+        "config/settings.json",
+        "mcp-servers.json",
+        "skill-registry/tool_health.json",
+        "skill-registry/toolchain_verified.json",
+    }
     for dp, _, fns in os.walk(ROOT):
         if any(part in dp for part in (".venv", ".git", "__pycache__", "ctf_projects", "logs", "assurance", "run", "strix_runs")):
             continue

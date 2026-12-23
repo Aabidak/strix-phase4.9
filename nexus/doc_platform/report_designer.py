@@ -387,7 +387,6 @@ class ReportDesignConfig(BaseModel):
 
     # Visual styling overrides (empty = template default)
     primary_color: str = ""
-    secondary_color: str = ""
     accent_color: str = ""
     background_color: str = ""
     text_color: str = ""
@@ -395,8 +394,6 @@ class ReportDesignConfig(BaseModel):
     font_size_pt: float = Field(default=10.0, ge=8.0, le=14.0)
     heading_align: str = "left"
     paragraph_align: str = "left"
-    table_align: str = "left"
-    chart_style: str = "horizontal_bar"
 
     # Page geometry
     paper_size: str = "A4"
@@ -411,7 +408,6 @@ class ReportDesignConfig(BaseModel):
     report_subtitle_override: str = Field(default="", max_length=320)
     confidentiality_label: str = Field(default="", max_length=160)
     logo_id: str = Field(default="", max_length=80)
-    logo_placement: str = "cover_left"
 
     # Section toggles
     show_cover_page: bool = True
@@ -439,7 +435,7 @@ class ReportDesignConfig(BaseModel):
     def _val_profile(cls, v: str) -> str:
         return v if v in DOCUMENT_PROFILES else "complete_technical"
 
-    @field_validator("primary_color", "secondary_color", "accent_color", "background_color", "text_color")
+    @field_validator("primary_color", "accent_color", "background_color", "text_color")
     @classmethod
     def _val_hex(cls, v: str) -> str:
         s = str(v or "").strip()
@@ -454,7 +450,7 @@ class ReportDesignConfig(BaseModel):
     def _val_font(cls, v: str) -> str:
         return v if v in FONT_FAMILY_STACKS else "template_default"
 
-    @field_validator("heading_align", "table_align")
+    @field_validator("heading_align")
     @classmethod
     def _val_halign(cls, v: str) -> str:
         return v if v in ("left", "center", "right") else "left"
@@ -462,17 +458,7 @@ class ReportDesignConfig(BaseModel):
     @field_validator("paragraph_align")
     @classmethod
     def _val_palign(cls, v: str) -> str:
-        return v if v in ("left", "justify", "center", "right") else "left"
-
-    @field_validator("logo_placement")
-    @classmethod
-    def _val_logo_place(cls, v: str) -> str:
-        return v if v in ("cover_left", "cover_center", "cover_right", "cover_and_header", "header_only") else "cover_left"
-
-    @field_validator("chart_style")
-    @classmethod
-    def _val_chart_style(cls, v: str) -> str:
-        return v if v in ("horizontal_bar", "stacked_pill", "compact_grid") else "horizontal_bar"
+        return v if v in ("left", "justify", "center") else "left"
 
     @field_validator("selected_finding_ids")
     @classmethod
@@ -1187,8 +1173,6 @@ def _resolve_theme_tokens(config: ReportDesignConfig) -> dict[str, Any]:
             t["muted"] = "#526075"
             if not config.text_color:
                 t["text"] = "#16202E"
-    if config.secondary_color:
-        t["surface"] = config.secondary_color
     if config.text_color:
         t["text"] = config.text_color
     if config.font_family != "template_default":
@@ -1200,9 +1184,6 @@ def _resolve_theme_tokens(config: ReportDesignConfig) -> dict[str, Any]:
     t["line_height"] = float(config.line_spacing)
     t["heading_align"] = config.heading_align
     t["paragraph_align"] = config.paragraph_align
-    t["table_align"] = config.table_align
-    t["logo_placement"] = config.logo_placement
-    t["chart_style"] = config.chart_style
     t["paper_size"] = config.paper_size
     t["orientation"] = config.orientation
     t["margin_mm"] = float(config.margin_mm)
@@ -1243,7 +1224,7 @@ def _build_template_css(t: dict[str, Any], config: ReportDesignConfig, lifecycle
     mut = t["muted"]
     is_dark = bool(t["is_dark"])
     tbl_style = t["table_style"]
-    tbl_align = t.get("table_align", "left")
+    tbl_align = "left"
     hdr_style = t.get("header_style", "top_rule")
     pri_fg = _contrast_fg(pri)
     surf_fg = _contrast_fg(surf)
@@ -1271,7 +1252,7 @@ def _build_template_css(t: dict[str, Any], config: ReportDesignConfig, lifecycle
     }
     sec_title_css = sec_title_map.get(hdr_style, f"border-bottom: 1.4pt solid {acc}; padding-bottom: 4px;")
 
-    # Table grammar tailored per template (with fixed layout + safe wrapping + custom table_align)
+    # Table grammar tailored per template (with fixed layout + safe wrapping)
     if tbl_style == "booktabs":
         tbl_css = f"""
         table.rep-table {{ width: 100%; table-layout: fixed; border-collapse: collapse; margin: 10px 0 14px; border-top: 1.6pt solid {pri}; border-bottom: 1.6pt solid {pri}; }}
@@ -1313,12 +1294,9 @@ def _build_template_css(t: dict[str, Any], config: ReportDesignConfig, lifecycle
         table.rep-table tbody tr:nth-child(even) td {{ background: {surf}; color: {surf_fg}; }}
         """
 
-    # Cover logo alignment
-    lp = t.get("logo_placement", "cover_left")
-    if lp == "cover_center" or (t.get("cover_layout") == "academic_monochrome" and lp == "cover_left"):
+    # Cover logo alignment (baseline template default)
+    if t.get("cover_layout") == "academic_monochrome":
         logo_margin_css = "margin: 0 auto 12px;"
-    elif lp == "cover_right":
-        logo_margin_css = "margin: 0 0 12px auto;"
     else:
         logo_margin_css = "margin: 0 0 12px 0;"
 
@@ -1568,7 +1546,7 @@ def _render_cover_html(
     org = _red(config.organization_name or "Hybrid STRIX Security Assurance", 120)
     client = _red(config.client_name or snapshot.assessment_scope.get("target_url") or snapshot.project_id, 140)
     conf = _red(config.confidentiality_label or prof.get("confidentiality") or "CONFIDENTIAL", 120)
-    logo_html = f'<img class="cover-logo" src="{logo_data_uri}" alt="Organization Logo"/>' if (logo_data_uri and config.logo_placement != "header_only") else ""
+    logo_html = f'<img class="cover-logo" src="{logo_data_uri}" alt="Organization Logo"/>' if logo_data_uri else ""
     cl = t["cover_layout"]
     acc = t["accent"]
     pri = t["primary"]
@@ -1732,60 +1710,11 @@ def _build_themed_bar_svg(
     muted_color: str,
     track_color: str,
     font_family: str = "Liberation Sans, DejaVu Sans, sans-serif",
-    chart_style: str = "horizontal_bar",
 ) -> str:
-    """Theme-aware offline SVG chart supporting horizontal_bar, stacked_pill, and compact_grid styles."""
+    """Theme-aware offline horizontal-bar SVG chart (baseline layout)."""
     w = 640
     mx = max((int(v) for _, v, _ in items), default=1) or 1
-    tot = sum(max(0, int(v)) for _, v, _ in items) or 1
     ff_esc = _esc(font_family.replace('"', "'"))
-    if chart_style == "stacked_pill":
-        h = 92
-        bar_w = 608
-        x_cur = 16.0
-        segs = []
-        leg = []
-        for idx, (lbl, val, col) in enumerate(items):
-            v = max(0, int(val))
-            sw = (v / float(tot)) * bar_w if v > 0 else 0.0
-            if sw > 0:
-                segs.append(f'<rect x="{x_cur:.1f}" y="30" width="{sw:.1f}" height="20" fill="{col}" />')
-                x_cur += sw
-            lx = 16 + idx * 120
-            leg.append(
-                f'<rect x="{lx}" y="62" width="10" height="10" rx="2" fill="{col}" />'
-                f'<text x="{lx + 14}" y="71" fill="{text_color}" font-size="8.6" font-weight="600" font-family="{ff_esc}">{_esc(lbl[:11])}: {v}</text>'
-            )
-        return (
-            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="100%" style="max-width:{w}px;display:block;margin:6px auto 10px;">'
-            f'<text x="16" y="18" fill="{text_color}" font-size="11.5" font-weight="700" font-family="{ff_esc}">{_esc(title)}</text>'
-            f'<rect x="16" y="30" width="{bar_w}" height="20" rx="4" fill="{track_color}" />'
-            + "".join(segs)
-            + "".join(leg)
-            + "</svg>"
-        )
-    if chart_style == "compact_grid":
-        cols = max(1, len(items))
-        cw = 608.0 / cols
-        h = 98
-        cards = []
-        for idx, (lbl, val, col) in enumerate(items):
-            x = 16 + idx * cw
-            v = max(0, int(val))
-            pct = int(round((v / float(tot)) * 100)) if tot else 0
-            cards.append(
-                f'<rect x="{x + 3:.1f}" y="28" width="{cw - 6:.1f}" height="58" rx="4" fill="{track_color}" />'
-                f'<rect x="{x + 3:.1f}" y="28" width="{cw - 6:.1f}" height="5" rx="2" fill="{col}" />'
-                f'<text x="{x + cw / 2:.1f}" y="54" text-anchor="middle" fill="{text_color}" font-size="15" font-weight="700" font-family="DejaVu Sans Mono, monospace">{v}</text>'
-                f'<text x="{x + cw / 2:.1f}" y="69" text-anchor="middle" fill="{muted_color}" font-size="7.6" font-weight="600" font-family="{ff_esc}">{_esc(lbl[:12])}</text>'
-                f'<text x="{x + cw / 2:.1f}" y="80" text-anchor="middle" fill="{muted_color}" font-size="7.1" font-family="DejaVu Sans Mono, monospace">{pct}%</text>'
-            )
-        return (
-            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="100%" style="max-width:{w}px;display:block;margin:6px auto 10px;">'
-            f'<text x="16" y="18" fill="{text_color}" font-size="11.5" font-weight="700" font-family="{ff_esc}">{_esc(title)}</text>'
-            + "".join(cards)
-            + "</svg>"
-        )
     # Default: horizontal_bar
     row_h = 24
     h = 34 + len(items) * row_h
@@ -1884,12 +1813,11 @@ def render_designer_html(
         chart_lbl = "#CBD5E1" if t["is_dark"] else "#475569"
         chart_txt = t["text"]
         chart_ff = t["font_body"]
-        chart_st = t.get("chart_style", "horizontal_bar")
         sev_svg = sanitize_svg_fragment(_build_themed_bar_svg(
             [(s.upper(), int(sev_d.get(s, 0)), sev_pal[s]) for s in SEV_ORDER],
             "Finding Distribution by Severity",
             is_dark=t["is_dark"], text_color=chart_txt, muted_color=chart_lbl,
-            track_color=chart_track, font_family=chart_ff, chart_style=chart_st,
+            track_color=chart_track, font_family=chart_ff,
         ))
         ver_svg = sanitize_svg_fragment(_build_themed_bar_svg(
             [
@@ -1901,7 +1829,7 @@ def render_designer_html(
             ],
             "AG-12 Independent Verification Breakdown",
             is_dark=t["is_dark"], text_color=chart_txt, muted_color=chart_lbl,
-            track_color=chart_track, font_family=chart_ff, chart_style=chart_st,
+            track_color=chart_track, font_family=chart_ff,
         ))
         sections.append(("sec-analytics", f"{sec_num:02d}", "Severity & AG-12 Verification Analytics", f'<div class="chart-wrap">{sev_svg}</div><div class="chart-wrap">{ver_svg}</div>'))
         sec_num += 1
@@ -2129,7 +2057,7 @@ def render_designer_html(
     sections.append(("sec-provenance", f"App {al_b}", f"Appendix {al_b} — Content Integrity & Provenance Statement", prov_html))
 
     parts: list[str] = ['<div class="report-sheet">']
-    show_hdr_logo = bool(logo_uri and (config.logo_placement in ("cover_and_header", "header_only") or not config.show_cover_page))
+    show_hdr_logo = bool(logo_uri and not config.show_cover_page)
     if show_hdr_logo:
         parts.append(f'<div class="hdr-logo-bar"><img class="hdr-logo-img" src="{logo_uri}" alt="Organization Logo"/><span class="mono muted">{_esc(hdr_lbl)}</span></div>')
     elif config.show_header:
@@ -2336,294 +2264,6 @@ def render_designer_pdf(
     }
 
 
-def _safe_md_fence(text: str, lang: str = "") -> str:
-    """Wrap arbitrary text in a Markdown backtick fence longer than any internal backtick run."""
-    body = str(text or "")
-    longest = 2
-    for m in re.finditer(r"`+", body):
-        ln = len(m.group(0))
-        if ln > longest:
-            longest = ln
-    fence = "`" * (longest + 1)
-    return f"{fence}{lang}\n{body}\n{fence}"
-
-
-def _md_cell(val: Any, max_len: int = 160) -> str:
-    return _red(val, max_len).replace("\r", " ").replace("\n", " ").replace("|", "\\|").strip() or "—"
-
-
-def render_designer_markdown(
-    snapshot: CanonicalReportSnapshot,
-    config: ReportDesignConfig,
-    *,
-    lifecycle: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Generate a profile-aware, redacted, fence-safe Markdown report aligned with HTML/PDF/DOCX."""
-    t0 = time.perf_counter()
-    filtered = filter_snapshot_for_design(snapshot, config)
-    content_sha = compute_canonical_content_sha256(filtered)
-    t = _resolve_theme_tokens(config)
-    lc = lifecycle or detect_assessment_lifecycle_status(None, filtered)
-    prof = DOCUMENT_PROFILES.get(config.profile_id, DOCUMENT_PROFILES["complete_technical"])
-    sections_enabled = set(prof.get("sections") or ["exec", "findings", "evidence", "remediation", "integrity"])
-    include_detailed = ("findings" in sections_enabled) or (
-        config.profile_id in ("complete_technical", "detailed_findings", "evidence_assurance", "project_closure")
-    )
-
-    title = _red(config.report_title_override or prof["title"], 180)
-    subtitle = _red(config.report_subtitle_override or prof["subtitle"], 240)
-    org = _red(config.organization_name or "STRIX Hybrid CTF Security Assurance", 120)
-    conf = _red(config.confidentiality_label or prof.get("confidentiality") or "CONFIDENTIAL", 100)
-    findings = filtered.finding_records
-    ev_refs = filtered.evidence_references
-    sev_d = filtered.severity_distribution or {}
-    ver_d = filtered.verification_distribution or {}
-
-    toc_entries: list[tuple[str, str, str]] = []
-    body_blocks: list[str] = []
-    sec_num = 1
-
-    # Section 1: Executive Summary
-    sec_lbl = "Executive Summary & Assessment Posture"
-    toc_entries.append((f"{sec_num:02d}", sec_lbl, "executive-summary"))
-    exec_lines = [f"## {sec_num}. {sec_lbl}", ""]
-    if lc["is_active_assessment"] or filtered.is_partial_or_interrupted:
-        exec_lines.append(f"> **{lc['document_lifecycle_label']}:** {lc['disclaimer']}\n")
-    if filtered.synthetic_demonstration:
-        exec_lines.append("> **SYNTHETIC FIXTURE NOTICE:** Generated from an isolated benign synthetic verification dataset.\n")
-    exec_lines.extend([
-        "| Metric | Value |",
-        "| :--- | :--- |",
-        f"| Selected Findings | {len(findings)} |",
-        f"| AG-12 Confirmed | {ver_d.get('confirmed', 0)} |",
-        f"| Unverified / Pending | {ver_d.get('unverified', 0)} |",
-        f"| Inconclusive | {ver_d.get('inconclusive', 0)} |",
-        f"| False Positives | {ver_d.get('false_positive', 0)} |",
-        f"| Interrupted Review | {ver_d.get('interrupted_review', 0)} |",
-        f"| Severity (C / H / M / L / I) | {sev_d.get('critical',0)} / {sev_d.get('high',0)} / {sev_d.get('medium',0)} / {sev_d.get('low',0)} / {sev_d.get('info',0)} |",
-        f"| Evidence Artifacts Linked | {len(ev_refs)} |",
-        f"| Verification Completeness | {lc['verification_completeness_pct']}% |",
-        "",
-    ])
-    body_blocks.append("\n".join(exec_lines))
-    sec_num += 1
-
-    if config.show_charts:
-        sec_lbl = "Severity & AG-12 Verification Breakdown"
-        toc_entries.append((f"{sec_num:02d}", sec_lbl, "analytics"))
-        mx_s = max((int(sev_d.get(s, 0)) for s in SEV_ORDER), default=1) or 1
-        ch_lines = [f"## {sec_num}. {sec_lbl}", "", "| Severity | Count | Bar |", "| :--- | ---: | :--- |"]
-        for s in SEV_ORDER:
-            v = int(sev_d.get(s, 0))
-            bars = "█" * int(round((v / mx_s) * 20)) if v > 0 else "·"
-            ch_lines.append(f"| {s.upper()} | {v} | `{bars}` |")
-        ch_lines.extend(["", "| AG-12 State | Count |", "| :--- | ---: |"])
-        for bk in ("confirmed", "unverified", "inconclusive", "false_positive", "interrupted_review"):
-            ch_lines.append(f"| {bk} | {int(ver_d.get(bk, 0))} |")
-        ch_lines.append("")
-        body_blocks.append("\n".join(ch_lines))
-        sec_num += 1
-
-    if "compliance" in sections_enabled:
-        sec_lbl = "Advisory Compliance Control Mapping"
-        toc_entries.append((f"{sec_num:02d}", sec_lbl, "compliance"))
-        comp = filtered.applicable_compliance_references or {}
-        fws = comp.get("framework_versions") or {}
-        hits = comp.get("control_hit_counts") or {}
-        cl = [
-            f"## {sec_num}. {sec_lbl}", "",
-            f"> **Advisory Notice:** {comp.get('advisory_notice') or 'Control mappings indicate technical relevance only — no compliance certification is claimed.'}", "",
-        ]
-        if fws:
-            cl.extend(["| Framework | Pinned Version | Observed Controls |", "| :--- | :--- | :--- |"])
-            for k, v in fws.items():
-                hm = hits.get(k) or {}
-                htxt = ", ".join(f"{ck} ({cn})" for ck, cn in hm.items()) or "None"
-                vlbl = f"{v.get('name', k)} ({v.get('version', '—')})" if isinstance(v, dict) else str(v)
-                cl.append(f"| {_md_cell(k, 40)} | {_md_cell(vlbl, 80)} | {_md_cell(htxt, 160)} |")
-        else:
-            cl.append("No compliance framework mappings recorded for this snapshot.")
-        cl.append("")
-        body_blocks.append("\n".join(cl))
-        sec_num += 1
-
-    if "business_risk" in sections_enabled:
-        sec_lbl = "Business Risk Posture Summary"
-        toc_entries.append((f"{sec_num:02d}", sec_lbl, "business-risk"))
-        bl = [f"## {sec_num}. {sec_lbl}", "", "| Severity Tier | Findings | Risk Handling Posture |", "| :--- | ---: | :--- |"]
-        for s in SEV_ORDER:
-            posture = (
-                "Immediate executive escalation" if s == "critical"
-                else ("High-priority remediation sprint" if s == "high"
-                      else ("Planned engineering cycle" if s == "medium" else "Backlog / hardening"))
-            )
-            bl.append(f"| {s.upper()} | {int(sev_d.get(s, 0))} | {posture} |")
-        bl.append("")
-        body_blocks.append("\n".join(bl))
-        sec_num += 1
-
-    # Complete Findings Register (100% of selected findings — 0 to 1,000+)
-    sec_lbl = f"Findings Summary Register ({len(findings)} Findings)"
-    toc_entries.append((f"{sec_num:02d}", sec_lbl, "findings-register"))
-    rl = [f"## {sec_num}. {sec_lbl}", ""]
-    if not findings:
-        rl.append("No findings matched the active selection or no findings were recorded in this snapshot.")
-    else:
-        rl.extend(["| # | Finding ID | Title | Severity | AG-12 State | CWE | Component | Ev |", "| ---: | :--- | :--- | :--- | :--- | :--- | :--- | ---: |"])
-        for idx, f in enumerate(findings, 1):
-            rl.append(
-                f"| {idx} | {_md_cell(f.finding_id, 40)} | {_md_cell(f.title, 120)} | "
-                f"{_effective_severity(f).upper()} | {_md_cell(f.verification_bucket, 30)} | "
-                f"{_md_cell(f.cwe or '—', 24)} | {_md_cell(f.affected_component or '—', 80)} | {len(f.evidence_references)} |"
-            )
-    rl.append("")
-    body_blocks.append("\n".join(rl))
-    sec_num += 1
-
-    if include_detailed:
-        sec_lbl = "Technical Findings, Proof of Concept & Evidence"
-        toc_entries.append((f"{sec_num:02d}", sec_lbl, "technical-findings"))
-        dl = [f"## {sec_num}. {sec_lbl}", ""]
-        if not findings:
-            dl.append("No technical findings to display in this snapshot.\n")
-        else:
-            max_cards = min(len(findings), int(config.max_detailed_findings))
-            for f in findings[:max_cards]:
-                f_sev = _effective_severity(f)
-                raw_sev = str(f.original_severity or f.severity or f_sev).strip().lower()
-                sev_disp = f"{f_sev.upper()} (Raw: {raw_sev.upper()})" if raw_sev != f_sev else f_sev.upper()
-                comp_disp = f"{f.http_method} {f.affected_component}".strip() if f.http_method else (f.affected_component or "—")
-                dl.append(f"### {f.finding_id} — {_red(f.title, 160)}")
-                dl.append("")
-                dl.append(
-                    f"- **Severity:** {sev_disp}\n"
-                    f"- **AG-12 State:** `{f.verification_bucket}` (Seal: {'Yes' if f.ag12_seal_present else 'No'})\n"
-                    f"- **CWE:** {f.cwe or 'Unmapped'}{' | **CVSS:** ' + str(f.cvss_score) if f.cvss_score else ''}\n"
-                    f"- **Component:** `{_md_cell(comp_disp, 160)}`\n"
-                    f"- **Reviewer:** {_red(f.independent_reviewer_attribution or 'Recorded', 80)}\n"
-                    f"- **Evidence Refs:** {', '.join(f.evidence_references[:12]) or 'None'}"
-                )
-                if f.verification_bucket != "confirmed":
-                    dl.append(f"\n> **Verification Notice:** {_red(f.unverified_claim_notice or 'Finding has not been independently confirmed by AG-12.', 260)}")
-                dl.append(f"\n**Description**\n\n{_red(f.technical_description or f.recorded_observations or 'Not recorded.', 3000)}")
-                if f.technical_analysis and f.technical_analysis.strip() != (f.technical_description or "").strip():
-                    dl.append(f"\n**Technical Analysis**\n\n{_red(f.technical_analysis, 3000)}")
-                if f.supported_impact:
-                    lbl = "Original Claimed Impact (Rejected / False Positive)" if f.verification_bucket == "false_positive" else "Security Impact"
-                    dl.append(f"\n**{lbl}**\n\n{_red(f.supported_impact, 2000)}")
-                if f.recorded_observations:
-                    dl.append(f"\n**Recorded Evidence & Observations**\n\n{_safe_md_fence(_red(f.recorded_observations, 3000), 'text')}")
-                if config.show_poc_section and (f.poc_description or f.poc_script_code):
-                    poc_attr = "AG-12 Verified Reproduction" if f.verification_bucket == "confirmed" else f"Recorded Proposer PoC — {f.verification_bucket}"
-                    dl.append(f"\n**Proof of Concept ({poc_attr})**")
-                    if f.poc_description:
-                        dl.append(f"\n{_red(f.poc_description, 3000)}")
-                    if f.poc_script_code:
-                        dl.append(f"\n{_safe_md_fence(_red(f.poc_script_code, 4000), 'text')}")
-                if f.counterevidence:
-                    dl.append(f"\n**Counterevidence & Verification Notes**\n\n{_red(f.counterevidence, 1500)}")
-                if config.show_remediation_section:
-                    dl.append(f"\n**Remediation Guidance**\n\n{_red(f.remediation_guidance or f.confirmed_remediation or 'Apply least-privilege and input-validation controls.', 2200)}")
-                dl.append("")
-            if len(findings) > max_cards:
-                dl.append(
-                    f"> **High-Volume Condensed Mode:** Detailed sections rendered for top {max_cards} of {len(findings)} findings; "
-                    f"all {len(findings)} findings remain completely enumerated in the Findings Summary Register above.\n"
-                )
-        body_blocks.append("\n".join(dl))
-        sec_num += 1
-
-    if config.show_remediation_section:
-        sec_lbl = "Prioritized Remediation Roadmap"
-        toc_entries.append((f"{sec_num:02d}", sec_lbl, "remediation"))
-        rems = filtered.remediation_recommendations
-        eff_sev_lookup = {f.finding_id: _effective_severity(f) for f in findings}
-        rem_src = rems if rems else [
-            {"finding_id": f.finding_id, "severity": _effective_severity(f), "verification_bucket": f.verification_bucket, "guidance": f.remediation_guidance or f.confirmed_remediation or f.title}
-            for f in findings
-        ]
-        rml = [f"## {sec_num}. {sec_lbl}", ""]
-        if rem_src:
-            rml.extend(["| Finding ID | Severity | AG-12 State | Corrective Action |", "| :--- | :--- | :--- | :--- |"])
-            for r in rem_src:
-                rfid = str(r.get("finding_id") or "—")
-                rml.append(f"| {_md_cell(rfid, 40)} | {eff_sev_lookup.get(rfid, str(r.get('severity') or '')).upper()} | {_md_cell(r.get('verification_bucket') or '—', 30)} | {_md_cell(r.get('guidance') or '', 240)} |")
-        else:
-            rml.append("No open remediation items recorded in this snapshot.")
-        rml.append("")
-        body_blocks.append("\n".join(rml))
-        sec_num += 1
-
-    app_letters = iter(("A", "B", "C"))
-    if config.show_evidence_appendix:
-        al = next(app_letters)
-        sec_lbl = f"Appendix {al} — Recorded Evidence Custody ({len(ev_refs)} Artifacts)"
-        toc_entries.append((f"App {al}", sec_lbl, f"appendix-{al.lower()}"))
-        evl = [f"## {sec_lbl}", ""]
-        if ev_refs:
-            evl.extend(["| Evidence ID | Finding ID | Integrity | SHA-256 Prefix | Captured UTC |", "| :--- | :--- | :--- | :--- | :--- |"])
-            for e in ev_refs:
-                evl.append(f"| {_md_cell(e.evidence_id, 48)} | {_md_cell(e.finding_id or '—', 40)} | {_md_cell(e.integrity_state, 32)} | `{(e.sha256 or '—')[:24]}` | {_md_cell(e.captured_at_utc or '—', 32)} |")
-        else:
-            evl.append("No external evidence files recorded in this snapshot.")
-        evl.append("")
-        body_blocks.append("\n".join(evl))
-
-    al_b = next(app_letters)
-    sec_lbl = f"Appendix {al_b} — Content Integrity & Provenance Statement"
-    toc_entries.append((f"App {al_b}", sec_lbl, f"appendix-{al_b.lower()}"))
-    body_blocks.append("\n".join([
-        f"## {sec_lbl}", "",
-        "| Field | Value |",
-        "| :--- | :--- |",
-        f"| Report Designer Version | Hybrid STRIX v{REPORT_DESIGNER_VERSION} (Canonical Schema v{filtered.report_schema_version}) |",
-        f"| Visual Template Applied | {t['number']} · {t['name']} (`{t['id']}`) · {t['paper_size']} {t['orientation']} |",
-        f"| Report Profile | `{config.profile_id}` |",
-        f"| Canonical Snapshot SHA-256 | `{filtered.snapshot_sha256}` |",
-        f"| Canonical Content SHA-256 | `{content_sha}` |",
-        "| Certification Claimed | `False` (Technical assurance report only) |",
-        "",
-    ]))
-
-    header_lines = [
-        f"# {title}",
-        "",
-        f"*{subtitle}*",
-        "",
-        f"- **Organization:** {org}",
-        f"- **Project ID:** `{filtered.project_id}`",
-        f"- **Client / Target:** {_red(config.client_name or filtered.assessment_scope.get('target_url') or filtered.project_id, 120)}",
-        f"- **Assessment Run ID:** `{filtered.assessment_run_id}`",
-        f"- **Lifecycle Status:** {lc['document_lifecycle_label']} ({lc['verification_completeness_pct']}% reviewed)",
-        f"- **Snapshot Timestamp (UTC):** `{filtered.created_at_utc}`",
-        f"- **Classification:** {conf}",
-        f"- **Canonical Content SHA-256:** `{content_sha}`",
-        "",
-    ]
-    if config.show_toc:
-        header_lines.append("## Table of Contents\n")
-        for num, lbl, slug in toc_entries:
-            header_lines.append(f"- **{num}** — [{lbl}](#{slug})")
-        header_lines.append("")
-
-    md_text = "\n".join(header_lines + body_blocks).strip() + "\n"
-    try:
-        from nexus.enterprise_p65.rbac_and_audit import audit_secrets_hygiene
-        hyg = audit_secrets_hygiene(md_text)
-        if not hyg.get("clean"):
-            md_text = _red(md_text, max_len=0)
-    except Exception:
-        pass
-    return {
-        "markdown": md_text,
-        "sha256": _sha256_bytes(md_text.encode("utf-8")),
-        "size_bytes": len(md_text.encode("utf-8")),
-        "canonical_content_sha256": content_sha,
-        "render_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-        "lifecycle": lc,
-    }
-
-
 def render_single_page_thumbnail(pdf_path: Path, out_dir: Path, page_num: int, *, dpi: int = 96) -> Path | None:
     """Incremental on-demand single-page PNG thumbnail rasterization via pdftoppm."""
     pdftoppm = shutil.which("pdftoppm")
@@ -2733,7 +2373,7 @@ def render_designer_docx(
     align_map = {"left": WD_ALIGN_PARAGRAPH.LEFT, "center": WD_ALIGN_PARAGRAPH.CENTER, "right": WD_ALIGN_PARAGRAPH.RIGHT, "justify": WD_ALIGN_PARAGRAPH.JUSTIFY}
     h_align = align_map.get(config.heading_align, WD_ALIGN_PARAGRAPH.LEFT)
     p_align = align_map.get(config.paragraph_align, WD_ALIGN_PARAGRAPH.LEFT)
-    t_align = align_map.get(config.table_align, WD_ALIGN_PARAGRAPH.LEFT)
+    t_align = WD_ALIGN_PARAGRAPH.LEFT
 
     sections_enabled = set(prof.get("sections") or ["exec", "findings", "evidence", "remediation", "integrity"])
     include_detailed = ("findings" in sections_enabled) or (
@@ -2830,8 +2470,7 @@ def render_designer_docx(
         tblPr.addnext(grid)
 
         cell_pt = max(7.2, float(config.font_size_pt) - 1.3)
-        jc_map = {"left": "left", "center": "center", "right": "right"}
-        jc_val = jc_map.get(config.table_align, "left") if apply_table_align else None
+        jc_val = "left" if apply_table_align else None
         rows_xml = tbl_el.findall(_qn("w:tr"))
         for r_idx, tr in enumerate(rows_xml):
             trPr = tr.find(_qn("w:trPr"))
@@ -2888,8 +2527,8 @@ def render_designer_docx(
     sec.different_first_page_header_footer = bool(config.show_cover_page)
     logo_info = load_logo_info(config.logo_id) if config.logo_id else None
     has_logo = bool(logo_info and logo_info["path"].is_file())
-    show_cover_logo = has_logo and config.logo_placement in ("cover_only", "cover_and_header")
-    show_header_logo = has_logo and (config.logo_placement in ("cover_and_header", "header_only") or not config.show_cover_page)
+    show_cover_logo = has_logo
+    show_header_logo = has_logo and not config.show_cover_page
 
     if config.show_header or show_header_logo:
         hp = sec.header.paragraphs[0]
@@ -3340,7 +2979,6 @@ def render_designer_docx(
             "font_size_pt": float(config.font_size_pt),
             "heading_align": config.heading_align,
             "paragraph_align": config.paragraph_align,
-            "table_align": config.table_align,
             "margin_mm": float(config.margin_mm),
             "logo_data_uri": (logo_info["data_uri"] if (show_header_logo or show_cover_logo) and logo_info else ""),
         },
@@ -3982,7 +3620,7 @@ class ReportDesignerService:
     def export_artifact(self, preview_id: str, fmt: str) -> tuple[Path, str, str, dict[str, Any]]:
         """
         Export any supported format directly from an approved preview_id:
-          pdf | docx | html | md | json | sarif | evidence_zip | manifest | bundle_zip
+          pdf | docx | html | json | sarif | evidence_zip | manifest | bundle_zip
         Returns `(file_path, media_type, safe_download_filename, metadata)`.
         """
         ent = self.get_preview(preview_id)
@@ -4000,7 +3638,6 @@ class ReportDesignerService:
             "pdf": f"{safe_base}.pdf",
             "docx": f"{safe_base}.docx",
             "html": f"{safe_base}.html",
-            "md": f"{safe_base}.md",
             "json": f"{safe_base}.canonical.json",
             "sarif": f"{safe_base}.sarif.json",
             "evidence_zip": f"{safe_base}_evidence_pack.zip",
@@ -4014,13 +3651,6 @@ class ReportDesignerService:
         if f_low == "html":
             p = Path(ent["html_path"])
             return p, "text/html; charset=utf-8", arc_names["html"], {"sha256": _sha256_file(p)}
-
-        if f_low in ("md", "markdown"):
-            p = work_dir / "report.md"
-            if not p.is_file():
-                md_res = render_designer_markdown(ent["snapshot"], config, lifecycle=lc)
-                _atomic_write_text(p, md_res["markdown"], mode=0o640)
-            return p, "text/markdown; charset=utf-8", arc_names["md"], {"sha256": _sha256_file(p)}
 
         if f_low == "docx":
             p = work_dir / "preview.docx"
@@ -4052,12 +3682,11 @@ class ReportDesignerService:
             p_pdf, _, _, _ = self.export_artifact(preview_id, "pdf")
             p_docx, _, _, _ = self.export_artifact(preview_id, "docx")
             p_html, _, _, _ = self.export_artifact(preview_id, "html")
-            p_md, _, _, _ = self.export_artifact(preview_id, "md")
             p_json, _, _, _ = self.export_artifact(preview_id, "json")
             p_sarif, _, _, _ = self.export_artifact(preview_id, "sarif")
             p_evz, _, _, _ = self.export_artifact(preview_id, "evidence_zip")
             arts = {
-                "pdf": p_pdf, "docx": p_docx, "html": p_html, "md": p_md,
+                "pdf": p_pdf, "docx": p_docx, "html": p_html,
                 "json": p_json, "sarif": p_sarif, "evidence_zip": p_evz,
             }
             mf_p = work_dir / "signed_manifest.json"
@@ -4069,7 +3698,6 @@ class ReportDesignerService:
             p_pdf, _, n_pdf, _ = self.export_artifact(preview_id, "pdf")
             p_docx, _, n_docx, _ = self.export_artifact(preview_id, "docx")
             p_html, _, n_html, _ = self.export_artifact(preview_id, "html")
-            p_md, _, n_md, _ = self.export_artifact(preview_id, "md")
             p_json, _, n_json, _ = self.export_artifact(preview_id, "json")
             p_sarif, _, n_sarif, _ = self.export_artifact(preview_id, "sarif")
             p_evz, _, n_evz, _ = self.export_artifact(preview_id, "evidence_zip")
@@ -4078,12 +3706,12 @@ class ReportDesignerService:
             buf = io.BytesIO()
             with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 for fp, arc in (
-                    (p_pdf, n_pdf), (p_docx, n_docx), (p_html, n_html), (p_md, n_md),
+                    (p_pdf, n_pdf), (p_docx, n_docx), (p_html, n_html),
                     (p_json, n_json), (p_sarif, n_sarif), (p_evz, n_evz), (p_mf, n_mf),
                 ):
                     zf.write(fp, arcname=arc)
             _atomic_write_bytes(bundle_p, buf.getvalue(), mode=0o640)
-            return bundle_p, "application/zip", f"{safe_base}_bundle.zip", {"sha256": _sha256_file(bundle_p), "formats": 8}
+            return bundle_p, "application/zip", f"{safe_base}_bundle.zip", {"sha256": _sha256_file(bundle_p), "formats": 7}
 
         raise ValueError(f"Unsupported export format: {fmt!r}")
 

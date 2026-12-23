@@ -86,6 +86,17 @@ class _BoundedLRU:
                 self._store.popitem(last=False)
                 self.evictions += 1
 
+    def clear(self, prefix: str = "") -> int:
+        with self._lock:
+            if not prefix:
+                n = len(self._store)
+                self._store.clear()
+                return n
+            keys = [k for k in self._store if k.startswith(prefix)]
+            for k in keys:
+                self._store.pop(k, None)
+            return len(keys)
+
     def stats(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -106,7 +117,7 @@ _ASSET_CACHE = _BoundedLRU("p610_assets", maxsize=12, ttl_sec=45.0)
 _LINEAGE_CACHE = _BoundedLRU("p610_lineage", maxsize=12, ttl_sec=45.0)
 _TRAFFIC_CACHE = _BoundedLRU("p610_traffic", maxsize=8, ttl_sec=45.0)
 _ACTIVITY_CACHE = _BoundedLRU("p610_activity", maxsize=8, ttl_sec=30.0)
-_ARCHIVE_CACHE = _BoundedLRU("p610_archive", maxsize=8, ttl_sec=45.0)
+_ARCHIVE_CACHE = _BoundedLRU("p610_archive", maxsize=16, ttl_sec=45.0)
 _RES_CACHE = _BoundedLRU("p610_resources", maxsize=2, ttl_sec=10.0)
 _DB_FOOTPRINT_CACHE = _BoundedLRU("p610_db_footprint", maxsize=2, ttl_sec=120.0)
 
@@ -1421,9 +1432,58 @@ def query_activity_timeline(
 # ==============================================================================
 # 5. DOCUMENTATION ARCHIVE, STALENESS & ATTACHMENT METADATA (Section 18)
 # ==============================================================================
+def invalidate_archive_cache(project_id: str = "") -> int:
+    """Bounded invalidation for documentation archive cache after document/job mutations."""
+    pid_s = str(project_id or "").strip()
+    if not pid_s:
+        return _ARCHIVE_CACHE.clear()
+    return _ARCHIVE_CACHE.clear(f"{pid_s}|")
+
+
+def _compute_archive_source_signature(pid: str, pdir: Path | None, doc_root: Path) -> str:
+    """O(1) stat-based source signature so _ARCHIVE_CACHE stays fast yet immediately invalidates on mutations."""
+    parts: list[str] = []
+
+    def _stat_tag(tag: str, path: Path) -> None:
+        try:
+            st = os.stat(path, follow_symlinks=False)
+            parts.append(f"{tag}:{st.st_mtime_ns}:{st.st_size}:{st.st_ino}")
+        except OSError:
+            parts.append(f"{tag}:-")
+
+    for fn in ("doc_index.db", "doc_index.db-wal", "doc_index.db-shm"):
+        _stat_tag(f"idx:{fn}", doc_root / fn)
+
+    if pdir is not None:
+        for fn in (
+            "state.db", "state.db-wal", "ctf_state.db", "ctf_state.db-wal",
+            "session_manifest.json", "Evidence_Manifest.json",
+            "evidence/Evidence_Manifest.json", "vulnerabilities.json", "evidence",
+        ):
+            _stat_tag(f"p:{fn}", pdir / fn)
+
+    bind_p = STRIX_HOME / "run" / "ctf_session_bindings.json"
+    _stat_tag("bind", bind_p)
+    if pid.startswith("NATIVE:") and bind_p.is_file() and not bind_p.is_symlink():
+        try:
+            bmap = json.loads(bind_p.read_text(encoding="utf-8", errors="ignore"))
+            bsn = str((bmap or {}).get(pid.split("NATIVE:", 1)[1]) or "").strip()
+            if bsn:
+                from ctf.session_documentation import CTFSessionDocumentationManager
+                pr = CTFSessionDocumentationManager().phase_root
+                sd = (pr / bsn).resolve()
+                if _is_within_root(sd, pr) and sd.is_dir():
+                    for fn in ("session_manifest.json", "Evidence_Manifest.json", "evidence/Evidence_Manifest.json"):
+                        _stat_tag(f"desk:{fn}", sd / fn)
+        except Exception:
+            pass
+
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
 def build_docs_archive_summary(project_id: str, *, allowed_projects: list[str] | None = None) -> dict[str, Any]:
     measured_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    all_formats = ["pdf", "docx", "html", "md", "json", "sarif", "evidence_zip", "manifest", "bundle_zip"]
+    all_formats = ["pdf", "html", "sarif", "docx", "json", "evidence", "manifest"]
     raw_pid_s = str(project_id or "").strip()
     if raw_pid_s.upper() in ("", "UNKNOWN", "__ALL__", "NONE", "STANDBY"):
         return {
@@ -1454,12 +1514,24 @@ def build_docs_archive_summary(project_id: str, *, allowed_projects: list[str] |
             "attachments": [],
         }
     pid, pdir = _resolve_archive_project_dir(raw_pid_s)
+    doc_root = _doc_root()
     scope_tag = "*" if (allowed_projects is None or "*" in allowed_projects) else hashlib.sha256(",".join(sorted(allowed_projects)).encode("utf-8")).hexdigest()[:12]
-    cache_key = f"{pid}|{scope_tag}"
+    src_sig = _compute_archive_source_signature(pid, pdir, doc_root)
+    cache_key = f"{pid}|{scope_tag}|{src_sig}"
     cached_ok, cached_val = _ARCHIVE_CACHE.get(cache_key)
     if cached_ok:
-        return cached_val
-    doc_root = _doc_root()
+        # Lightweight artifact-availability recheck so deleting/restoring a signed package never stays stale
+        avail_ok = True
+        for cd in cached_val.get("project_documents") or []:
+            mp_s = str(cd.get("manifest_path") or "").strip()
+            if mp_s:
+                mp_p = Path(mp_s)
+                if mp_p.is_symlink() or (not mp_p.is_file()):
+                    if cd.get("artifact_available") is not False:
+                        avail_ok = False
+                        break
+        if avail_ok:
+            return cached_val
     doc_db = doc_root / "doc_index.db"
     proj_docs: list[dict[str, Any]] = []
     platform_total = 0
@@ -1599,7 +1671,7 @@ def build_docs_archive_summary(project_id: str, *, allowed_projects: list[str] |
             except Exception:
                 pass
 
-        for mf_name in ("session_manifest.json", "Evidence_Manifest.json"):
+        for mf_name in ("session_manifest.json", "Evidence_Manifest.json", "evidence/Evidence_Manifest.json"):
             mfp = pdir / mf_name
             if mfp.is_file() and not mfp.is_symlink():
                 mt = mfp.stat().st_mtime
@@ -1618,7 +1690,7 @@ def build_docs_archive_summary(project_id: str, *, allowed_projects: list[str] |
                     if bsn:
                         sd = (CTFSessionDocumentationManager().phase_root / bsn).resolve()
                         if _is_within_root(sd, CTFSessionDocumentationManager().phase_root) and sd.is_dir():
-                            for mf_name in ("session_manifest.json", "Evidence_Manifest.json"):
+                            for mf_name in ("session_manifest.json", "Evidence_Manifest.json", "evidence/Evidence_Manifest.json"):
                                 mfp = sd / mf_name
                                 if mfp.is_file() and not mfp.is_symlink():
                                     mt = mfp.stat().st_mtime

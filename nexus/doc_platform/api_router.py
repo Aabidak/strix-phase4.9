@@ -436,13 +436,9 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
         fmt_map = {
             "pdf": ("pdf_path", "application/pdf"),
             "html": ("html_path", "text/html; charset=utf-8"),
-            "md": ("md_path", "text/markdown; charset=utf-8"),
-            "markdown": ("md_path", "text/markdown; charset=utf-8"),
             "json": ("report_data_path", "application/json"),
             "evidence": ("evidence_manifest_path", "application/json"),
             "evidence_pack": ("evidence_manifest_path", "application/json"),
-            "evidence_zip": ("evidence_zip_path", "application/zip"),
-            "bundle_zip": ("bundle_zip_path", "application/zip"),
             "manifest": ("__manifest__", "application/json"),
             "docx": ("docx_path", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
             "sarif": ("sarif_path", "application/sarif+json"),
@@ -472,7 +468,7 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
             }
             return FileResponse(str(target), media_type=mime, headers=headers)
 
-        # Fallback: also allow sibling finalized files (.md / evidence_pack.zip) stored next to manifest
+        # Phase 6.9.3: On-demand read-only DOCX / SARIF synthesis from immutable report_data.json
         snap_raw = str(mf.get("report_data_path") or "").strip()
         snap_p = Path(snap_raw) if snap_raw else Path("__missing__")
         if snap_p.is_file() and not snap_p.is_symlink():
@@ -480,107 +476,6 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
                 snap_p.resolve().relative_to(doc_dir_res)
             except Exception:
                 raise HTTPException(status_code=403, detail="Snapshot path outside signed package directory")
-        if fmt in ("md", "markdown") and snap_p.is_file():
-            sib_md = doc_dir_res / f"{doc_id}.md"
-            if sib_md.is_file() and not sib_md.is_symlink():
-                from nexus.artex_p610.defensive_guards import sanitize_export_filename
-                return FileResponse(str(sib_md), media_type=mime, headers={
-                    "X-Content-Type-Options": "nosniff",
-                    "Content-Disposition": f'{disp}; filename="{sanitize_export_filename(sib_md.name)}"',
-                })
-            from nexus.artex_p610.defensive_guards import sanitize_export_filename
-            from nexus.doc_platform.report_designer import ReportDesignConfig, render_designer_markdown
-            snap_obj = CanonicalReportSnapshot.model_validate(json.loads(snap_p.read_text(encoding="utf-8")))
-            cfg = ReportDesignConfig(profile_id=str(raw_doc.get("report_type") or "complete_technical"))
-            md_res = render_designer_markdown(snap_obj, cfg)
-            safe_md = sanitize_export_filename(f"{doc_id}.md")
-            return Response(content=md_res["markdown"].encode("utf-8"), media_type=mime, headers={
-                "X-Content-Type-Options": "nosniff",
-                "Content-Disposition": f'{disp}; filename="{safe_md}"',
-            })
-        if fmt == "evidence_zip" and snap_p.is_file():
-            from nexus.artex_p610.defensive_guards import sanitize_export_filename
-            from nexus.doc_platform.report_designer import build_evidence_pack_zip
-            snap_obj = CanonicalReportSnapshot.model_validate(json.loads(snap_p.read_text(encoding="utf-8")))
-            pdir = _resolve_project_dir(str(raw_doc["project_id"]))
-            with tempfile.TemporaryDirectory(prefix="strix_evz_stream_") as td:
-                zp = Path(td) / "evidence_pack.zip"
-                build_evidence_pack_zip(snap_obj, zp, project_dir=pdir, state_root=eng.state_root)
-                payload = zp.read_bytes()
-            safe_z = sanitize_export_filename(f"{doc_id}_evidence_pack.zip")
-            return Response(content=payload, media_type="application/zip", headers={
-                "X-Content-Type-Options": "nosniff",
-                "Content-Disposition": f'attachment; filename="{safe_z}"',
-            })
-        if fmt == "bundle_zip" and snap_p.is_file():
-            import hashlib as _hl
-            import zipfile as _zf
-            from nexus.artex_p610.defensive_guards import sanitize_export_filename
-            from nexus.doc_platform.report_designer import ReportDesignConfig, build_evidence_pack_zip, render_designer_markdown
-            snap_obj = CanonicalReportSnapshot.model_validate(json.loads(snap_p.read_text(encoding="utf-8")))
-            pdir = _resolve_project_dir(str(raw_doc["project_id"]))
-            with tempfile.TemporaryDirectory(prefix="strix_bnd_stream_") as td:
-                tdir = Path(td)
-                buf = io.BytesIO()
-                files_map: dict[str, dict[str, Any]] = {}
-                with _zf.ZipFile(buf, "w", compression=_zf.ZIP_DEFLATED) as zf:
-                    def _add_bytes(arcname: str, data: bytes) -> None:
-                        zf.writestr(arcname, data)
-                        files_map[arcname] = {
-                            "sha256": _hl.sha256(data).hexdigest(),
-                            "size_bytes": len(data),
-                        }
-
-                    for key_n, arc_suf in (
-                        ("pdf_path", f"{doc_id}.pdf"),
-                        ("html_path", f"{doc_id}.html"),
-                        ("docx_path", f"{doc_id}.docx"),
-                        ("report_data_path", f"{doc_id}_report_data.json"),
-                        ("sarif_path", f"{doc_id}.sarif.json"),
-                        ("evidence_manifest_path", f"{doc_id}_evidence_index.json"),
-                    ):
-                        kp = Path(str(mf.get(key_n) or ""))
-                        if kp.is_file() and not kp.is_symlink():
-                            try:
-                                kp.resolve().relative_to(doc_dir_res)
-                                _add_bytes(arc_suf, kp.read_bytes())
-                            except Exception:
-                                pass
-                    md_res = render_designer_markdown(
-                        snap_obj,
-                        ReportDesignConfig(profile_id=str(raw_doc.get("report_type") or "complete_technical")),
-                    )
-                    _add_bytes(f"{doc_id}.md", md_res["markdown"].encode("utf-8"))
-                    evzp = tdir / "ev.zip"
-                    build_evidence_pack_zip(snap_obj, evzp, project_dir=pdir, state_root=eng.state_root)
-                    _add_bytes(f"{doc_id}_evidence_pack.zip", evzp.read_bytes())
-                    _add_bytes(f"{doc_id}_document_record.json", mf_p.read_bytes())
-                    # Exactly ONE *manifest.json entry keyed by archive member path for verify_bundle_manifest_ro()
-                    bmf_body = {
-                        "manifest_schema_version": DOC_PLATFORM_VERSION,
-                        "bundle_kind": "finalized_document_bundle",
-                        "document_id": doc_id,
-                        "project_id": str(raw_doc["project_id"]),
-                        "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                        "files": files_map,
-                    }
-                    bmf_canon = json.dumps(bmf_body, sort_keys=True, separators=(",", ":")).encode("utf-8")
-                    sig_info = eng.key_manager.sign_bytes(bmf_canon)
-                    signed_bmf = {
-                        **bmf_body,
-                        "manifest_sha256": _hl.sha256(bmf_canon).hexdigest(),
-                        "signature_algorithm": sig_info.get("algorithm", "Ed25519"),
-                        "signing_key_id": sig_info.get("key_id", ""),
-                        "signature_b64": sig_info.get("signature_b64", ""),
-                        "signature": sig_info,
-                    }
-                    zf.writestr("bundle_manifest.json", json.dumps(signed_bmf, indent=2, sort_keys=True).encode("utf-8"))
-                payload = buf.getvalue()
-            safe_b = sanitize_export_filename(f"{doc_id}_bundle.zip")
-            return Response(content=payload, media_type="application/zip", headers={
-                "X-Content-Type-Options": "nosniff",
-                "Content-Disposition": f'attachment; filename="{safe_b}"',
-            })
         if fmt == "docx" and snap_p.is_file():
             try:
                 from nexus.artex_p610.defensive_guards import sanitize_export_filename
@@ -759,7 +654,7 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
             raise HTTPException(status_code=404, detail=f"Project not found: {req.project_id}")
         eng = _get_engine()
         rep_override = (_resolve_reports_output_root(req.project_id, pdir) / "reports") if str(req.project_id).startswith(("NATIVE:", "CTF:")) else None
-        return eng.generate_project_document(
+        res = eng.generate_project_document(
             project_id=req.project_id,
             project_dir=pdir,
             run_id=req.run_id,
@@ -770,6 +665,12 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
             force=req.force,
             reports_dir_override=rep_override,
         )
+        try:
+            from nexus.artex_p610.visual_intelligence_api import invalidate_archive_cache
+            invalidate_archive_cache(req.project_id)
+        except Exception:
+            pass
+        return res
 
     @router.get("/jobs")
     def docs_jobs(
@@ -789,7 +690,13 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
     def docs_recover_jobs(authorization: str | None = Header(default=None)) -> dict[str, Any]:
         allowed = _resolve_allowed_projects(authorization, "reports:export")
         eng = _get_engine()
-        return eng.recover_interrupted_jobs(project_resolver=_resolve_project_dir, allowed_projects=allowed)
+        res = eng.recover_interrupted_jobs(project_resolver=_resolve_project_dir, allowed_projects=allowed)
+        try:
+            from nexus.artex_p610.visual_intelligence_api import invalidate_archive_cache
+            invalidate_archive_cache()
+        except Exception:
+            pass
+        return res
 
     @router.get("/vendor/{pkg}/{filename}")
     def docs_vendor_asset(pkg: str, filename: str) -> FileResponse:
@@ -1054,14 +961,12 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
         if pdir is None or not pdir.is_dir():
             raise HTTPException(status_code=404, detail="Project directory unavailable for finalization")
 
-        # Export all core artifacts from the exact approved preview (preserving PDF SHA-256 parity!)
+        # Export all core baseline artifacts from the exact approved preview (preserving PDF SHA-256 parity!)
         p_pdf, _, _, _ = svc.export_artifact(preview_id, "pdf")
         p_html, _, _, _ = svc.export_artifact(preview_id, "html")
-        p_md, _, _, _ = svc.export_artifact(preview_id, "md")
         p_docx, _, _, _ = svc.export_artifact(preview_id, "docx")
         p_json, _, _, _ = svc.export_artifact(preview_id, "json")
         p_sarif, _, _, _ = svc.export_artifact(preview_id, "sarif")
-        p_evz, _, _, _ = svc.export_artifact(preview_id, "evidence_zip")
 
         latest = eng.index_store.get_latest_version_info(pid, config.profile_id)
         ver = int(latest["version"]) + 1 if latest else 1
@@ -1074,13 +979,11 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
 
         dst_pdf = out_dir / f"{doc_slug}.pdf"
         dst_html = out_dir / f"{doc_slug}.html"
-        dst_md = out_dir / f"{doc_slug}.md"
         dst_docx = out_dir / f"{doc_slug}.docx"
         dst_json = out_dir / f"{doc_slug}_report_data.json"
         dst_sarif = out_dir / f"{doc_slug}.sarif.json"
-        dst_evz = out_dir / f"{doc_slug}_evidence_pack.zip"
         dst_ev = out_dir / f"{doc_slug}_evidence_manifest.json"
-        for src, dst in ((p_pdf, dst_pdf), (p_html, dst_html), (p_md, dst_md), (p_docx, dst_docx), (p_json, dst_json), (p_sarif, dst_sarif), (p_evz, dst_evz)):
+        for src, dst in ((p_pdf, dst_pdf), (p_html, dst_html), (p_docx, dst_docx), (p_json, dst_json), (p_sarif, dst_sarif)):
             shutil.copy2(src, dst)
         from nexus.doc_platform.report_designer import _redact_json_obj
         dst_ev.write_text(
@@ -1125,12 +1028,15 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
             operator="report_designer",
             searchable_summary_text=searchable,
         )
-        mf["md_path"] = str(dst_md)
-        mf["evidence_zip_path"] = str(dst_evz)
         doc_id = str(mf["document_id"])
         mf_path = out_dir / f"{doc_id}.manifest.json"
         mf_path.write_text(json.dumps(mf, indent=2), encoding="utf-8")
         eng.index_store.index_document_manifest(mf, manifest_path=mf_path, searchable_text=searchable)
+        try:
+            from nexus.artex_p610.visual_intelligence_api import invalidate_archive_cache
+            invalidate_archive_cache(pid)
+        except Exception:
+            pass
         return {
             "ok": True,
             "document_id": doc_id,

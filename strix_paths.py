@@ -487,3 +487,48 @@ def ensure_canonical_mcp_config_files(strix_home: Path | None = None, *, ctf_ena
             link_file.write_text(cfg_file.read_text(encoding="utf-8"), encoding="utf-8")
             os.chmod(link_file, 0o600)
     return str(link_file)
+
+
+def ensure_default_v1_config_files(
+    strix_home: Path | None = None,
+    *,
+    template_root: Path | None = None,
+) -> list[str]:
+    """Idempotently materialize secret-free 0600 V1 config files from *.example.json when absent.
+
+    Never executes on import, refuses Enterprise ~/.strix paths, and never overwrites existing files.
+    """
+    home = Path(strix_home).expanduser().resolve() if strix_home is not None else get_strix_home()
+    if _is_forbidden_enterprise_path(str(home)):
+        raise ValueError(f"Refusing forbidden Enterprise path: {home}")
+    troot = Path(template_root).expanduser().resolve() if template_root is not None else home
+    cfg_dir = home / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    created: list[str] = []
+    for src_rel, dst_rel in (
+        ("config/cli-config.example.json", "config/cli-config.json"),
+        ("config/providers.example.json", "config/providers.json"),
+        ("config/settings.example.json", "config/settings.json"),
+    ):
+        dst = home / dst_rel
+        src = troot / src_rel
+        if dst.exists() or not src.is_file():
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        payload = src.read_bytes()
+        fd, tmp_name = tempfile.mkstemp(prefix=".cfg.", suffix=".tmp", dir=str(dst.parent))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp_name, 0o600)
+            os.replace(tmp_name, str(dst))
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
+        created.append(dst_rel)
+    return created

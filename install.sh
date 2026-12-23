@@ -225,7 +225,8 @@ fi
 for pair in \
   "config/api_keys.env.example:config/api_keys.env" \
   "config/cli-config.example.json:config/cli-config.json" \
-  "config/providers.example.json:config/providers.json"; do
+  "config/providers.example.json:config/providers.json" \
+  "config/settings.example.json:config/settings.json"; do
   src="${pair%%:*}"
   dst="${pair##*:}"
   if [[ ! -f "${STRIX_DIR}/${dst}" && -f "${STRIX_DIR}/${src}" ]]; then
@@ -233,18 +234,22 @@ for pair in \
     chmod 600 "${STRIX_DIR}/${dst}"
   fi
 done
-for priv in config/api_keys.env config/cli-config.json config/cli-config.private.json config/providers.json router_keys.env; do
+for priv in config/api_keys.env config/cli-config.json config/cli-config.private.json config/providers.json config/settings.json router_keys.env; do
   [[ -f "${STRIX_DIR}/${priv}" ]] && chmod 600 "${STRIX_DIR}/${priv}"
 done
 
 STRIX_DIR_ENV="${STRIX_DIR}" CORE_PY_ENV="${CORE_PY}" DESKTOP_ENV="${DESKTOP_ROOT}" TARGET_HOME_ENV="${TARGET_HOME}" "${CORE_PY}" - <<'PY'
-import json, os, sys
+import json, os, re, sys
 from pathlib import Path
 
 strix_dir = Path(os.environ["STRIX_DIR_ENV"])
 core_py = os.environ["CORE_PY_ENV"]
 desktop_dir = os.environ["DESKTOP_ENV"]
 target_home = os.environ["TARGET_HOME_ENV"]
+
+_RE_HOME_STRIX = re.compile(r"/home/[A-Za-z0-9._-]+/\.strix")
+_RE_HOME_REPORTS = re.compile(r"/home/[A-Za-z0-9._-]+/Desktop/Strix-Reports")
+_RE_HOME_ROOT = re.compile(r"/home/[A-Za-z0-9._-]+(?=/|$|\"|'|\s)")
 
 mcp_candidates = [
     strix_dir / "config" / "mcp-config.json",
@@ -260,8 +265,8 @@ for mcp_path in mcp_candidates:
         .replace("$STRIX_HOME", str(strix_dir))
         .replace("${STRIX_HOME}", str(strix_dir))
         .replace("~/.strix", str(strix_dir))
-        .replace("/home/kali/.strix", str(strix_dir))
     )
+    raw = _RE_HOME_STRIX.sub(str(strix_dir), raw)
     try:
         data = json.loads(raw)
     except Exception:
@@ -283,14 +288,12 @@ reg_dir = strix_dir / "skill-registry"
 if reg_dir.is_dir():
     for jp in reg_dir.rglob("*.json"):
         txt = jp.read_text(encoding="utf-8", errors="ignore")
-        if "/home/kali" in txt or "~/.strix" in txt:
-            txt = (
-                txt.replace("~/.strix", str(strix_dir))
-                .replace("/home/kali/.strix", str(strix_dir))
-                .replace("~/Desktop/Strix-Reports", desktop_dir)
-                .replace("/home/kali/Desktop/Strix-Reports", desktop_dir)
-                .replace("/home/kali", target_home)
-            )
+        if "/home/" in txt or "~/.strix" in txt:
+            txt = txt.replace("~/.strix", str(strix_dir))
+            txt = _RE_HOME_STRIX.sub(str(strix_dir), txt)
+            txt = txt.replace("~/Desktop/Strix-Reports", desktop_dir)
+            txt = _RE_HOME_REPORTS.sub(desktop_dir, txt)
+            txt = _RE_HOME_ROOT.sub(target_home, txt)
             jp.write_text(txt, encoding="utf-8")
 PY
 

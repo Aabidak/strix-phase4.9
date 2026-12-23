@@ -94,7 +94,7 @@
 
   async function _apiGet(url) {
     const hdrs = (global.StrixAuth && global.StrixAuth.buildHeaders) ? global.StrixAuth.buildHeaders({}, false) : {};
-    const r = await fetch(url, { headers: hdrs });
+    const r = await fetch(url, { headers: hdrs, cache: "no-store" });
     if (!r.ok) {
       let msg = `HTTP ${r.status}`;
       try { const j = await r.json(); if (j && j.detail) msg = String(j.detail); } catch (_) {}
@@ -933,7 +933,7 @@
         <div class="card-header u-flex-wrap u-gap-2">
           <div>
             <h3 class="card-title">Versioned Project Archive Records (${docs.length})</h3>
-            <span class="muted-xs">${(ret.supported_export_formats || []).length || 9} Export Formats: ${(ret.supported_export_formats || []).map((f) => f.toUpperCase()).join(" · ")}</span>
+            <span class="muted-xs">7 Export Formats Preserved: ${(ret.supported_export_formats || []).map((f) => f.toUpperCase()).join(" · ")}</span>
           </div>
           <div class="u-flex-wrap u-items-center u-gap-2">
             <input type="search" id="p610-arch-search" class="form-input" style="min-width:170px;" placeholder="Filter doc ID, title, SHA..." aria-label="Search archived reports" />
@@ -1031,8 +1031,6 @@
                 `<button type="button" class="btn btn-sm" data-arch-dl="${_esc(r.doc_id)}" data-arch-fmt="pdf" data-arch-ext="pdf">PDF</button>` +
                 `<button type="button" class="btn btn-sm" data-arch-dl="${_esc(r.doc_id)}" data-arch-fmt="docx" data-arch-ext="docx">DOCX</button>` +
                 `<button type="button" class="btn btn-sm" data-arch-dl="${_esc(r.doc_id)}" data-arch-fmt="html" data-arch-ext="html">HTML</button>` +
-                `<button type="button" class="btn btn-sm" data-arch-dl="${_esc(r.doc_id)}" data-arch-fmt="md" data-arch-ext="md">MD</button>` +
-                `<button type="button" class="btn btn-sm" data-arch-dl="${_esc(r.doc_id)}" data-arch-fmt="bundle_zip" data-arch-ext="bundle.zip">Bundle</button>` +
                 `<button type="button" class="btn btn-sm" data-arch-verify="${_esc(r.doc_id)}">Verify</button>` +
                 `</span>`,
             },
