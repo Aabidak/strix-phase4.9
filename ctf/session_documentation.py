@@ -313,6 +313,7 @@ class CTFSessionDocumentationManager:
         allow_create_unique_on_collision: bool = False,
         disclosure_mode: str = "masked",
         grouped_layout: bool = False,
+        quiet_poll: bool = False,
     ) -> dict[str, Any]:
         safe_name = sanitize_identifier(session_name, kind="session")
         if disclosure_mode not in ("masked", "redacted", "plaintext"):
@@ -344,6 +345,26 @@ class CTFSessionDocumentationManager:
         now = _utc_now()
         if existing_mp is not None:
             manifest = self._load_manifest(session_dir)
+            if quiet_poll:
+                need_save = False
+                if grouped_layout and manifest.get("layout_mode") != "grouped":
+                    manifest["layout_mode"] = "grouped"
+                    need_save = True
+                if manifest.get("layout_mode") == "grouped":
+                    _ensure_safe_subdir(session_dir, session_dir / "01_Summary_Reports")
+                    wr_dir = _ensure_safe_subdir(session_dir, session_dir / "02_Challenge_Writeups")
+                    for sub in ("Solved_Verified", "Candidate_Flags", "Unsolved_Or_In_Progress", "By_Category"):
+                        _ensure_safe_subdir(wr_dir, wr_dir / sub)
+                    if root_manifest_path.is_file() and not root_manifest_path.is_symlink():
+                        need_save = True
+                if need_save:
+                    self._save_manifest(session_dir, manifest)
+                    if manifest.get("layout_mode") == "grouped" and root_manifest_path.is_file() and not root_manifest_path.is_symlink():
+                        try:
+                            root_manifest_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                return manifest
             manifest["resumed_at_utc"] = now
             manifest["resume_count"] = int(manifest.get("resume_count", 0)) + 1
             manifest["status"] = "ACTIVE"
@@ -634,7 +655,11 @@ class CTFSessionDocumentationManager:
             base_stem = (
                 f"{safe_chal_id.upper()}_{safe_agent}"
                 if _LAB_FILENAME_RX.match(safe_chal_id)
-                else f"Challenge{cnum:03d}_{safe_agent}"
+                else (
+                    f"{safe_chal_id}_{safe_agent}"
+                    if safe_chal_id.upper().startswith("FLAG-")
+                    else f"Challenge{cnum:03d}_{safe_agent}"
+                )
             )
             if existing_idx is not None and prev_report_rel:
                 base_name = Path(prev_report_rel).name
@@ -828,6 +853,10 @@ class CTFSessionDocumentationManager:
         self._append_log(session_dir, f"[{now}] session_interrupted reason={reason[:160]}")
         return manifest
 
+    @staticmethod
+    def _md_cell(val: Any) -> str:
+        return re.sub(r"[\r\n]+", " ", str(val if val is not None else "")).replace("|", "\\|").strip()
+
     def export_session_reports(self, session_name: str) -> dict[str, Any]:
         """Generate `Session_Summary.md`, `Session_Report.html`, and `Session_Report.pdf`, updating `Evidence_Manifest.json`."""
         safe_session = sanitize_identifier(session_name, kind="session")
@@ -839,15 +868,16 @@ class CTFSessionDocumentationManager:
         counts: dict[str, int] = {s: 0 for s in VERIFICATION_STATES_7}
         bucket_counts: dict[str, int] = {"Solved_Verified": 0, "Candidate_Flags": 0, "Unsolved_Or_In_Progress": 0}
         cat_counts: dict[str, int] = {}
-        total_tokens = 0
+        sum_chal_tokens = 0
         for ch in chals:
             st = str(ch.get("verification_status") or "UNSOLVED")
             counts[st] = counts.get(st, 0) + 1
-            total_tokens += int(ch.get("tokens_used") or 0)
+            sum_chal_tokens += int(ch.get("tokens_used") or 0)
             bk = str(ch.get("status_bucket") or _status_bucket_folder(st, bool(ch.get("flag_sha256"))))
             bucket_counts[bk] = bucket_counts.get(bk, 0) + 1
             cf = str(ch.get("category_folder") or _classify_challenge_category_folder(str(ch.get("category") or ""), str(ch.get("title") or ""), ""))
             cat_counts[cf] = cat_counts.get(cf, 0) + 1
+        total_tokens = max(sum_chal_tokens, int(manifest.get("session_tokens_used") or 0))
 
         is_grouped = manifest.get("layout_mode") == "grouped"
         rep_dir = _ensure_safe_subdir(session_dir, session_dir / "01_Summary_Reports") if is_grouped else session_dir
@@ -902,7 +932,7 @@ class CTFSessionDocumentationManager:
             "| # | Challenge ID | Title | Category | Contributor | Verifier | Status | Flag (Policy) | Report |",
             "|---:|---|---|---|---|---|---|---|---|",
             *[
-                f"| {c['challenge_number']} | `{c['challenge_id']}` | {c['title']} | `{c.get('category_folder') or c['category']}` | `{c['contributor_id']}` | `{c['verifier_id']}` | `{c['verification_status']}` | `{c['flag_display']}` | [{c.get('report_basename') or Path(c['report_file']).name}]({link_prefix}{c['report_file']}) |"
+                f"| {c['challenge_number']} | `{self._md_cell(c['challenge_id'])}` | {self._md_cell(c['title'])} | `{self._md_cell(c.get('category_folder') or c['category'])}` | `{self._md_cell(c['contributor_id'])}` | `{self._md_cell(c['verifier_id'])}` | `{self._md_cell(c['verification_status'])}` | `{self._md_cell(c['flag_display'])}` | [{self._md_cell(c.get('report_basename') or Path(c['report_file']).name)}]({link_prefix}{c['report_file']}) |"
                 for c in chals
             ],
             "",
@@ -937,7 +967,7 @@ class CTFSessionDocumentationManager:
                 f"<td><code>{html.escape(str(c['verifier_id']))}</code></td>"
                 f"<td><span class='badge {badge_cls}'>{html.escape(st)}</span></td>"
                 f"<td><code>{html.escape(str(c['flag_display']))}</code></td>"
-                f"<td><code>{html.escape(str(c['flag_sha256'])[:16])}</code></td>"
+                f"<td><code>{html.escape(str(c.get('flag_sha256') or 'N/A')[:16])}</code></td>"
                 "</tr>"
             )
         cat_rows_html = "".join(
@@ -1016,10 +1046,20 @@ class CTFSessionDocumentationManager:
                 for c in chals
             ],
         ]
-        pdf_meta = _render_pdf_from_html(html_doc, pdf_path, fallback_lines)
+        try:
+            pdf_meta = _render_pdf_from_html(html_doc, pdf_path, fallback_lines)
+        except Exception as exc:
+            pdf_meta = {
+                "engine": "unavailable",
+                "bytes": 0,
+                "header_valid": False,
+                "sha256": "",
+                "error": str(exc)[:200],
+            }
 
         manifest["reports"] = {
             "generated_at_utc": now,
+            "challenge_count": len(chals),
             "summary_md": {"file": f"{rep_rel_prefix}Session_Summary.md", "sha256": _sha256_file(sum_path)},
             "report_html": {"file": f"{rep_rel_prefix}Session_Report.html", "sha256": _sha256_file(html_path)},
             "report_pdf": {"file": f"{rep_rel_prefix}Session_Report.pdf", **pdf_meta},
