@@ -58,6 +58,7 @@ class GenerateDocRequest(BaseModel):
     profile_id: str = "complete_technical"
     appearance_id: str = "enterprise_navy"
     include_docx: bool = False
+    include_sarif: bool = True
     force: bool = False
 
 
@@ -143,6 +144,12 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
     def _resolve_project_dir(project_id: str) -> Path | None:
         if not project_id or "/" in project_id or "\\" in project_id or ".." in project_id:
             return None
+        if project_id.startswith("CTF:"):
+            cid = project_id.split("CTF:", 1)[1].strip()
+            if not cid or "/" in cid or "\\" in cid or ".." in cid:
+                return None
+            cand_ctf = _projects_root() / cid
+            return cand_ctf if cand_ctf.is_dir() else None
         if project_id.startswith("NATIVE:"):
             try:
                 from nexus.visual_brain_telemetry import _resolve_standalone_native_run_dir
@@ -177,8 +184,8 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
         return _re_slug.sub(r"[^A-Za-z0-9._-]+", "_", str(project_id or "project")).strip("_")[:80] or "project"
 
     def _resolve_reports_output_root(project_id: str, pdir: Path) -> Path:
-        """Keep ~/strix_runs/ strictly read-only by storing generated NATIVE:* reports under doc_platform state."""
-        if str(project_id or "").startswith("NATIVE:"):
+        """Keep ~/strix_runs/ and ctf_projects/CTF-* clean by storing generated reports under doc_platform state."""
+        if str(project_id or "").startswith(("NATIVE:", "CTF:")):
             out = _default_doc_state_root() / "native_reports" / _safe_project_slug(project_id)
             out.mkdir(parents=True, exist_ok=True)
             return out
@@ -287,21 +294,65 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
         docs = [_annotate_doc_availability(d) for d in raw_ws_docs]
         jobs = eng.list_jobs(project_id=project_id, limit=20)
 
-        # Load latest canonical snapshot from published report_data.json or assemble read-only on the fly
-        # Prefer an existing, valid on-disk document without modifying historical DB records
+        # Prefer the newest available published document of ANY profile so newly generated
+        # executive/designer reports immediately appear in PDF Viewer and Exports (7).
         snap_dict: dict[str, Any] = {}
-        latest_pdf_doc: dict[str, Any] | None = None
-        for d in docs:
-            if d.get("artifact_available") and d.get("is_latest") and d.get("report_type") == "complete_technical":
-                latest_pdf_doc = d
-                break
-        if latest_pdf_doc is None:
-            for d in docs:
-                if d.get("artifact_available"):
-                    latest_pdf_doc = d
-                    break
+        latest_pdf_doc: dict[str, Any] | None = next((d for d in docs if d.get("artifact_available")), None)
 
-        if latest_pdf_doc and Path(latest_pdf_doc["manifest_path"]).is_file():
+        def _sig(path: Path) -> tuple[int, int]:
+            try:
+                if path.is_file():
+                    st_p = path.stat()
+                    return (st_p.st_mtime_ns, st_p.st_size)
+            except OSError:
+                pass
+            return (0, 0)
+
+        if pdir is not None:
+            bind_p = STRIX_HOME / "run" / "ctf_session_bindings.json"
+            sess_sum_sig = (0, 0)
+            if os.environ.get("STRIX_TEST_MODE") != "1" or os.environ.get("STRIX_CTF_DESKTOP_DIR"):
+                try:
+                    if bind_p.is_file() and not bind_p.is_symlink():
+                        bmap = json.loads(bind_p.read_text(encoding="utf-8", errors="ignore"))
+                        if isinstance(bmap, dict) and bmap:
+                            from ctf.session_documentation import CTFSessionDocumentationManager
+                            mgr = CTFSessionDocumentationManager()
+                            bound_sn = ""
+                            if pdir.name in bmap:
+                                bound_sn = str(bmap[pdir.name]).strip()
+                            elif (pdir / "state.db").is_file():
+                                import sqlite3 as _sq_fp
+                                _con_fp = _sq_fp.connect(f"file:{(pdir / 'state.db').resolve()}?mode=ro", uri=True, timeout=1.5)
+                                try:
+                                    for (_nrn, _nrd) in _con_fp.execute("SELECT native_run_name, native_run_dir FROM assessment_runs ORDER BY rowid DESC LIMIT 5"):
+                                        _rn = str(_nrn or "").strip() or (Path(str(_nrd)).name if _nrd else "")
+                                        if _rn and _rn in bmap:
+                                            bound_sn = str(bmap[_rn]).strip()
+                                            break
+                                finally:
+                                    _con_fp.close()
+                            if bound_sn:
+                                sess_sum_sig = _sig(mgr.phase_root / bound_sn / "01_Summary_Reports" / "Session_Summary.md")
+                                if sess_sum_sig == (0, 0):
+                                    sess_sum_sig = _sig(mgr.phase_root / bound_sn / "Session_Summary.md")
+                except Exception:
+                    pass
+            snap_key = (
+                project_id,
+                str(pdir.resolve()),
+                _sig(pdir / "state.db"),
+                _sig(pdir / "ctf_state.db"),
+                _sig(pdir / "vulnerabilities.json"),
+                _sig(pdir / "findings.sarif"),
+                _sig(bind_p),
+                sess_sum_sig,
+            )
+            snap_dict = _workspace_snap_cache.get_or_compute(
+                snap_key,
+                lambda: build_canonical_snapshot(project_id=project_id, project_dir=pdir).model_dump(),
+            )
+        elif latest_pdf_doc and Path(latest_pdf_doc["manifest_path"]).is_file():
             try:
                 mf = json.loads(Path(latest_pdf_doc["manifest_path"]).read_text(encoding="utf-8"))
                 rdp = Path(mf.get("report_data_path") or "")
@@ -309,58 +360,6 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
                     snap_dict = json.loads(rdp.read_text(encoding="utf-8"))
             except Exception:
                 snap_dict = {}
-
-        if not snap_dict and pdir is not None:
-            dbp = pdir / "state.db"
-            vjp = pdir / "vulnerabilities.json"
-            if dbp.is_file():
-                db_sig = (dbp.stat().st_mtime_ns, dbp.stat().st_size)
-            elif vjp.is_file():
-                db_sig = (vjp.stat().st_mtime_ns, vjp.stat().st_size)
-            else:
-                db_sig = (0, 0)
-            snap_key = (str(pdir.resolve()), db_sig[0], db_sig[1])
-            snap_dict = _workspace_snap_cache.get_or_compute(
-                snap_key,
-                lambda: build_canonical_snapshot(project_id=project_id, project_dir=pdir).model_dump(),
-            )
-
-        if snap_dict and pdir is not None and os.environ.get("STRIX_TEST_MODE") != "1":
-            try:
-                from nexus.canonical_counts import get_canonical_project_findings
-
-                _canon_ws = get_canonical_project_findings(pdir, project_id)
-                if _canon_ws.get("available") and int(_canon_ws.get("canonical_unique_total") or 0) > 0:
-                    snap_dict = dict(snap_dict)
-                    snap_dict["verification_distribution"] = dict(_canon_ws.get("buckets") or {})
-                    _ws_recs = list(snap_dict.get("finding_records") or [])
-                    _ws_verdicts = dict(_canon_ws.get("verdict_by_finding_id") or {})
-                    _ws_seen = set()
-                    _ws_updated = []
-                    for _wr in _ws_recs:
-                        _wr_c = dict(_wr)
-                        _fid_w = str(_wr_c.get("finding_id") or _wr_c.get("id") or "").strip()
-                        if _fid_w:
-                            _ws_seen.add(_fid_w)
-                            if _fid_w in _ws_verdicts:
-                                _wr_c["verification_status"] = _ws_verdicts[_fid_w]
-                        _ws_updated.append(_wr_c)
-                    for _cf in _canon_ws.get("canonical_findings") or []:
-                        _cfid = str(_cf.get("finding_id") or "").strip()
-                        if not _cfid or _cfid in _ws_seen:
-                            continue
-                        _ws_seen.add(_cfid)
-                        _ws_updated.append({
-                            "finding_id": _cfid,
-                            "title": str(_cf.get("title") or _cfid),
-                            "severity": str(_cf.get("severity") or "medium"),
-                            "endpoint": str(_cf.get("endpoint") or "/"),
-                            "verification_status": str(_cf.get("verification_status") or "unverified"),
-                            "independent_verified": bool(_cf.get("independent_verified")),
-                        })
-                    snap_dict["finding_records"] = _ws_updated
-            except Exception:
-                pass
 
         # Discover legacy historical PDFs/reports read-only without modifying them
         legacy_files: list[dict[str, Any]] = []
@@ -614,7 +613,7 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
         if pdir is None:
             raise HTTPException(status_code=404, detail=f"Project not found: {req.project_id}")
         eng = _get_engine()
-        rep_override = (_resolve_reports_output_root(req.project_id, pdir) / "reports") if str(req.project_id).startswith("NATIVE:") else None
+        rep_override = (_resolve_reports_output_root(req.project_id, pdir) / "reports") if str(req.project_id).startswith(("NATIVE:", "CTF:")) else None
         return eng.generate_project_document(
             project_id=req.project_id,
             project_dir=pdir,

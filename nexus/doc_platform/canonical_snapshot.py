@@ -20,11 +20,31 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import os
+import re
 import sqlite3
 import threading
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+_FLAG_TOKEN_RE = re.compile(r"\b([A-Za-z0-9_-]{2,16})\{([^}\r\n]{1,180})\}")
+
+
+def _mask_flag_tokens(text: Any) -> str:
+    s = str(text or "")
+    if "{" not in s:
+        return s
+
+    def _repl(m: re.Match[str]) -> str:
+        prefix = m.group(1)
+        body = m.group(2)
+        if body.startswith("[REDACTED:") or prefix.lower() in ("http", "https"):
+            return m.group(0)
+        digest = hashlib.sha256(body.encode("utf-8", errors="ignore")).hexdigest()[:8]
+        return f"CTF{{[REDACTED:{digest}]}}"
+
+    return _FLAG_TOKEN_RE.sub(_repl, s)
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -395,6 +415,58 @@ def _collect_evidence_refs(project_dir: Path | None, findings: list[dict[str, An
             if len(refs) >= 1200:
                 break
 
+    # 3. Read-only ctf_state.db ctf_evidence ingestion when present
+    if project_dir is not None and (project_dir / "ctf_state.db").is_file() and len(refs) < 1200:
+        con_ce = None
+        try:
+            con_ce = sqlite3.connect(f"file:{(project_dir / 'ctf_state.db').resolve()}?mode=ro", uri=True, timeout=3.0)
+            con_ce.row_factory = sqlite3.Row
+            tables_ce = {r[0] for r in con_ce.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "ctf_evidence" in tables_ce:
+                for row in con_ce.execute("SELECT * FROM ctf_evidence ORDER BY rowid ASC LIMIT 1200"):
+                    rd = dict(row)
+                    eid = str(rd.get("evidence_id") or f"CTF-EV-{len(refs) + 1}").strip()
+                    if eid in seen_ids:
+                        continue
+                    seen_ids.add(eid)
+                    fp_raw = str(rd.get("file_path") or "").strip()
+                    istate = "RECORDED_REFERENCE"
+                    sha_v = str(rd.get("sha256") or "")
+                    if fp_raw:
+                        try:
+                            p_res = project_dir.resolve()
+                            cp = Path(fp_raw)
+                            fp_res = (cp if cp.is_absolute() else (p_res / cp)).resolve()
+                            if p_res in fp_res.parents and fp_res.is_file():
+                                istate = "PRESENT_INTACT"
+                            else:
+                                istate = "MISSING_HISTORICAL" if not cp.is_absolute() else "REJECTED_OUT_OF_SCOPE"
+                        except OSError:
+                            istate = "RECORDED_REFERENCE"
+                    refs.append(
+                        CanonicalEvidenceRef(
+                            evidence_id=eid,
+                            finding_id=str(rd.get("challenge_id") or ""),
+                            source_tool=str(rd.get("source") or "ctf_engine"),
+                            original_evidence_ref=_safe_redact(_mask_flag_tokens(fp_raw or rd.get("content_preview") or rd.get("kind") or eid), 512),
+                            file_path=fp_raw if (fp_raw and not Path(fp_raw).is_absolute() and ".." not in Path(fp_raw).parts) else "",
+                            sha256=sha_v,
+                            captured_at_utc=str(rd.get("created_at") or ""),
+                            integrity_state=istate,
+                            is_image=bool(fp_raw and Path(fp_raw).suffix.lower() in img_exts),
+                        )
+                    )
+                    if len(refs) >= 1200:
+                        break
+        except Exception:
+            pass
+        finally:
+            if con_ce is not None:
+                try:
+                    con_ce.close()
+                except Exception:
+                    pass
+
     state_counts = Counter(r.integrity_state for r in refs)
     intact_n = state_counts.get("PRESENT_INTACT", 0) + state_counts.get("RECORDED_REFERENCE", 0)
     missing_n = state_counts.get("MISSING_HISTORICAL", 0) + state_counts.get("MISSING_SINCE_CAPTURE", 0)
@@ -435,6 +507,8 @@ def build_canonical_snapshot(
     # Merge findings from run_findings AND p08_validated_findings when no override is supplied
     source_tables_used: list[str] = []
     canonical_ag12_summary: dict[str, Any] | None = None
+    ag12_verdict_by_fid: dict[str, str] = {}
+    calibrated_sev_by_fid: dict[str, tuple[str, str]] = {}
     if findings_override is not None:
         raw_findings = [dict(f) for f in findings_override if isinstance(f, dict)]
         source_tables_used.append("explicit_fixture" if synthetic_demonstration else "caller_records")
@@ -720,6 +794,218 @@ def build_canonical_snapshot(
             if fp_added > 0 and "false_positives_dir" not in source_tables_used:
                 source_tables_used.append("false_positives_dir")
 
+        # Read-only ctf_state.db ingestion for CTF:* workspaces when no enterprise findings exist
+        if pdir is not None and not raw_findings and (pdir / "ctf_state.db").is_file():
+            con_ctf = None
+            try:
+                con_ctf = sqlite3.connect(f"file:{(pdir / 'ctf_state.db').resolve()}?mode=ro", uri=True, timeout=5.0)
+                con_ctf.row_factory = sqlite3.Row
+                tbls_ctf = {r[0] for r in con_ctf.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "ctf_challenges" in tbls_ctf:
+                    cands_by_cid: dict[str, list[dict[str, Any]]] = {}
+                    if "ctf_flag_candidates" in tbls_ctf:
+                        for row in con_ctf.execute("SELECT * FROM ctf_flag_candidates ORDER BY rowid ASC"):
+                            rd = dict(row)
+                            cands_by_cid.setdefault(str(rd.get("challenge_id") or ""), []).append(rd)
+                    execs_by_cid: dict[str, list[dict[str, Any]]] = {}
+                    if "ctf_tool_executions" in tbls_ctf:
+                        for row in con_ctf.execute("SELECT * FROM ctf_tool_executions ORDER BY rowid ASC"):
+                            rd = dict(row)
+                            execs_by_cid.setdefault(str(rd.get("challenge_id") or ""), []).append(rd)
+                    added_ctf = 0
+                    for row in con_ctf.execute("SELECT * FROM ctf_challenges ORDER BY rowid ASC"):
+                        ch = dict(row)
+                        cid = str(ch.get("challenge_id") or "").strip()
+                        if not cid or cid in seen_finding_ids:
+                            continue
+                        cands = cands_by_cid.get(cid) or []
+                        execs = execs_by_cid.get(cid) or []
+                        statuses = [str(c.get("validation_status") or "").strip().upper() for c in cands]
+                        if any(s in ("VALID", "SOLVED_VERIFIED", "CONFIRMED") for s in statuses):
+                            ver_st = "confirmed"
+                        elif cands and all(s in ("INVALID", "REJECTED") for s in statuses):
+                            ver_st = "false_positive"
+                        else:
+                            ver_st = "unverified"
+                        ev_lines: list[str] = []
+                        ev_refs_ctf: list[str] = []
+                        for c in cands[:5]:
+                            ev_lines.append(
+                                f"Candidate {c.get('candidate_id')}: {_mask_flag_tokens(c.get('value') or '')} "
+                                f"[status={c.get('validation_status') or 'UNVERIFIED'}]"
+                            )
+                            if c.get("supporting_evidence"):
+                                ev_lines.append(_mask_flag_tokens(c.get("supporting_evidence")))
+                        poc_lines: list[str] = []
+                        for ex in execs[:5]:
+                            if ex.get("evidence_id"):
+                                ev_refs_ctf.append(str(ex["evidence_id"]))
+                            if ex.get("command_preview"):
+                                poc_lines.append(f"$ {_mask_flag_tokens(ex.get('command_preview'))}")
+                            if ex.get("stdout_preview"):
+                                poc_lines.append(_mask_flag_tokens(str(ex.get("stdout_preview"))[:400]))
+                        seen_finding_ids.add(cid)
+                        raw_findings.append({
+                            "finding_id": cid,
+                            "title": _mask_flag_tokens(ch.get("title") or cid),
+                            "severity": "high" if ver_st == "confirmed" else "medium",
+                            "endpoint": str(ch.get("target_url") or "/"),
+                            "description": _mask_flag_tokens(ch.get("summary") or ch.get("description") or ""),
+                            "evidence": "\n".join(ev_lines),
+                            "poc_script_code": "\n".join(poc_lines),
+                            "evidence_references": ev_refs_ctf,
+                            "verification_status": ver_st,
+                            "category": str(ch.get("category") or "ctf"),
+                            "created_at": str(ch.get("started_at") or ""),
+                            "_source_table": "ctf_state_db",
+                        })
+                        added_ctf += 1
+                    if added_ctf > 0 and "ctf_state_db" not in source_tables_used:
+                        source_tables_used.append("ctf_state_db")
+            except Exception:
+                pass
+            finally:
+                if con_ctf is not None:
+                    try:
+                        con_ctf.close()
+                    except Exception:
+                        pass
+
+        # Read-only findings.sarif fallback when no SQLite/JSON/Markdown findings exist
+        if pdir is not None and not raw_findings and (pdir / "findings.sarif").is_file():
+            try:
+                sarif_obj = json.loads((pdir / "findings.sarif").read_text(encoding="utf-8", errors="ignore"))
+                added_sarif = 0
+                for s_run in (sarif_obj.get("runs") or []):
+                    for idx_sr, sr in enumerate((s_run.get("results") or [])):
+                        if not isinstance(sr, dict):
+                            continue
+                        rid_s = str(sr.get("ruleId") or f"SARIF-{idx_sr + 1:04d}").strip()
+                        if rid_s in seen_finding_ids:
+                            continue
+                        lvl = str(sr.get("level") or "warning").lower()
+                        sev_s = "high" if lvl == "error" else ("medium" if lvl == "warning" else "low")
+                        msg_t = str((sr.get("message") or {}).get("text") or rid_s)
+                        locs = sr.get("locations") or []
+                        ep_s = "/"
+                        if locs and isinstance(locs[0], dict):
+                            ep_s = str(((locs[0].get("physicalLocation") or {}).get("artifactLocation") or {}).get("uri") or "/")
+                        seen_finding_ids.add(rid_s)
+                        raw_findings.append({
+                            "finding_id": rid_s,
+                            "title": _mask_flag_tokens(msg_t[:200]),
+                            "severity": sev_s,
+                            "endpoint": ep_s,
+                            "description": _mask_flag_tokens(msg_t),
+                            "verification_status": "unverified",
+                            "_source_table": "findings.sarif",
+                        })
+                        added_sarif += 1
+                if added_sarif > 0 and "findings.sarif" not in source_tables_used:
+                    source_tables_used.append("findings.sarif")
+            except Exception:
+                pass
+
+        # Reconcile canonical Desktop CTF session challenges & verdicts so Report Designer,
+        # Docs Studio, and POST /api/docs/generate match Overview/Findings (187 / 112 confirmed).
+        if (
+            pdir is not None
+            and not synthetic_demonstration
+            and canonical_ag12_summary is not None
+            and (os.environ.get("STRIX_TEST_MODE") != "1" or os.environ.get("STRIX_CTF_DESKTOP_DIR"))
+        ):
+            ctf_ch_by_lab: dict[str, dict[str, Any]] = {}
+            try:
+                from ctf.session_documentation import CTFSessionDocumentationManager
+
+                strix_ctf_home = Path(
+                    os.path.expanduser(
+                        os.environ.get("STRIX_CTF_HOME")
+                        or (
+                            ""
+                            if "/.strix" in (os.environ.get("STRIX_HOME") or "")
+                            or (os.environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix")
+                            else (os.environ.get("STRIX_HOME") or "")
+                        )
+                        or str(Path(__file__).resolve().parent.parent.parent)
+                    )
+                )
+                bpath = strix_ctf_home / "run" / "ctf_session_bindings.json"
+                bound_sn = ""
+                if bpath.is_file() and not bpath.is_symlink():
+                    bdata = json.loads(bpath.read_text(encoding="utf-8", errors="ignore"))
+                    if isinstance(bdata, dict) and bdata:
+                        if pdir.name in bdata:
+                            bound_sn = str(bdata[pdir.name]).strip()
+                        else:
+                            for r_meta in (raw_db.get("runs") or []):
+                                nrn = str(r_meta.get("native_run_name") or "").strip()
+                                nrd = str(r_meta.get("native_run_dir") or "").strip()
+                                cand_rn = nrn or (Path(nrd).name if nrd else "")
+                                if cand_rn and cand_rn in bdata:
+                                    bound_sn = str(bdata[cand_rn]).strip()
+                                    break
+                if bound_sn:
+                    ctf_manifest = CTFSessionDocumentationManager().get_session(bound_sn)
+                    for ch_m in (ctf_manifest.get("challenges") or []):
+                        if isinstance(ch_m, dict):
+                            cid_m = str(ch_m.get("challenge_id") or "").strip().upper()
+                            if cid_m.startswith("LAB-"):
+                                ctf_ch_by_lab[cid_m] = ch_m
+            except Exception:
+                ctf_ch_by_lab = {}
+
+            lab_rx_snap = re.compile(r"\b(LAB-\d{3,4})\b", re.IGNORECASE)
+            for rf_item in raw_findings:
+                rf_id = str(rf_item.get("finding_id") or rf_item.get("id") or "").strip()
+                if rf_id and rf_id in ag12_verdict_by_fid:
+                    rf_item["verification_status"] = ag12_verdict_by_fid[rf_id]
+                blob_rf = f"{rf_id} {rf_item.get('title','')} {rf_item.get('endpoint','')}"
+                lm_rf = lab_rx_snap.search(blob_rf)
+                if lm_rf and lm_rf.group(1).upper() in ctf_ch_by_lab:
+                    cm = ctf_ch_by_lab[lm_rf.group(1).upper()]
+                    if cm.get("contributor_id") and not rf_item.get("verified_by"):
+                        rf_item["verified_by"] = str(cm["contributor_id"])
+
+            added_canon_ctf = 0
+            for cf in (canonical_ag12_summary.get("canonical_findings") or []):
+                if not isinstance(cf, dict):
+                    continue
+                cfid = str(cf.get("finding_id") or cf.get("id") or "").strip()
+                if not cfid or cfid in seen_finding_ids or cfid in merged_alias_ids:
+                    continue
+                seen_finding_ids.add(cfid)
+                cm = ctf_ch_by_lab.get(cfid.upper()) or {}
+                ver_st_cf = str(ag12_verdict_by_fid.get(cfid) or cf.get("verification_status") or "unverified")
+                cat_cf = str(cm.get("category") or cf.get("category") or "")
+                contrib_cf = str(cm.get("contributor_id") or cf.get("agent_name") or "")
+                ep_cf = str(cm.get("target_url") or cf.get("endpoint") or f"/c/{cfid}/")
+                title_cf = _mask_flag_tokens(cm.get("title") or cf.get("title") or cfid)
+                obs_parts = []
+                if cm.get("verification_status"):
+                    obs_parts.append(f"CTF session status: {cm['verification_status']}")
+                if cat_cf:
+                    obs_parts.append(f"Category: {cat_cf}")
+                if contrib_cf:
+                    obs_parts.append(f"Contributor: {contrib_cf}")
+                if cm.get("flag_masked"):
+                    obs_parts.append(f"Flag: {_mask_flag_tokens(cm['flag_masked'])}")
+                raw_findings.append({
+                    "finding_id": cfid,
+                    "title": title_cf,
+                    "severity": str(cf.get("severity") or ("high" if ver_st_cf == "confirmed" else "medium")).lower(),
+                    "endpoint": ep_cf,
+                    "cwe": str(cm.get("cwe") or cf.get("cwe") or ""),
+                    "description": f"Reconciled challenge finding {cfid}" + (f" ({cat_cf})" if cat_cf else "") + " from bound Desktop CTF session.",
+                    "evidence": " | ".join(obs_parts),
+                    "verification_status": ver_st_cf,
+                    "verified_by": contrib_cf,
+                    "_source_table": "ctf_session_reconciled",
+                })
+                added_canon_ctf += 1
+            if added_canon_ctf > 0 and "ctf_session_reconciled" not in source_tables_used:
+                source_tables_used.append("ctf_session_reconciled")
+
     # Index independent verification records by finding_id/target_id (Phase 6.7 schema fix: state.db uses target_id & verifier_agent)
     verif_by_fid: dict[str, list[dict[str, Any]]] = {}
     for vr in (raw_db.get("verification_records") or []):
@@ -849,7 +1135,11 @@ def build_canonical_snapshot(
         sev = _normalize_severity(tf.get("technical_severity"))
         cal_pair = calibrated_sev_by_fid.get(fid) if "calibrated_sev_by_fid" in locals() else None
         cal_sev = (cal_pair[0] if cal_pair and cal_pair[0] else sev)
-        bucket = str(tf.get("verification_bucket") or canonicalize_verification_bucket(src.get("verification_status")))
+        bucket = (
+            ag12_verdict_by_fid[fid]
+            if fid in ag12_verdict_by_fid
+            else str(tf.get("verification_bucket") or canonicalize_verification_bucket(src.get("verification_status")))
+        )
         sev_counter[cal_sev] += 1
         ver_counter[bucket] = ver_counter.get(bucket, 0) + 1
 

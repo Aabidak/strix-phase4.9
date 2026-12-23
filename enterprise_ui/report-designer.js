@@ -204,7 +204,7 @@
       severity_filter: [...SEV_ALL],
       verification_filter: [...VER_ALL],
       selected_finding_ids: null,
-      max_detailed_findings: 100,
+      max_detailed_findings: 35,
     };
   }
 
@@ -376,6 +376,15 @@
                 </div>
                 <div class="u-flex u-gap-1">
                   <input type="text" id="rd-fnd-search" class="form-input" style="flex:1;" placeholder="Search finding ID, title, CWE..." value="${esc(ui.fndSearch)}" />
+                </div>
+                <div class="rd-field">
+                  <label for="rd-max-detailed">Detailed Dossier Cards Depth (Master Register always includes all selected)</label>
+                  <select id="rd-max-detailed" class="form-input">
+                    <option value="35" ${Number(cfg.max_detailed_findings) === 35 ? "selected" : ""}>Top 35 (Fast Live Preview)</option>
+                    <option value="75" ${Number(cfg.max_detailed_findings) === 75 ? "selected" : ""}>Top 75</option>
+                    <option value="150" ${Number(cfg.max_detailed_findings) === 150 ? "selected" : ""}>Top 150</option>
+                    <option value="300" ${Number(cfg.max_detailed_findings) >= 300 ? "selected" : ""}>All Findings (up to 300)</option>
+                  </select>
                 </div>
                 <div class="u-flex-wrap u-gap-1">
                   <button type="button" class="btn btn-sm" id="rd-fnd-sel-all">Select All</button>
@@ -1085,6 +1094,11 @@
       });
       const fSearch = host.querySelector("#rd-fnd-search");
       if (fSearch) fSearch.addEventListener("input", () => { ui.fndSearch = fSearch.value; ui.fndPage = 1; _renderFindingsList(); });
+      const maxDetSel = host.querySelector("#rd-max-detailed");
+      if (maxDetSel) maxDetSel.addEventListener("change", () => {
+        cfg.max_detailed_findings = Math.max(10, Math.min(1000, parseInt(maxDetSel.value, 10) || 35));
+        _schedulePreview(250);
+      });
 
       const fList = host.querySelector("#rd-findings-list");
       if (fList) {

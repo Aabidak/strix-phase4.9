@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
@@ -26,7 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 STRIX_HOME = __import__("pathlib").Path(__import__("os").path.expanduser(__import__("os").environ.get("STRIX_CTF_HOME") or ("" if "/.strix" in (__import__("os").environ.get("STRIX_HOME") or "") or (__import__("os").environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix") else (__import__("os").environ.get("STRIX_HOME") or "")) or str(__import__("pathlib").Path(__file__).resolve().parent.parent)))
 UI_DIR = Path(os.environ.get("STRIX_UI_DIR", str(STRIX_HOME / "enterprise_ui")))
@@ -1980,7 +1981,8 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
                     "format": fp.suffix.lstrip(".").upper(),
                     "size_bytes": st_f.st_size,
                     "modified_at": datetime.datetime.fromtimestamp(st_f.st_mtime, datetime.timezone.utc).isoformat(),
-                    "previewable": fp.suffix.lower() in (".md", ".html", ".json", ".csv", ".sarif"),
+                    "previewable": fp.suffix.lower() in (".md", ".html", ".pdf", ".json", ".csv", ".sarif"),
+                    "source_group": "ctf_session",
                 })
 
         search_roots = [
@@ -1999,12 +2001,17 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
             if not root.is_dir():
                 continue
             try:
-                cands = sorted(root.rglob("*"), key=_safe_mtime, reverse=True)[:40]
+                cands = sorted(root.rglob("*"), key=_safe_mtime, reverse=True)[:80]
             except OSError:
                 continue
             for fp in cands:
                 try:
-                    if not fp.is_file() or fp.suffix.lower() not in allowed_ext:
+                    rel_to_root = fp.relative_to(root)
+                    if any(part.startswith(".") for part in rel_to_root.parts):
+                        continue
+                    if "versions" in rel_to_root.parts:
+                        continue
+                    if not fp.is_file() or fp.is_symlink() or fp.suffix.lower() not in allowed_ext:
                         continue
                     st_f = fp.stat()
                     rel = str(fp.relative_to(STRIX_HOME))
@@ -2019,12 +2026,12 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
                     "format": fp.suffix.lstrip(".").upper(),
                     "size_bytes": st_f.st_size,
                     "modified_at": datetime.datetime.fromtimestamp(st_f.st_mtime, datetime.timezone.utc).isoformat(),
-                    "previewable": fp.suffix.lower() in (".md", ".html", ".json", ".csv", ".sarif"),
+                    "previewable": fp.suffix.lower() in (".md", ".html", ".pdf", ".json", ".csv", ".sarif"),
+                    "source_group": "project_deliverable",
                 })
         return {"generated_at": _utc_now_iso(), "total": len(found), "reports": found[:300]}
 
-    @router.get("/api/ui/reports/preview")
-    def api_report_preview(rel_path: str) -> dict[str, Any]:
+    def _resolve_ui_report_target(rel_path: str) -> Path:
         if not rel_path or ".." in rel_path or rel_path.startswith("/"):
             raise HTTPException(status_code=400, detail="Invalid report path")
         if rel_path.startswith("ctf_session/"):
@@ -2034,13 +2041,18 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
             if len(parts) != 3 or not parts[1] or not parts[2]:
                 raise HTTPException(status_code=400, detail="Invalid ctf_session report path")
             _, sname, sub_rel = parts
+            if "\\" in sub_rel or sub_rel.startswith("/"):
+                raise HTTPException(status_code=400, detail="Invalid ctf_session report path")
             try:
                 safe_sname = sanitize_identifier(sname, kind="session")
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
             mgr = CTFSessionDocumentationManager()
-            sdir = (mgr.phase_root / safe_sname).resolve()
-            if not sdir.is_dir() or (mgr.phase_root / safe_sname).is_symlink():
+            sdir_raw = mgr.phase_root / safe_sname
+            if sdir_raw.is_symlink():
+                raise HTTPException(status_code=403, detail="Refusing symlink session directory")
+            sdir = sdir_raw.resolve()
+            if not sdir.is_dir():
                 raise HTTPException(status_code=404, detail="CTF session not found")
             cand = sdir / sub_rel
             if cand.is_symlink():
@@ -2048,25 +2060,77 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
             target = cand.resolve()
             if sdir not in target.parents or not target.is_file():
                 raise HTTPException(status_code=404, detail="Report file not found")
-            raw_text = target.read_text(encoding="utf-8", errors="ignore")[:2_097_152]
-            redacted_full = _redact(raw_text)
-            txt = redacted_full[:32000]
-            return {
-                "rel_path": rel_path,
-                "name": target.name,
-                "content": txt,
-                "truncated": len(redacted_full) > 32000 or target.stat().st_size > 32000,
-            }
+            return target
         allowed_prefixes = ("reports/", "docs/reports/", "phase47_2_reports/", "enterprise_projects/", "ctf_projects/")
         if not rel_path.startswith(allowed_prefixes):
             raise HTTPException(status_code=403, detail="Path outside permitted report directories")
-        target = (STRIX_HOME / rel_path).resolve()
-        if not str(target).startswith(str(STRIX_HOME.resolve())) or not target.is_file():
+        cand = STRIX_HOME / rel_path
+        if cand.is_symlink():
+            raise HTTPException(status_code=403, detail="Refusing symlink report path")
+        target = cand.resolve()
+        strix_root_res = STRIX_HOME.resolve()
+        if strix_root_res not in target.parents or not target.is_file():
             raise HTTPException(status_code=404, detail="Report file not found")
+        return target
+
+    @router.get("/api/ui/reports/preview")
+    def api_report_preview(rel_path: str) -> dict[str, Any]:
+        target = _resolve_ui_report_target(rel_path)
+        sz = target.stat().st_size
+        suf = target.suffix.lower()
+        if suf == ".pdf":
+            return {
+                "rel_path": rel_path,
+                "name": target.name,
+                "format": "PDF",
+                "size_bytes": sz,
+                "content": "",
+                "truncated": False,
+                "inline_url": f"/api/ui/reports/download?rel_path={urllib.parse.quote(rel_path, safe='')}&inline=1",
+            }
+        max_preview = 262144
         raw_text = target.read_text(encoding="utf-8", errors="ignore")[:2_097_152]
         redacted_full = _redact(raw_text)
-        txt = redacted_full[:32000]
-        return {"rel_path": rel_path, "name": target.name, "content": txt, "truncated": len(redacted_full) > 32000 or target.stat().st_size > 32000}
+        txt = redacted_full[:max_preview]
+        return {
+            "rel_path": rel_path,
+            "name": target.name,
+            "format": suf.lstrip(".").upper(),
+            "size_bytes": sz,
+            "content": txt,
+            "truncated": len(redacted_full) > max_preview or sz > max_preview,
+        }
+
+    @router.get("/api/ui/reports/download")
+    def api_report_download(rel_path: str, inline: bool = False) -> Response:
+        target = _resolve_ui_report_target(rel_path)
+        try:
+            from nexus.artex_p610.defensive_guards import sanitize_export_filename
+            safe_name = sanitize_export_filename(target.name)
+        except Exception:
+            safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", target.name).strip("_") or "report"
+        suf = target.suffix.lower()
+        media_map = {
+            ".pdf": "application/pdf",
+            ".html": "text/html; charset=utf-8",
+            ".md": "text/markdown; charset=utf-8",
+            ".json": "application/json; charset=utf-8",
+            ".csv": "text/csv; charset=utf-8",
+            ".sarif": "application/sarif+json; charset=utf-8",
+            ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        }
+        mime = media_map.get(suf, "application/octet-stream")
+        disp = "inline" if inline else "attachment"
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'",
+            "Content-Disposition": f'{disp}; filename="{safe_name}"',
+        }
+        if suf in (".md", ".html", ".json", ".csv", ".sarif"):
+            raw_text = target.read_text(encoding="utf-8", errors="ignore")[:5_242_880]
+            redacted = _redact(raw_text)
+            return Response(content=redacted.encode("utf-8"), media_type=mime, headers=headers)
+        return FileResponse(path=str(target), media_type=mime, headers=headers)
 
     @router.get("/api/ui/audit-logs")
     def api_audit_logs(limit: int = 120) -> dict[str, Any]:

@@ -71,8 +71,21 @@ from nexus.enterprise_p65.compliance_and_risk import export_report_to_sarif_210
 from nexus.enterprise_p65.evidence_assurance import Ed25519KeyManager
 from nexus.enterprise_p65.rbac_and_audit import redact_text_with_hash_tag
 
+from nexus.doc_platform.lifecycle_engine import _default_doc_state_root
+
 REPORT_DESIGNER_VERSION = "8.2.2"
-STRIX_HOME = Path(os.environ.get("STRIX_HOME") or __import__("os").path.expanduser(__import__("os").environ.get("STRIX_HOME") or "~/.strix"))
+STRIX_HOME = Path(
+    os.path.expanduser(
+        os.environ.get("STRIX_CTF_HOME")
+        or (
+            ""
+            if "/.strix" in (os.environ.get("STRIX_HOME") or "")
+            or (os.environ.get("STRIX_HOME") or "").rstrip("/").endswith(".strix")
+            else (os.environ.get("STRIX_HOME") or "")
+        )
+        or str(Path(__file__).resolve().parent.parent.parent)
+    )
+)
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 
@@ -538,13 +551,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def _doc_state_root() -> Path:
-    env = os.environ.get("STRIX_P66_DOC_STATE_ROOT", "").strip()
-    if env:
-        return Path(env)
-    p65 = os.environ.get("STRIX_P65_ENTERPRISE_ROOT", "").strip()
-    if p65:
-        return Path(p65) / "doc_platform"
-    return Path(os.environ.get("STRIX_HOME") or STRIX_HOME) / "enterprise_p65_state" / "doc_platform"
+    return _default_doc_state_root()
 
 
 # ---------------------------------------------------------------------------
@@ -1316,7 +1323,7 @@ tr {{ page-break-inside: avoid; break-inside: avoid; }}
 }}
 .finding-title-cell {{ display: table-cell; font-weight: 700; font-family: {t['font_heading']}; font-size: {round(t['font_size_pt'] * 1.06, 1)}pt; color: {txt if is_dark else pri}; }}
 .finding-meta-cell {{ display: table-cell; text-align: right; white-space: nowrap; vertical-align: top; }}
-.kv-grid {{ width: 100%; border-collapse: collapse; margin: 4px 0 8px; font-size: 8.4pt; page-break-inside: avoid; break-inside: avoid; }}
+.kv-grid {{ width: 100%; table-layout: fixed; border-collapse: collapse; margin: 4px 0 8px; font-size: 8.4pt; page-break-inside: avoid; break-inside: avoid; }}
 .kv-grid td {{ padding: 3px 6px; border-bottom: 0.4pt solid {brd}; vertical-align: top; }}
 .kv-grid td.k {{ width: 22%; font-weight: 700; color: {mut}; }}
 .f-subhdr {{
@@ -1836,7 +1843,7 @@ def render_designer_html(
             )
         if rem_rows:
             parts.append(
-                '<table class="rep-table"><thead><tr><th style="width:15%;">Finding ID</th><th style="width:11%;">Severity</th><th style="width:15%;">AG-12 State</th><th>Corrective Action</th></tr></thead>'
+                '<table class="rep-table" style="table-layout:fixed;"><thead><tr><th style="width:15%;">Finding ID</th><th style="width:11%;">Severity</th><th style="width:15%;">AG-12 State</th><th style="width:59%;">Corrective Action</th></tr></thead>'
                 f'<tbody>{rem_rows}</tbody></table>'
             )
         else:
@@ -1854,7 +1861,7 @@ def render_designer_html(
                 for e in ev_refs[:ev_cap]
             )
             parts.append(
-                '<table class="rep-table"><thead><tr><th>Evidence ID</th><th>Finding ID</th><th>Integrity</th><th>SHA-256 Prefix</th><th>Captured UTC</th></tr></thead>'
+                '<table class="rep-table" style="table-layout:fixed;"><thead><tr><th style="width:22%;">Evidence ID</th><th style="width:16%;">Finding ID</th><th style="width:18%;">Integrity</th><th style="width:22%;">SHA-256 Prefix</th><th style="width:22%;">Captured UTC</th></tr></thead>'
                 f'<tbody>{ev_rows}</tbody></table>'
             )
             if len(ev_refs) > ev_cap:

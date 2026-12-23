@@ -5511,8 +5511,30 @@
         const rb = parts[2] || rf;
         if (!sn || !rf) return;
         try {
-          const p = await apiGet(`/api/ui/reports/preview?rel_path=${encodeURIComponent(`ctf_session/${sn}/${rf}`)}`);
-          openDrawer(`Challenge Writeup — ${p.name || rb}`, `<pre class="mono" style="white-space:pre-wrap;font-size:12px;background:var(--surface-input);padding:12px;border-radius:6px;border:1px solid var(--border-default);">${esc(p.content || "")}</pre>`);
+          const rp = `ctf_session/${sn}/${rf}`;
+          const dlUrl = `/api/ui/reports/download?rel_path=${encodeURIComponent(rp)}`;
+          if (!window.StrixMarkdownPreview) {
+            await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.4").catch(() => {});
+          }
+          const p = await apiGet(`/api/ui/reports/preview?rel_path=${encodeURIComponent(rp)}`);
+          const rawTxt = String(p.content || "");
+          const hasMd = window.StrixMarkdownPreview && typeof window.StrixMarkdownPreview.toHtml === "function";
+          openDrawer(`Challenge Writeup — ${p.name || rb}`, `
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;">
+              ${hasMd ? `<button type="button" class="btn btn-sm btn-primary" id="ctf-md-fmt">Formatted</button><button type="button" class="btn btn-sm" id="ctf-md-raw">Raw Markdown</button>` : ""}
+              <a class="btn btn-sm" style="text-decoration:none;margin-left:auto;" href="${esc(dlUrl)}" download>Download MD</a>
+            </div>
+            ${p.truncated ? `<div class="notice-warn" style="margin-bottom:8px;font-size:12px;">Preview truncated at 256 KiB — use Download MD for the full file.</div>` : ""}
+            <div id="ctf-md-host">${hasMd ? window.StrixMarkdownPreview.toHtml(rawTxt) : `<pre class="mono" style="white-space:pre-wrap;font-size:12px;background:var(--surface-input);padding:12px;border-radius:6px;border:1px solid var(--border-default);">${esc(rawTxt)}</pre>`}</div>
+          `);
+          if (hasMd) {
+            const db = $("drawer-body");
+            const mh = db && db.querySelector("#ctf-md-host");
+            const bf = db && db.querySelector("#ctf-md-fmt");
+            const br = db && db.querySelector("#ctf-md-raw");
+            if (bf && mh) bf.onclick = () => { mh.innerHTML = window.StrixMarkdownPreview.toHtml(rawTxt); bf.classList.add("btn-primary"); if (br) br.classList.remove("btn-primary"); };
+            if (br && mh) br.onclick = () => { mh.innerHTML = `<pre class="mono" style="white-space:pre-wrap;font-size:12px;background:var(--surface-input);padding:12px;border-radius:6px;border:1px solid var(--border-default);">${esc(rawTxt)}</pre>`; br.classList.add("btn-primary"); if (bf) bf.classList.remove("btn-primary"); };
+          }
         } catch (e) {
           toast(`Preview failed: ${e.message}`);
         }
@@ -6065,7 +6087,7 @@
     const container = $("page-container");
     container.classList.remove("flush");
     if (!window.StrixDocsStudio) {
-      await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.3").catch(() => {});
+      await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.4").catch(() => {});
     }
     if (window.StrixDocsStudio && typeof window.StrixDocsStudio.renderDocumentationCenter === "function") {
       try {
@@ -6102,7 +6124,7 @@
                     <td class="mono" style="color:var(--text-muted);font-size:11.5px;">${esc(r.rel_path)}</td>
                     <td class="num mono">${fmtCompact(r.size_bytes)} B</td>
                     <td class="mono" style="color:var(--text-muted);">${esc(fmtTime(r.modified_at))}</td>
-                    <td>${r.previewable ? `<button class="btn btn-sm" data-rep-prev="${i}">Preview</button>` : `<span class="muted">—</span>`}</td>
+                    <td><span style="white-space:nowrap;">${r.previewable ? `<button class="btn btn-sm" data-rep-prev="${esc(r.rel_path)}">Preview</button>` : ""}<a class="btn btn-sm" style="text-decoration:none;margin-left:${r.previewable ? "4px" : "0"};" href="/api/ui/reports/download?rel_path=${encodeURIComponent(r.rel_path)}" download>Download</a></span></td>
                   </tr>
                 `).join("")}
               </tbody>
@@ -6111,12 +6133,32 @@
         ` : `<div class="state-box"><p>No report files found yet.</p></div>`}
       </div>
     `;
+    const repByPath = new Map(reps.map((x) => [String(x.rel_path || ""), x]));
     container.querySelectorAll("[data-rep-prev]").forEach((btn) => {
       btn.onclick = async () => {
-        const r = reps[Number(btn.getAttribute("data-rep-prev"))];
+        const rp = btn.getAttribute("data-rep-prev") || "";
+        const r = repByPath.get(rp);
+        if (!r) return;
+        const dlUrl = `/api/ui/reports/download?rel_path=${encodeURIComponent(rp)}`;
         try {
-          const p = await apiGet(`/api/ui/reports/preview?rel_path=${encodeURIComponent(r.rel_path)}`);
-          openDrawer(`Report Preview — ${p.name}`, `<pre class="mono" style="white-space:pre-wrap;font-size:12px;background:var(--surface-input);padding:12px;border-radius:6px;border:1px solid var(--border-default);">${esc(p.content)}</pre>`);
+          const p = await apiGet(`/api/ui/reports/preview?rel_path=${encodeURIComponent(rp)}`);
+          if (String(r.format || "").toUpperCase() === "PDF" && p.inline_url) {
+            openDrawer(`Report Preview — ${p.name}`, `<div style="margin-bottom:8px;"><a class="btn btn-sm btn-primary" style="text-decoration:none;" href="${esc(dlUrl)}" download>Download PDF</a></div><iframe src="${esc(p.inline_url)}" style="width:100%;height:72vh;border:1px solid var(--border-default);border-radius:6px;background:#fff;" title="PDF Preview"></iframe>`);
+            return;
+          }
+          if (String(r.format || "").toUpperCase() === "HTML") {
+            openDrawer(`Report Preview — ${p.name}`, `<div style="margin-bottom:8px;"><a class="btn btn-sm" style="text-decoration:none;" href="${esc(dlUrl)}" download>Download HTML</a></div><div id="fb-html-host"></div>`);
+            const h = $("drawer-body") && $("drawer-body").querySelector("#fb-html-host");
+            if (h) {
+              const ifr = document.createElement("iframe");
+              ifr.setAttribute("sandbox", "");
+              ifr.style.cssText = "width:100%;height:72vh;border:1px solid var(--border-default);border-radius:6px;background:#fff;";
+              ifr.srcdoc = p.content || "";
+              h.appendChild(ifr);
+            }
+            return;
+          }
+          openDrawer(`Report Preview — ${p.name}`, `<div style="margin-bottom:8px;"><a class="btn btn-sm" style="text-decoration:none;" href="${esc(dlUrl)}" download>Download</a></div><pre class="mono" style="white-space:pre-wrap;font-size:12px;background:var(--surface-input);padding:12px;border-radius:6px;border:1px solid var(--border-default);">${esc(p.content)}</pre>`);
         } catch (e) {
           toast(`Preview failed: ${e.message}`);
         }

@@ -3938,7 +3938,39 @@ def api_get_combined_findings_pdf(project_id: str = "", refresh: int = 0):
         _resolve_standalone_native_run_dir,
     )
 
-    standalone_nrd = _resolve_standalone_native_run_dir((project_id or "").strip())
+    req_pid_pdf = (project_id or "").strip()
+    if req_pid_pdf.startswith("CTF:"):
+        cid_name = req_pid_pdf.split("CTF:", 1)[1].strip()
+        if not cid_name or "/" in cid_name or "\\" in cid_name or ".." in cid_name:
+            raise HTTPException(status_code=400, detail="Invalid CTF project identifier")
+        ctf_dir = STRIX_DIR / "ctf_projects" / cid_name
+        if not ctf_dir.is_dir():
+            raise HTTPException(status_code=404, detail=f"CTF project not found: {req_pid_pdf}")
+        from nexus.doc_platform.lifecycle_engine import DocumentationLifecycleEngine, _default_doc_state_root
+        doc_root = _default_doc_state_root()
+        eng = DocumentationLifecycleEngine(state_root=doc_root)
+        slug_c = _re_pdf.sub(r"[^A-Za-z0-9._-]+", "_", req_pid_pdf).strip("_")[:80] or "ctf_project"
+        rep_out = doc_root / "native_reports" / slug_c / "reports"
+        rep_out.mkdir(parents=True, exist_ok=True)
+        res_c = eng.generate_project_document(
+            project_id=req_pid_pdf,
+            project_dir=ctf_dir,
+            profile_id="complete_technical",
+            appearance_id="enterprise_navy",
+            include_docx=False,
+            force=bool(refresh),
+            reports_dir_override=rep_out,
+        )
+        pdf_path_s = str(res_c.get("pdf_path") or "")
+        if not res_c.get("ok") or not pdf_path_s or not Path(pdf_path_s).is_file():
+            raise HTTPException(status_code=500, detail=f"Failed to render PDF for {req_pid_pdf}")
+        return FileResponse(
+            path=pdf_path_s,
+            media_type="application/pdf",
+            filename=f"{cid_name}_FINDINGS.pdf",
+        )
+
+    standalone_nrd = _resolve_standalone_native_run_dir(req_pid_pdf)
     if standalone_nrd is not None:
         eff_pid = f"NATIVE:{standalone_nrd.name}"
         rid = standalone_nrd.name
@@ -4073,8 +4105,13 @@ def api_get_combined_findings_pdf(project_id: str = "", refresh: int = 0):
         mirrors.append(matched_nrd / _pdf_fname)
         mirrors.append(matched_nrd / "ALL_FINDINGS_COMBINED.pdf")
     if _desk_cat_dir is not None:
-        mirrors.append(_desk_cat_dir / _pdf_fname)
-        mirrors.append(_desk_cat_dir / "ALL_FINDINGS_COMBINED.pdf")
+        _desk_export_dir = (
+            _desk_cat_dir / "04_Enterprise_Audit_Exports"
+            if (_desk_cat_dir / "04_Enterprise_Audit_Exports").is_dir()
+            else _desk_cat_dir
+        )
+        mirrors.append(_desk_export_dir / _pdf_fname)
+        mirrors.append(_desk_export_dir / "ALL_FINDINGS_COMBINED.pdf")
     mirrors = list(dict.fromkeys([mp for mp in mirrors if mp != out_pdf]))
 
     res = generate_combined_findings_pdf(
