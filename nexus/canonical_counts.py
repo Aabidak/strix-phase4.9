@@ -208,6 +208,109 @@ def _compute_canonical_project_findings(project_dir: Path, project_id: str) -> d
                 item["merged_finding_ids"] = mids or ([fid] if fid else [])
                 canon_items.append(item)
 
+            # Reconcile canonical findings against bound Desktop CTF session Evidence_Manifest.json when present
+            if os.environ.get("STRIX_TEST_MODE") != "1" or os.environ.get("STRIX_CTF_DESKTOP_DIR"):
+                try:
+                    import json as _json_cc
+                    import re as _re_cc
+                    from ctf.session_documentation import CTFSessionDocumentationManager
+
+                    _bpath_cc = STRIX_HOME / "run" / "ctf_session_bindings.json"
+                    _bound_sn_cc = ""
+                    if _bpath_cc.is_file() and not _bpath_cc.is_symlink():
+                        _bdata_cc = _json_cc.loads(_bpath_cc.read_text(encoding="utf-8", errors="ignore"))
+                        if isinstance(_bdata_cc, dict) and _bdata_cc:
+                            _con_cc = sqlite3.connect(f"file:{dbp.resolve()}?mode=ro", uri=True, timeout=2.0)
+                            try:
+                                if "assessment_runs" in tables:
+                                    for (_nrn, _nrd) in _con_cc.execute(
+                                        "SELECT native_run_name, native_run_dir FROM assessment_runs ORDER BY rowid DESC"
+                                    ):
+                                        _cand_rn = str(_nrn or "").strip() or (Path(str(_nrd)).name if _nrd else "")
+                                        if _cand_rn and _cand_rn in _bdata_cc:
+                                            _bound_sn_cc = str(_bdata_cc[_cand_rn]).strip()
+                                            break
+                            finally:
+                                _con_cc.close()
+                    if _bound_sn_cc:
+                        _ctf_m_cc = CTFSessionDocumentationManager().get_session(_bound_sn_cc)
+                        _lab_rx_cc = _re_cc.compile(r"\b(LAB-\d{3,4})\b", _re_cc.IGNORECASE)
+                        _idx_cc: dict[str, list[dict[str, Any]]] = {}
+                        for _it in canon_items:
+                            _blob_it = f"{_it.get('finding_id','')} {_it.get('title','')} {_it.get('endpoint','')}"
+                            _lm_it = _lab_rx_cc.search(_blob_it)
+                            if _lm_it:
+                                _idx_cc.setdefault(_lm_it.group(1).upper(), []).append(_it)
+                        _reconciled_ctf = False
+                        for _ch in _ctf_m_cc.get("challenges") or []:
+                            if not isinstance(_ch, dict):
+                                continue
+                            _cid = str(_ch.get("challenge_id") or "").upper()
+                            _vst = str(_ch.get("verification_status") or "").upper()
+                            if not _cid.startswith("LAB-"):
+                                continue
+                            _matches = _idx_cc.get(_cid) or []
+                            if _matches:
+                                if _vst == "SOLVED_VERIFIED":
+                                    for _mf in _matches:
+                                        _mf["verification_status"] = "confirmed"
+                                        _mf["verification_state_8"] = "verified"
+                                        _mf["independent_verified"] = True
+                                        if _ch.get("contributor_id"):
+                                            _mf["agent_name"] = str(_ch["contributor_id"])
+                                        for _mid in (_mf.get("merged_finding_ids") or [_mf.get("finding_id")]):
+                                            if _mid:
+                                                verdict_by_fid[str(_mid)] = "confirmed"
+                                        _reconciled_ctf = True
+                                elif _vst == "FLAG_UNVERIFIED":
+                                    for _mf in _matches:
+                                        if _mf.get("verification_status") in ("inconclusive", "interrupted_review"):
+                                            _mf["verification_status"] = "unverified"
+                                            _mf["verification_state_8"] = "not_verified"
+                                            for _mid in (_mf.get("merged_finding_ids") or [_mf.get("finding_id")]):
+                                                if _mid:
+                                                    verdict_by_fid[str(_mid)] = "unverified"
+                                            _reconciled_ctf = True
+                            elif _vst in ("SOLVED_VERIFIED", "FLAG_UNVERIFIED"):
+                                _is_ver = (_vst == "SOLVED_VERIFIED")
+                                _new_st = "confirmed" if _is_ver else "unverified"
+                                _new_it = {
+                                    "finding_id": _cid,
+                                    "id": _cid,
+                                    "title": str(_ch.get("title") or _cid),
+                                    "severity": "high" if _is_ver else "medium",
+                                    "endpoint": f"/c/{_cid}/",
+                                    "verification_status": _new_st,
+                                    "verification_state_8": "verified" if _is_ver else "not_verified",
+                                    "independent_verified": _is_ver,
+                                    "merged_finding_ids": [_cid],
+                                    "agent_name": str(_ch.get("contributor_id") or ""),
+                                }
+                                canon_items.append(_new_it)
+                                _idx_cc.setdefault(_cid, []).append(_new_it)
+                                verdict_by_fid[_cid] = _new_st
+                                _reconciled_ctf = True
+                        if _reconciled_ctf:
+                            b_cnt_cc = {"confirmed": 0, "unverified": 0, "inconclusive": 0, "false_positive": 0, "interrupted_review": 0}
+                            sev_conf = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+                            for _it in canon_items:
+                                _bk = str(_it.get("verification_status") or "unverified")
+                                if _bk not in b_cnt_cc:
+                                    _bk = "unverified"
+                                b_cnt_cc[_bk] += 1
+                                if _bk == "confirmed":
+                                    _sv = str(_it.get("severity") or "info").lower()
+                                    sev_conf[_sv if _sv in sev_conf else "info"] += 1
+                            confirmed = b_cnt_cc["confirmed"]
+                            unverified = b_cnt_cc["unverified"]
+                            inconclusive = b_cnt_cc["inconclusive"]
+                            false_pos = b_cnt_cc["false_positive"]
+                            interrupted = b_cnt_cc["interrupted_review"]
+                            total_unique = len(canon_items)
+                            raw_rows = max(raw_rows, total_unique)
+                except Exception:
+                    pass
+
             # Guarantee bucket sum matches canonical_unique_total
             bucket_sum = confirmed + unverified + inconclusive + false_pos + interrupted
             if total_unique == 0 and bucket_sum > 0:

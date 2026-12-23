@@ -6065,7 +6065,7 @@
     const container = $("page-container");
     container.classList.remove("flush");
     if (!window.StrixDocsStudio) {
-      await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=8.2.2-ux").catch(() => {});
+      await _ensureLazyScript("/enterprise-ui/docs-studio.js?v=1.0.3").catch(() => {});
     }
     if (window.StrixDocsStudio && typeof window.StrixDocsStudio.renderDocumentationCenter === "function") {
       try {

@@ -4510,7 +4510,7 @@ def _sync_ctf_session_from_native_run_locked(
 
     manifest = mgr.get_session(session_name)
     migrated = False
-    if int(manifest.get("native_sync_version") or 1) < 6 or manifest.get("layout_mode") != "grouped":
+    if int(manifest.get("native_sync_version") or 1) < 7 or manifest.get("layout_mode") != "grouped":
         old_chals = list(manifest.get("challenges") or [])
         only_native = all(
             str(ch.get("provenance_source") or "").startswith(
@@ -4578,7 +4578,7 @@ def _sync_ctf_session_from_native_run_locked(
             manifest["next_challenge_number"] = 1
         manifest["layout_mode"] = "grouped"
         manifest["disclosure_mode"] = desired_disclosure
-        manifest["native_sync_version"] = 6
+        manifest["native_sync_version"] = 7
         mgr._save_manifest(session_dir, manifest)
         legacy_mp = session_dir / "Evidence_Manifest.json"
         if legacy_mp.is_file() and not legacy_mp.is_symlink():

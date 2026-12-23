@@ -55,7 +55,7 @@ _CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("NoSQL_LDAP_And_XPath", ("nosql", "mongodb", "ldap", "xpath", "jsonpath")),
     ("SQL_Injection", ("sql injection", "sqli", "union select", "blind sql", "error-based sql", "boolean-based sql", "time-based sql", "sql search")),
     ("Cross_Site_Scripting_XSS", ("cross-site scripting", "cross site scripting", "xss", "dom-based xss", "stored xss", "reflected xss", "script injection")),
-    ("CRLF_And_Header_Injection", ("crlf", "cr lf", "log injection", "header injection", "host header", "response splitting")),
+    ("CRLF_And_Header_Injection", ("crlf", "cr lf", "log injection", "header injection", "host header", "response splitting", "cache poison", "web cache", "unkeyed header")),
     ("SSRF", ("ssrf", "server-side request forgery", "server side request forgery")),
     ("CSRF", ("csrf", "cross-site request forgery", "cross site request forgery")),
     ("XXE", ("xxe", "xml external entity")),
@@ -64,7 +64,7 @@ _CATEGORY_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Path_Traversal_And_Files", ("path traversal", "directory traversal", "lfi", "rfi", "local file", "remote file", "file inclusion", "arbitrary file", "file upload", "zip slip", "symlink")),
     ("Access_Control_And_IDOR", ("idor", "bola", "bfla", "broken access", "access control", "privilege escalation", "mass assignment", "authorization bypass", "horizontal privilege", "vertical privilege", "multi-tenant", "missing authz", "insecure direct object")),
     ("Auth_Session_And_JWT", ("jwt", "json web token", "oauth", "oidc", "saml", "session fixation", "session hijack", "cookie", "mfa", "totp", "2fa", "password reset", "account takeover", "authentication bypass", "broken authentication", "login bypass", "credential", "brute force", "weak auth")),
-    ("API_And_GraphQL", ("graphql", "grpc", "websocket", "openapi", "swagger", "rest api", "api rate limit", "rate limiting", "endpoint enumeration", "introspection")),
+    ("API_And_GraphQL", ("graphql", "grpc", "websocket", "openapi", "swagger", "rest api", "api rate limit", "rate limiting", "endpoint enumeration", "introspection", "batch", "amplif", "pagination")),
     ("Other_Injection", ("csv formula", "formula injection", "open redirect", "http smuggling", "request smuggling", "parameter pollution", "prototype pollution", "redos", "regex dos", "json injection", "injection")),
     ("Info_Disclosure_And_Misconfig", ("information disclosure", "info disclosure", "sensitive data", "misconfiguration", "misconfig", "exposed", ".git", "source map", "backup file", "directory listing", "cors", "csp", "clickjacking", "debug endpoint", "hardcoded secret", "stack trace", "robots.txt", "verbose error", "hidden field", "client-side", "comment leak", "secret leak")),
     ("Business_Logic_And_Crypto", ("race condition", "toctou", "business logic", "price manipulation", "negative quantity", "coupon", "workflow bypass", "payment", "crypto", "padding oracle", "weak hash", "prng", "ecb", "cbc", "rsa", "xor", "cipher", "replay")),
@@ -93,14 +93,22 @@ def _classify_challenge_category_folder(category: str, title: str, description: 
         matched = _match_category_keywords(cat_low)
         if matched:
             return matched
-        try:
-            return sanitize_identifier(cat_raw.replace(" ", "_"), kind="category", fallback="Web_Security")
-        except ValueError:
-            pass
     for field_txt in (title, description[:600]):
         matched = _match_category_keywords(field_txt)
         if matched:
             return matched
+    if (
+        cat_raw
+        and cat_low not in ("web", "misc", "other", "general", "unknown", "ctf", "findings", "finding", "vulnerability", "vulnerabilities", "security", "report", "reports")
+        and len(cat_raw.split()) <= 2
+        and "cwe-" not in cat_low
+        and "accessibility" not in cat_low
+        and "existence" not in cat_low
+    ):
+        try:
+            return sanitize_identifier(cat_raw.replace(" ", "_"), kind="category", fallback="Web_Security")
+        except ValueError:
+            pass
     return "Web_Security"
 
 

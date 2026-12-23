@@ -390,9 +390,12 @@ def test_rc3_private_0600_provider_config_and_nvidia_adapter_readiness(tmp_path:
 
 def test_rc3_g36_fts5_match_and_pid_finder_boundary() -> None:
     """G35/G36 harness fixes: strict _find_pids_for_root and FTS5 MATCH across all 6 topics."""
+    script_p = ROOT / "assurance" / "scripts" / "run_g33_g35_g36_g39_assurance_suite.py"
+    if not script_p.is_file():
+        pytest.skip("local assurance harness script not bundled in source-only checkout")
     spec = importlib.util.spec_from_file_location(
         "g33_g35_g36_g39_mod",
-        ROOT / "assurance" / "scripts" / "run_g33_g35_g36_g39_assurance_suite.py",
+        script_p,
     )
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
@@ -404,6 +407,8 @@ def test_rc3_g36_fts5_match_and_pid_finder_boundary() -> None:
 
     # FTS5 MATCH across 6 held-out topics
     kb_ctf = ROOT / "knowledge-base" / "strix_ctf_expanded_kb.db"
+    if not kb_ctf.is_file():
+        kb_ctf = __import__("strix_paths").get_strix_home() / "knowledge-base" / "strix_ctf_expanded_kb.db"
     con = sqlite3.connect(f"file:{kb_ctf}?mode=ro", uri=True)
     try:
         for q in (

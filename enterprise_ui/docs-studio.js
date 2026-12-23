@@ -244,9 +244,11 @@
       pdfMatchIdx: 0,
     };
 
+    const ctfWriteupRows = legacyReps.filter((r) => String((r && r.rel_path) || "").startsWith("ctf_session/"));
     const UNIFIED_TABS = [
       ["overview", "Overview"],
       ["designer", "Report Designer"],
+      ...(ctfWriteupRows.length > 0 ? [["legacy", `CTF Writeups (${legacyReps.length})`]] : []),
       ["findings", `Findings (${findings.length})`],
       ["evidence", `Evidence (${evRefs.length})`],
       ["compliance", "Compliance"],
@@ -256,7 +258,7 @@
       ["history", `History (${versions.length})`],
       ["archive", "Archive"],
       ["library", `Library (${stats.indexed_documents || docs.length})`],
-      ["legacy", `Legacy (${legacyReps.length})`],
+      ...(ctfWriteupRows.length === 0 ? [["legacy", `Legacy (${legacyReps.length})`]] : []),
     ];
 
     container.innerHTML = `
@@ -1171,12 +1173,12 @@
         return;
       }
 
-      // Legacy deliverables tab
+      // CTF Writeups / Legacy deliverables tab
       panel.innerHTML = `
         <div class="card">
           <div class="u-flex-wrap u-items-center u-justify-between u-gap-2 u-mb-3">
-            <h2 class="card-title">Preserved Legacy Deliverables &amp; Historical Reports (${legacyReps.length})</h2>
-            <a class="btn btn-sm" style="text-decoration:none;" href="/api/findings/combined-pdf?project_id=${encEffPid}" target="_blank" rel="noopener noreferrer">${_icon("external-link", 12)} <span>Legacy Combined PDF</span></a>
+            <h2 class="card-title">${ctfWriteupRows.length ? `Individual CTF Challenge Writeups &amp; Session Reports (${legacyReps.length})` : `Preserved Legacy Deliverables &amp; Historical Reports (${legacyReps.length})`}</h2>
+            <a class="btn btn-sm" style="text-decoration:none;" href="/api/findings/combined-pdf?project_id=${encEffPid}" target="_blank" rel="noopener noreferrer">${_icon("external-link", 12)} <span>Combined PDF</span></a>
           </div>
           <div id="ds-legacy-sdt"></div>
         </div>
@@ -1184,19 +1186,33 @@
       if (window.StrixDataTable) {
         const tl = window.StrixDataTable.render(panel.querySelector("#ds-legacy-sdt"), {
           id: "ds-legacy-tbl",
-          ariaLabel: "Legacy report files",
-          searchPlaceholder: "Filter legacy reports...",
+          ariaLabel: ctfWriteupRows.length ? "CTF challenge writeups and session reports" : "Legacy report files",
+          searchPlaceholder: "Filter challenge writeups (LAB-XXX, agent, format)...",
           pageSize: 30,
           viewportHeight: 420,
-          emptyTitle: "No Legacy Reports",
-          emptyMessage: "No legacy report files found for this project yet.",
+          emptyTitle: ctfWriteupRows.length ? "No Challenge Writeups" : "No Legacy Reports",
+          emptyMessage: "No report files found for this project yet.",
           columns: [
             { key: "name", label: "Report Name", render: (r) => `<strong>${esc(_redDoc(r.name))}</strong>` },
             { key: "format", label: "Format", render: (r) => `<span class="badge">${esc(r.format)}</span>` },
             { key: "rel_path", label: "Location", mono: true, render: (r) => esc(_redDoc(r.rel_path)) },
             { key: "size_bytes", label: "Size", align: "right", mono: true, render: (r) => _fmtBytes(r.size_bytes) },
             { key: "modified_at", label: "Modified", mono: true, render: (r) => esc(fmtTime(r.modified_at)) },
-            { key: "previewable", label: "Action", sortable: false, render: (r, i) => r.previewable ? `<button type="button" class="btn btn-sm" data-leg-prev="${i}">Preview</button>` : `<span class="u-muted">Stored</span>` },
+            {
+              key: "previewable",
+              label: "Action",
+              sortable: false,
+              render: (r, i) => {
+                const rp = String(r.rel_path || "");
+                const isCtfSess = rp.startsWith("ctf_session/");
+                const sessName = isCtfSess ? (rp.split("/")[1] || "") : "";
+                const prevBtn = r.previewable ? `<button type="button" class="btn btn-sm" data-leg-prev="${i}">Preview</button>` : "";
+                const dlBtn = (isCtfSess && sessName)
+                  ? `<a class="btn btn-sm" style="text-decoration:none;margin-left:4px;" href="/api/ctf/sessions/${encodeURIComponent(sessName)}/download/${encodeURIComponent(r.name)}" download>Download</a>`
+                  : (!r.previewable ? `<span class="u-muted">Stored</span>` : "");
+                return `<span style="white-space:nowrap;">${prevBtn}${dlBtn}</span>`;
+              },
+            },
           ],
           rows: legacyReps,
         });

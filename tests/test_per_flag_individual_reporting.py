@@ -226,7 +226,7 @@ def test_sarif_slash_rule_and_summary_sync_and_quiet_poll(tmp_path: Path, monkey
     )
     mgr = CTFSessionDocumentationManager(desktop_dir=tmp_path / "desktop")
     before = mgr.get_session("Unit_Summary")
-    assert before["native_sync_version"] == 6
+    assert before["native_sync_version"] == 7
     assert before["reports"]["challenge_count"] == len(before["challenges"])
     assert len(before["challenges"]) == 2
     resumes_before = int(before["resume_count"])
@@ -306,7 +306,7 @@ def test_first_discoverer_attribution_beats_late_reprinter_and_rejects_invented(
     )
     mgr = CTFSessionDocumentationManager(desktop_dir=tmp_path / "desktop")
     manifest = mgr.get_session("Unit_Attrib")
-    assert manifest["native_sync_version"] == 6
+    assert manifest["native_sync_version"] == 7
     by_id = {c["challenge_id"]: c for c in manifest["challenges"]}
     assert "LAB-004" in by_id
     assert by_id["LAB-004"]["contributor_id"] == "Worker-LAB-004"
@@ -321,3 +321,6 @@ def test_generic_findings_category_does_not_create_findings_folder() -> None:
 
     assert _classify_challenge_category_folder("findings", "SQL Injection in Search", "") == "SQL_Injection"
     assert _classify_challenge_category_folder("findings", "Generic Item", "") == "Web_Security"
+    assert _classify_challenge_category_folder("Cache Poisoning via Unkeyed Header (CWE-524)", "", "") == "CRLF_And_Header_Injection"
+    assert _classify_challenge_category_folder("Challenge accessibility", "", "") == "Web_Security"
+    assert _classify_challenge_category_folder("Unbounded Batch API Amplifier (CWE-770)", "", "") == "API_And_GraphQL"

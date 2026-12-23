@@ -1103,6 +1103,34 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
                     "verification_plan": f.get("verification_plan") if isinstance(f.get("verification_plan"), dict) else {},
                 })
 
+            # Reconcile Overview KPIs & status counts with canonical project findings (including bound CTF session!)
+            total_findings_ov = len(all_findings)
+            if os.environ.get("STRIX_TEST_MODE") != "1" or os.environ.get("STRIX_CTF_DESKTOP_DIR"):
+                try:
+                    from nexus.canonical_counts import get_canonical_project_findings
+
+                    _pdir_ov = STRIX_HOME / "ctf_projects" / str(eff_pid or "").strip()
+                    if eff_pid and _pdir_ov.is_dir() and (_pdir_ov / "state.db").is_file():
+                        _canon_ov = get_canonical_project_findings(_pdir_ov, eff_pid)
+                        _cb = (_canon_ov or {}).get("buckets") or {}
+                        if _canon_ov.get("available") and int(_canon_ov.get("canonical_unique_total") or 0) > 0:
+                            verified_count = int(_cb.get("confirmed") or 0)
+                            candidate_count = int(_cb.get("unverified") or 0)
+                            inconclusive_count = int(_cb.get("inconclusive") or 0)
+                            rejected_count = int(_cb.get("false_positive") or 0)
+                            review_interrupted_ov_count = int(_cb.get("interrupted_review") or 0)
+                            total_findings_ov = int(_canon_ov.get("canonical_unique_total") or len(all_findings))
+                            canon8_ov_counts["verified"] = verified_count
+                            canon8_ov_counts["not_verified"] = candidate_count
+                            canon8_ov_counts["inconclusive"] = inconclusive_count
+                            canon8_ov_counts["false_positive"] = rejected_count
+                            canon8_ov_counts["review_interrupted"] = review_interrupted_ov_count
+                            if _canon_ov.get("severity_confirmed"):
+                                for _sk in ("critical", "high", "medium", "low", "info"):
+                                    sev_verified[_sk] = int(_canon_ov["severity_confirmed"].get(_sk) or 0)
+                except Exception:
+                    pass
+
             # Prioritize verified findings first, then severity order (critical -> high -> medium -> low -> info)
             _sev_rank = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
             recent_findings.sort(key=lambda r: (0 if r["is_verified"] else (1 if r["status"] not in ("rejected",) else 2), _sev_rank.get(r["severity"], 5)))
@@ -1328,10 +1356,10 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
                         "rejected": rejected_total,
                         "rejected_archived": rejected_archived_extra,
                         "rejected_with_archived": rejected_with_archived,
-                        "total_raw": len(all_findings),
+                        "total_raw": total_findings_ov,
                         "label": "Verified Findings",
                         "sub": (
-                            f"{len(all_findings)} findings · {candidate_count} unverified"
+                            f"{total_findings_ov} findings · {candidate_count} unverified"
                             + (f" · {inconclusive_count} inconclusive" if inconclusive_count else "")
                             + f" · {rejected_total} FP rejected"
                             + (f" (+{rejected_archived_extra} prior pruned)" if rejected_archived_extra else "")
@@ -1381,7 +1409,7 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
                     "review_interrupted": review_interrupted_ov_count,
                     "review_error": review_error_ov_count,
                     "rejected": rejected_count,
-                    "total": len(all_findings),
+                    "total": total_findings_ov,
                 },
                 "verification_states_8_counts": canon8_ov_counts,
                 "review_completeness_summary": _rev_comp,
@@ -1399,7 +1427,7 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
                 },
                 "system_health": sys_health,
                 "platform_inventory": {
-                    "core_version": "v8.0.1 Enterprise",
+                    "core_version": "STRIX Hybrid CTF V1 (V1.0.0)",
                     "registered_agents": reg_agents,
                     "installed_tools": int(tools.get("catalog_installed_count", tools.get("installed_count") or 0)),
                     "cataloged_tools": int(tools.get("total_cataloged") or 0),

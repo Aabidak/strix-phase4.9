@@ -325,6 +325,43 @@ def create_p66_documentation_router(resolve_store_fn: Callable[..., Any] | None 
                 lambda: build_canonical_snapshot(project_id=project_id, project_dir=pdir).model_dump(),
             )
 
+        if snap_dict and pdir is not None and os.environ.get("STRIX_TEST_MODE") != "1":
+            try:
+                from nexus.canonical_counts import get_canonical_project_findings
+
+                _canon_ws = get_canonical_project_findings(pdir, project_id)
+                if _canon_ws.get("available") and int(_canon_ws.get("canonical_unique_total") or 0) > 0:
+                    snap_dict = dict(snap_dict)
+                    snap_dict["verification_distribution"] = dict(_canon_ws.get("buckets") or {})
+                    _ws_recs = list(snap_dict.get("finding_records") or [])
+                    _ws_verdicts = dict(_canon_ws.get("verdict_by_finding_id") or {})
+                    _ws_seen = set()
+                    _ws_updated = []
+                    for _wr in _ws_recs:
+                        _wr_c = dict(_wr)
+                        _fid_w = str(_wr_c.get("finding_id") or _wr_c.get("id") or "").strip()
+                        if _fid_w:
+                            _ws_seen.add(_fid_w)
+                            if _fid_w in _ws_verdicts:
+                                _wr_c["verification_status"] = _ws_verdicts[_fid_w]
+                        _ws_updated.append(_wr_c)
+                    for _cf in _canon_ws.get("canonical_findings") or []:
+                        _cfid = str(_cf.get("finding_id") or "").strip()
+                        if not _cfid or _cfid in _ws_seen:
+                            continue
+                        _ws_seen.add(_cfid)
+                        _ws_updated.append({
+                            "finding_id": _cfid,
+                            "title": str(_cf.get("title") or _cfid),
+                            "severity": str(_cf.get("severity") or "medium"),
+                            "endpoint": str(_cf.get("endpoint") or "/"),
+                            "verification_status": str(_cf.get("verification_status") or "unverified"),
+                            "independent_verified": bool(_cf.get("independent_verified")),
+                        })
+                    snap_dict["finding_records"] = _ws_updated
+            except Exception:
+                pass
+
         # Discover legacy historical PDFs/reports read-only without modifying them
         legacy_files: list[dict[str, Any]] = []
         if pdir is not None and (pdir / "reports").is_dir():
