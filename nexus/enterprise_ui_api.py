@@ -1819,9 +1819,142 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
             **inspect_validation_infrastructure(),
         }
 
+    def _resolve_ctf_session_for_project(project_id: str) -> tuple[str, Path | None]:
+        """Resolve a project ID (or empty string) to its bound Desktop CTF session directory."""
+        import sqlite3 as _sq_rep
+        from ctf.session_documentation import CTFSessionDocumentationManager, sanitize_identifier
+
+        if os.environ.get("STRIX_TEST_MODE") == "1" and not os.environ.get("STRIX_CTF_DESKTOP_DIR"):
+            return "", None
+        try:
+            mgr = CTFSessionDocumentationManager()
+        except Exception:
+            return "", None
+
+        pid_clean = str(project_id or "").strip()
+        # 1. Direct session name match
+        if pid_clean:
+            try:
+                safe_p = sanitize_identifier(pid_clean, kind="session")
+                cand_dir = mgr.phase_root / safe_p
+                if cand_dir.is_dir() and not cand_dir.is_symlink():
+                    return safe_p, cand_dir
+            except Exception:
+                pass
+
+        # 2. Binding lookup via ctf_session_bindings.json & ctf_projects/<pid>/state.db
+        bindings_path = STRIX_HOME / "run" / "ctf_session_bindings.json"
+        bindings: dict[str, str] = {}
+        if bindings_path.is_file() and not bindings_path.is_symlink():
+            try:
+                loaded = json.loads(bindings_path.read_text(encoding="utf-8", errors="ignore"))
+                if isinstance(loaded, dict):
+                    bindings = {str(k): str(v) for k, v in loaded.items() if k and v}
+            except Exception:
+                bindings = {}
+
+        if pid_clean and bindings:
+            if pid_clean in bindings:
+                sn = bindings[pid_clean]
+                sd = mgr.phase_root / sn
+                if sd.is_dir() and not sd.is_symlink():
+                    return sn, sd
+            proj_db = STRIX_HOME / "ctf_projects" / Path(pid_clean).name / "state.db"
+            if proj_db.is_file() and not proj_db.is_symlink():
+                conn = None
+                try:
+                    conn = _sq_rep.connect(f"file:{proj_db}?mode=ro", uri=True, timeout=2.0)
+                    for (nrn, nrd) in conn.execute(
+                        "SELECT native_run_name, native_run_dir FROM assessment_runs ORDER BY rowid DESC"
+                    ):
+                        rn_cand = str(nrn or "").strip() or (Path(str(nrd)).name if nrd else "")
+                        if rn_cand and rn_cand in bindings:
+                            sn = bindings[rn_cand]
+                            sd = mgr.phase_root / sn
+                            if sd.is_dir() and not sd.is_symlink():
+                                return sn, sd
+                except Exception:
+                    pass
+                finally:
+                    if conn is not None:
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
+
+        # 3. Fallback to most recently updated Desktop CTF session when unbound
+        if not pid_clean or os.environ.get("STRIX_CTF_DESKTOP_DIR"):
+            try:
+                sessions = mgr.list_sessions()
+                if sessions:
+                    sessions.sort(key=lambda x: str(x.get("updated_at_utc") or ""), reverse=True)
+                    top = sessions[0]
+                    sn = str(top.get("session_name") or "").strip()
+                    sd = Path(str(top.get("session_dir") or ""))
+                    if sn and sd.is_dir() and not sd.is_symlink():
+                        return sn, sd
+            except Exception:
+                pass
+        return "", None
+
     @router.get("/api/ui/reports")
     def api_reports(project_id: str = "") -> dict[str, Any]:
         found: list[dict[str, Any]] = []
+        allowed_ext = {".pdf", ".html", ".md", ".xlsx", ".sarif", ".json", ".csv"}
+        seen: set[str] = set()
+
+        def _safe_mtime(p: Path) -> float:
+            try:
+                return p.stat().st_mtime
+            except OSError:
+                return 0.0
+
+        # Priority 1: Bound/active Desktop CTF Session summary reports & individual LAB-XXX writeups
+        ctf_sname, ctf_sdir = _resolve_ctf_session_for_project(project_id)
+        if ctf_sname and ctf_sdir is not None and ctf_sdir.is_dir():
+            sdir_res = ctf_sdir.resolve()
+            ordered_files: list[Path] = []
+            for base_rel in (
+                "01_Summary_Reports/Session_Summary.md",
+                "01_Summary_Reports/Session_Report.html",
+                "01_Summary_Reports/Session_Report.pdf",
+                "Session_Summary.md",
+                "Session_Report.html",
+                "Session_Report.pdf",
+            ):
+                cand = ctf_sdir / base_rel
+                if cand.is_file() and not cand.is_symlink():
+                    ordered_files.append(cand)
+            wr_root = ctf_sdir / "02_Challenge_Writeups"
+            if wr_root.is_dir() and not wr_root.is_symlink():
+                for bucket in ("Solved_Verified", "Candidate_Flags", "Unsolved_Or_In_Progress"):
+                    bdir = wr_root / bucket
+                    if bdir.is_dir() and not bdir.is_symlink():
+                        for fp in sorted(bdir.glob("*.md")):
+                            if fp.is_file() and not fp.is_symlink():
+                                ordered_files.append(fp)
+            for fp in ordered_files:
+                try:
+                    fp_res = fp.resolve()
+                    if sdir_res not in fp_res.parents:
+                        continue
+                    st_f = fp.stat()
+                    rel_to_sdir = str(fp.relative_to(ctf_sdir)).replace("\\", "/")
+                    rel = f"ctf_session/{ctf_sname}/{rel_to_sdir}"
+                except (OSError, ValueError):
+                    continue
+                if rel in seen:
+                    continue
+                seen.add(rel)
+                found.append({
+                    "name": fp.name,
+                    "rel_path": rel,
+                    "format": fp.suffix.lstrip(".").upper(),
+                    "size_bytes": st_f.st_size,
+                    "modified_at": datetime.datetime.fromtimestamp(st_f.st_mtime, datetime.timezone.utc).isoformat(),
+                    "previewable": fp.suffix.lower() in (".md", ".html", ".json", ".csv", ".sarif"),
+                })
+
         search_roots = [
             STRIX_HOME / "reports",
             STRIX_HOME / "docs" / "reports",
@@ -1830,14 +1963,9 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
         if project_id:
             ep = STRIX_HOME / "ctf_projects" / Path(project_id).name
             if ep.is_dir():
-                search_roots.insert(0, ep)
-        allowed_ext = {".pdf", ".html", ".md", ".xlsx", ".sarif", ".json", ".csv"}
-        seen: set[str] = set()
-        def _safe_mtime(p: Path) -> float:
-            try:
-                return p.stat().st_mtime
-            except OSError:
-                return 0.0
+                if (ep / "reports").is_dir():
+                    search_roots.insert(0, ep / "reports")
+                search_roots.insert(1 if (ep / "reports").is_dir() else 0, ep)
 
         for root in search_roots:
             if not root.is_dir():
@@ -1863,15 +1991,45 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
                     "format": fp.suffix.lstrip(".").upper(),
                     "size_bytes": st_f.st_size,
                     "modified_at": datetime.datetime.fromtimestamp(st_f.st_mtime, datetime.timezone.utc).isoformat(),
-                    "previewable": fp.suffix.lower() in (".md", ".json", ".csv", ".sarif"),
+                    "previewable": fp.suffix.lower() in (".md", ".html", ".json", ".csv", ".sarif"),
                 })
-        return {"generated_at": _utc_now_iso(), "total": len(found), "reports": found[:100]}
+        return {"generated_at": _utc_now_iso(), "total": len(found), "reports": found[:300]}
 
     @router.get("/api/ui/reports/preview")
     def api_report_preview(rel_path: str) -> dict[str, Any]:
         if not rel_path or ".." in rel_path or rel_path.startswith("/"):
             raise HTTPException(status_code=400, detail="Invalid report path")
-        allowed_prefixes = ("reports/", "docs/reports/", "phase47_2_reports/", "enterprise_projects/")
+        if rel_path.startswith("ctf_session/"):
+            from ctf.session_documentation import CTFSessionDocumentationManager, sanitize_identifier
+
+            parts = rel_path.split("/", 2)
+            if len(parts) != 3 or not parts[1] or not parts[2]:
+                raise HTTPException(status_code=400, detail="Invalid ctf_session report path")
+            _, sname, sub_rel = parts
+            try:
+                safe_sname = sanitize_identifier(sname, kind="session")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+            mgr = CTFSessionDocumentationManager()
+            sdir = (mgr.phase_root / safe_sname).resolve()
+            if not sdir.is_dir() or (mgr.phase_root / safe_sname).is_symlink():
+                raise HTTPException(status_code=404, detail="CTF session not found")
+            cand = sdir / sub_rel
+            if cand.is_symlink():
+                raise HTTPException(status_code=403, detail="Refusing symlink report path")
+            target = cand.resolve()
+            if sdir not in target.parents or not target.is_file():
+                raise HTTPException(status_code=404, detail="Report file not found")
+            raw_text = target.read_text(encoding="utf-8", errors="ignore")[:2_097_152]
+            redacted_full = _redact(raw_text)
+            txt = redacted_full[:32000]
+            return {
+                "rel_path": rel_path,
+                "name": target.name,
+                "content": txt,
+                "truncated": len(redacted_full) > 32000 or target.stat().st_size > 32000,
+            }
+        allowed_prefixes = ("reports/", "docs/reports/", "phase47_2_reports/", "enterprise_projects/", "ctf_projects/")
         if not rel_path.startswith(allowed_prefixes):
             raise HTTPException(status_code=403, detail="Path outside permitted report directories")
         target = (STRIX_HOME / rel_path).resolve()
@@ -1879,8 +2037,8 @@ def create_enterprise_ui_router(resolve_store_fn: Callable[..., Any] | None = No
             raise HTTPException(status_code=404, detail="Report file not found")
         raw_text = target.read_text(encoding="utf-8", errors="ignore")[:2_097_152]
         redacted_full = _redact(raw_text)
-        txt = redacted_full[:24000]
-        return {"rel_path": rel_path, "name": target.name, "content": txt, "truncated": len(redacted_full) > 24000 or target.stat().st_size > 24000}
+        txt = redacted_full[:32000]
+        return {"rel_path": rel_path, "name": target.name, "content": txt, "truncated": len(redacted_full) > 32000 or target.stat().st_size > 32000}
 
     @router.get("/api/ui/audit-logs")
     def api_audit_logs(limit: int = 120) -> dict[str, Any]:

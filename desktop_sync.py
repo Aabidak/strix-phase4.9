@@ -2647,10 +2647,14 @@ def _extract_real_flags(text: str) -> list[str]:
         if _REPEATED_DUMMY_FLAG_RX.search(low):
             continue
         body = low.split("{", 1)[1][:-1] if "{" in low and low.endswith("}") else ""
+        if body.endswith(("_", "-")):
+            continue
         hm = _HEX_TAIL_RX.search(low)
         if hm:
             hx = hm.group(1)
             if len(set(hx)) <= 3 or any(d in hx for d in _DUMMY_HEX_SUBSTRS):
+                continue
+            if re.search(r"(?:0{12,}|1{12,}|f{12,}|a{12,})", hx):
                 continue
         elif len(body) < 10:
             continue
@@ -2865,9 +2869,12 @@ def _read_agents_db_telemetry(
         "lab_urls": {},
         "flag_intel": {},
         "cmds_by_lab": {},
+        "rejected_or_invented_flags": set(),
     }
     adb = state_dir / "agents.db"
     import sqlite3 as _sq_ds
+    cmd_invented_flags: set[str] = set()
+    server_first_flags: set[str] = set()
 
     def _get_flag_rec(fl: str) -> dict[str, Any]:
         return info["flag_intel"].setdefault(fl, {
@@ -2884,16 +2891,19 @@ def _read_agents_db_telemetry(
         })
 
     def _add_sid_pref(lst: list[str], sid_s: str) -> None:
-        if not sid_s:
-            return
-        if sid_s in lst:
+        if not sid_s or sid_s in lst:
             return
         aname = agent_names.get(sid_s, sid_s).lower()
-        # Prefer specialist/worker agents over Root Agent as primary discoverer
+        # Preserve chronological first-discoverer order; keep non-Root agents ahead of Root Agent.
         if "root agent" in aname or aname == "root":
             lst.append(sid_s)
-        else:
-            lst.insert(0, sid_s)
+            return
+        for idx_l, existing_sid in enumerate(lst):
+            ex_nm = agent_names.get(existing_sid, existing_sid).lower()
+            if "root agent" in ex_nm or ex_nm == "root":
+                lst.insert(idx_l, sid_s)
+                return
+        lst.append(sid_s)
 
     if adb.is_file():
         conn = None
@@ -2955,6 +2965,10 @@ def _read_agents_db_telemetry(
                                 clst.append(cs_trunc)
                                 if len(clst) > 16:
                                     info["cmds_by_lab"][lb] = clst[-16:]
+                        if "/api/student/flags/validate" not in cmd_clean and "/validator" not in cmd_clean:
+                            for c_fl in _extract_real_flags(cmd_clean):
+                                if c_fl not in server_first_flags:
+                                    cmd_invented_flags.add(c_fl)
                 elif mname in ("agent_finish", "finish"):
                     args_raw = obj.get("arguments")
                     ad = {}
@@ -3074,18 +3088,20 @@ def _read_agents_db_telemetry(
                         fl = fm.group(0).strip()
                         if not _extract_real_flags(fl):
                             continue
-                        lstart = out_clean.rfind("\n", 0, fm.start()) + 1
-                        lend = out_clean.find("\n", fm.end())
-                        lend = len(out_clean) if lend == -1 else lend
-                        line_around = out_clean[lstart:lend]
+                        win = out_clean[max(0, fm.start() - 60):min(len(out_clean), fm.end() + 280)]
+                        after_win = out_clean[fm.end():min(len(out_clean), fm.end() + 280)]
+                        other_in_after = [m2.group(0).strip() for m2 in _REAL_FLAG_RX.finditer(after_win) if m2.group(0).strip() != fl]
+                        rej_slice = after_win[:after_win.find(other_in_after[0])] if other_in_after else after_win
                         if re.search(
                             r'(?:invalid_format|invalid_flag|INVALID\s+FLAG|"valid"\s*:\s*false)',
-                            line_around,
+                            f"{out_clean[max(0, fm.start() - 60):fm.end()]}{rej_slice}",
                             re.IGNORECASE,
-                        ) and "different_workspace_flag" not in line_around:
+                        ) and "different_workspace_flag" not in win:
+                            _get_flag_rec(fl)["rejected"] = True
                             continue
-                        if fl in pcmd:
+                        if fl in pcmd or fl in cmd_invented_flags:
                             continue
+                        server_first_flags.add(fl)
                         frec = _get_flag_rec(fl)
                         frec["server_seen"] = True
                         _add_sid_pref(frec["sids"], sid_s)
@@ -3169,8 +3185,19 @@ def _read_agents_db_telemetry(
                 top_lb = max(frec["labs"].items(), key=lambda kv: kv[1])[0]
                 theme_to_labs.setdefault(th, set()).add(top_lb)
 
+    rejected_or_invented: set[str] = set()
+    for c_fl in cmd_invented_flags:
+        fi_c = info["flag_intel"].get(c_fl) or {}
+        if not fi_c.get("accepted") and not fi_c.get("diff_ws"):
+            rejected_or_invented.add(c_fl)
+
     for fl, frec in list(info["flag_intel"].items()):
-        is_genuine = bool(frec["accepted"] or frec["diff_ws"] or (frec["server_seen"] and not frec["rejected"]))
+        if frec["rejected"] and not frec["accepted"] and not frec["diff_ws"]:
+            rejected_or_invented.add(fl)
+        is_genuine = bool(
+            fl not in rejected_or_invented
+            and (frec["accepted"] or frec["diff_ws"] or (frec["server_seen"] and not frec["rejected"]))
+        )
         if not is_genuine:
             del info["flag_intel"][fl]
             continue
@@ -3182,6 +3209,7 @@ def _read_agents_db_telemetry(
         if frec["labs"]:
             frec["best_lab"] = max(frec["labs"].items(), key=lambda kv: kv[1])[0]
 
+    info["rejected_or_invented_flags"] = rejected_or_invented
     return info
 
 
@@ -3568,6 +3596,19 @@ def _sync_ctf_session_from_native_run_locked(
     lab_urls: dict[str, str] = db_tel["lab_urls"]
     flag_intel: dict[str, dict[str, Any]] = db_tel["flag_intel"]
     cmds_by_lab: dict[str, list[str]] = db_tel["cmds_by_lab"]
+    rejected_or_invented: set[str] = set(db_tel.get("rejected_or_invented_flags") or set())
+
+    def _agent_assigned_lab(agent_nm: str, sid_k: str = "") -> str:
+        if sid_k:
+            t_txt = agent_tasks.get(sid_k, "")
+            if t_txt:
+                t_labs = list(dict.fromkeys(m.group(1).upper() for m in _URL_LAB_CODE_RX.finditer(t_txt)))
+                if len(t_labs) == 1:
+                    return t_labs[0]
+        nm_l = str(agent_nm or "").lower()
+        if "worker" in nm_l or nm_l.startswith("lab-"):
+            return _extract_lab_code(agent_nm)
+        return ""
 
     def _flag_rank(fl: str, accepted: bool = False, diff_ws: bool = False) -> int:
         if not fl:
@@ -3582,6 +3623,8 @@ def _sync_ctf_session_from_native_run_locked(
     def _flag_allowed_for_lab(fl: str, lab_code: str) -> bool:
         if not fl:
             return False
+        if fl in rejected_or_invented:
+            return False
         fi = flag_intel.get(fl)
         if not fi:
             return True
@@ -3590,18 +3633,38 @@ def _sync_ctf_session_from_native_run_locked(
         bl = str(fi.get("best_lab") or "")
         return bl in ("", lab_code.upper())
 
-    def _resolve_best_agent_for_flag(fl: str, default_contrib: str) -> str:
+    def _resolve_best_agent_for_flag(fl: str, default_contrib: str, lab_code: str = "") -> str:
         fi = flag_intel.get(fl) or {}
         sids = list(fi.get("sids") or [])
+        lab_u = lab_code.upper() if lab_code else ""
+        # 1. Exact lab-assigned solver present in sids
+        if lab_u:
+            for s_id in sids:
+                nm = agent_names.get(s_id, "").strip()
+                if nm and _agent_assigned_lab(nm, s_id) == lab_u:
+                    return nm
+            # 2. Exact lab-assigned default_contrib or by_lab[lab_u] if present in sids
+            if default_contrib and _agent_assigned_lab(default_contrib) == lab_u:
+                return default_contrib
+            bl_sid = by_lab.get(lab_u, "")
+            if bl_sid and bl_sid in sids and agent_names.get(bl_sid, "").strip():
+                return agent_names[bl_sid].strip()
+        # 3. First chronological domain specialist (not Root Agent and not a mismatched Worker-LAB-YYY)
+        for s_id in sids:
+            nm = agent_names.get(s_id, "").strip()
+            if not nm or nm.lower() in ("root agent", "root"):
+                continue
+            asgn = _agent_assigned_lab(nm, s_id)
+            if not asgn or (lab_u and asgn == lab_u):
+                return nm
+        # 4. Non-mismatched default_contrib
+        if default_contrib and default_contrib != "RecordedNativeAgent" and default_contrib.lower() not in ("root agent", "root"):
+            if not lab_u or _agent_assigned_lab(default_contrib) in ("", lab_u):
+                return default_contrib
+        # 5. Fallback: first chronological non-Root agent in sids, then default_contrib
         for s_id in sids:
             nm = agent_names.get(s_id, "").strip()
             if nm and nm.lower() not in ("root agent", "root"):
-                return nm
-        if default_contrib and default_contrib != "RecordedNativeAgent":
-            return default_contrib
-        for s_id in sids:
-            nm = agent_names.get(s_id, "").strip()
-            if nm:
                 return nm
         return default_contrib or "RecordedNativeAgent"
 
@@ -3676,8 +3739,19 @@ def _sync_ctf_session_from_native_run_locked(
 
     def _best_sid_for_lab_flag(lab_code: str, cand_flag: str, fallback_sid: str = "") -> str:
         fi = flag_intel.get(cand_flag) or {}
-        if fi.get("sids"):
-            return fi["sids"][0]
+        sids = list(fi.get("sids") or [])
+        lab_u = lab_code.upper() if lab_code else ""
+        if lab_u:
+            for s_id in sids:
+                nm = agent_names.get(s_id, "").strip()
+                if nm and _agent_assigned_lab(nm, s_id) == lab_u:
+                    return s_id
+            for s_id in sids:
+                nm = agent_names.get(s_id, "").strip()
+                if nm and nm.lower() not in ("root agent", "root") and _agent_assigned_lab(nm, s_id) in ("", lab_u):
+                    return s_id
+        if sids:
+            return sids[0]
         if fallback_sid and fallback_sid in by_sid:
             return fallback_sid
         return by_lab.get(lab_code, "") if lab_code else ""
@@ -3857,6 +3931,8 @@ def _sync_ctf_session_from_native_run_locked(
         )
         raw_flag = str(v.get("candidate_flag") or v.get("flag") or "").strip()
         flags_from_v = _extract_real_flags(f"{raw_flag}\n{title}\n{summary_txt}\n{ev_text}\n{poc_script}")
+        if not v.get("expected_flag_sha256") and not v.get("fixture_proof"):
+            flags_from_v = [f for f in flags_from_v if f not in rejected_or_invented]
         pairs = _partition_flags_by_target(flags_from_v, default_lab)
         for p_lab, cand_flag in pairs:
             eff_lab = p_lab
@@ -3872,7 +3948,7 @@ def _sync_ctf_session_from_native_run_locked(
                 cand_flag = ""
             fi = flag_intel.get(cand_flag) or {}
             sid_match = _best_sid_for_lab_flag(eff_lab, cand_flag, aid)
-            contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib) if cand_flag else base_contrib
+            contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib, eff_lab) if cand_flag else base_contrib
             val_ok_ev = bool(_VALIDATOR_OK_RX.search(ev_text)) and not bool(_VALIDATOR_FAIL_RX.search(ev_text)) and (cand_flag in ev_text if cand_flag else False)
             flag_accepted = bool(cand_flag and (fi.get("accepted") or val_ok_ev))
             flag_diff_ws = bool(cand_flag and not flag_accepted and fi.get("diff_ws"))
@@ -3947,7 +4023,7 @@ def _sync_ctf_session_from_native_run_locked(
             task_text=task_txt,
             agent_name=base_contrib,
         )
-        fin_flags = list(fin_entry["flags"] or [])
+        fin_flags = [f for f in (fin_entry["flags"] or []) if f not in rejected_or_invented]
         if not fin_flags:
             continue
         pairs = _partition_flags_by_target(fin_flags, worker_default_lab)
@@ -3965,7 +4041,7 @@ def _sync_ctf_session_from_native_run_locked(
                 continue
             fi = flag_intel.get(cand_flag) or {}
             sid_match = _best_sid_for_lab_flag(eff_lab, cand_flag, sid_s)
-            contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib)
+            contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib, eff_lab)
             match_lines = _extract_matching_lines(f"{res_sum}\n" + "\n".join(f_list), keep_flag=cand_flag, allowed_lab=eff_lab)
             single_lab_finish = (len(pairs) == 1 and (not worker_default_lab or worker_default_lab == eff_lab))
             local_title_src = ""
@@ -4048,7 +4124,7 @@ def _sync_ctf_session_from_native_run_locked(
                 continue
             title_line = body.splitlines()[0].lstrip("#").strip() if body.splitlines() else stem
             default_lab = _extract_authoritative_lab_code(target_url=_extract_target_url(body), title=title_line, body_text=body)
-            vmd_flags = _extract_real_flags(body)
+            vmd_flags = [f for f in _extract_real_flags(body) if f not in rejected_or_invented]
             for p_lab, cand_flag in _partition_flags_by_target(vmd_flags, default_lab):
                 eff_lab = p_lab
                 if cand_flag and eff_lab and not _flag_allowed_for_lab(cand_flag, eff_lab):
@@ -4058,7 +4134,7 @@ def _sync_ctf_session_from_native_run_locked(
                 ckey = f"LAB:{eff_lab}" if eff_lab else (f"FLAG:{cand_flag}" if cand_flag else _canonical_finding_key(chal_id, title_line, "", _extract_target_url(body), ""))
                 fi = flag_intel.get(cand_flag) or {}
                 sid_match = _best_sid_for_lab_flag(eff_lab, cand_flag)
-                contrib = _resolve_best_agent_for_flag(cand_flag, "RecordedNativeAgent") if cand_flag else "RecordedNativeAgent"
+                contrib = _resolve_best_agent_for_flag(cand_flag, "RecordedNativeAgent", eff_lab) if cand_flag else "RecordedNativeAgent"
                 flag_accepted = bool(cand_flag and (fi.get("accepted") or (_VALIDATOR_OK_RX.search(body) and not _VALIDATOR_FAIL_RX.search(body))))
                 flag_diff_ws = bool(cand_flag and not flag_accepted and fi.get("diff_ws"))
                 exec_cmds = _scoped_commands_for_challenge(eff_lab, cand_flag, sid_match)
@@ -4131,7 +4207,7 @@ def _sync_ctf_session_from_native_run_locked(
                         title=s_title,
                         body_text=f"{loc_blob}\n{msg_txt}",
                     )
-                    s_flags = _extract_real_flags(f"{rule_id}\n{msg_txt}")
+                    s_flags = [f for f in _extract_real_flags(f"{rule_id}\n{msg_txt}") if f not in rejected_or_invented]
                     # Skip generic unflagged CWE-* SARIF entries that lack any resolved LAB-XXX ID
                     if not lab_code and not s_flags and re.match(r"^CWE-\d+$", rule_id, re.IGNORECASE):
                         continue
@@ -4149,7 +4225,7 @@ def _sync_ctf_session_from_native_run_locked(
                         )
                         ckey = f"LAB:{eff_lab}" if eff_lab else (f"FLAG:{cand_flag}" if cand_flag else _canonical_finding_key(chal_id, s_title, "", _extract_target_url(loc_blob, msg_txt), ""))
                         fi = flag_intel.get(cand_flag) or {}
-                        contrib = _resolve_best_agent_for_flag(cand_flag, "RecordedNativeAgent") if cand_flag else "RecordedNativeAgent"
+                        contrib = _resolve_best_agent_for_flag(cand_flag, "RecordedNativeAgent", eff_lab) if cand_flag else "RecordedNativeAgent"
                         flag_accepted = bool(cand_flag and fi.get("accepted"))
                         flag_diff_ws = bool(cand_flag and not flag_accepted and fi.get("diff_ws"))
                         _register_candidate({
@@ -4204,7 +4280,7 @@ def _sync_ctf_session_from_native_run_locked(
                         continue
                     ntitle = _strip_inherited_context(str(note.get("title") or nid).strip())
                     ncontent = _strip_inherited_context(str(note.get("content") or "").strip())
-                    n_flags = _extract_real_flags(f"{ntitle}\n{ncontent}")
+                    n_flags = [f for f in _extract_real_flags(f"{ntitle}\n{ncontent}") if f not in rejected_or_invented]
                     if not n_flags:
                         continue
                     base_contrib = str(note.get("agent_name") or "RecordedNativeAgent").strip()
@@ -4223,7 +4299,7 @@ def _sync_ctf_session_from_native_run_locked(
                         theme = _extract_flag_theme(cand_flag)
                         chal_id = eff_lab or f"FLAG-{_sanitize_chal_id_token(theme, 'item')[:48]}"
                         ckey = f"LAB:{eff_lab}" if eff_lab else f"FLAG:{cand_flag}"
-                        contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib)
+                        contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib, eff_lab)
                         sid_match = _best_sid_for_lab_flag(eff_lab, cand_flag)
                         flag_accepted = bool(fi.get("accepted"))
                         flag_diff_ws = bool(not flag_accepted and fi.get("diff_ws"))
@@ -4285,7 +4361,7 @@ def _sync_ctf_session_from_native_run_locked(
                     c_aid = str(cv.get("agent_id") or "").strip()
                     base_contrib = str(cv.get("agent_name") or agent_names.get(c_aid, "") or "RecordedNativeAgent").strip()
                     cov_lab = _extract_authoritative_lab_code(target_url=surf, title=risk, body_text=f"{surf}\n{evid}")
-                    cov_flags = _extract_real_flags(f"{surf}\n{evid}")
+                    cov_flags = [f for f in _extract_real_flags(f"{surf}\n{evid}") if f not in rejected_or_invented]
                     if not cov_lab and not cov_flags:
                         continue
                     for p_lab, cand_flag in _partition_flags_by_target(cov_flags, cov_lab):
@@ -4295,7 +4371,7 @@ def _sync_ctf_session_from_native_run_locked(
                         if cand_flag and eff_lab and not _flag_allowed_for_lab(cand_flag, eff_lab):
                             cand_flag = ""
                         fi = flag_intel.get(cand_flag) or {}
-                        contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib) if cand_flag else base_contrib
+                        contrib = _resolve_best_agent_for_flag(cand_flag, base_contrib, eff_lab) if cand_flag else base_contrib
                         sid_match = _best_sid_for_lab_flag(eff_lab, cand_flag, c_aid)
                         flag_accepted = bool(cand_flag and fi.get("accepted"))
                         flag_diff_ws = bool(cand_flag and not flag_accepted and fi.get("diff_ws"))
@@ -4373,8 +4449,8 @@ def _sync_ctf_session_from_native_run_locked(
         g_entries.append(("", fl, fi))
 
     for eff_lab, cand_flag, fi in g_entries:
-        sid_match = (fi.get("sids") or [""])[0]
-        contrib = _resolve_best_agent_for_flag(cand_flag, agent_names.get(sid_match, "RecordedNativeAgent"))
+        sid_match = _best_sid_for_lab_flag(eff_lab, cand_flag, (fi.get("sids") or [""])[0])
+        contrib = _resolve_best_agent_for_flag(cand_flag, agent_names.get(sid_match, "RecordedNativeAgent"), eff_lab)
         flag_accepted = bool(fi.get("accepted"))
         flag_diff_ws = bool(not flag_accepted and fi.get("diff_ws"))
         theme = _extract_flag_theme(cand_flag)
@@ -4434,7 +4510,7 @@ def _sync_ctf_session_from_native_run_locked(
 
     manifest = mgr.get_session(session_name)
     migrated = False
-    if int(manifest.get("native_sync_version") or 1) < 5 or manifest.get("layout_mode") != "grouped":
+    if int(manifest.get("native_sync_version") or 1) < 6 or manifest.get("layout_mode") != "grouped":
         old_chals = list(manifest.get("challenges") or [])
         only_native = all(
             str(ch.get("provenance_source") or "").startswith(
@@ -4502,7 +4578,7 @@ def _sync_ctf_session_from_native_run_locked(
             manifest["next_challenge_number"] = 1
         manifest["layout_mode"] = "grouped"
         manifest["disclosure_mode"] = desired_disclosure
-        manifest["native_sync_version"] = 5
+        manifest["native_sync_version"] = 6
         mgr._save_manifest(session_dir, manifest)
         legacy_mp = session_dir / "Evidence_Manifest.json"
         if legacy_mp.is_file() and not legacy_mp.is_symlink():

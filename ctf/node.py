@@ -1942,11 +1942,76 @@ def get_ctf_dashboard_snapshot(*, base_root: Path | None = None) -> dict[str, An
                 all_hyps.extend(st.list_hypotheses())
 
     challenges.sort(key=lambda x: str(x.get("started_at") or ""), reverse=True)
+    session_tokens_total = 0
+    session_specialists: set[str] = set()
+    if base_root is None and (os.environ.get("STRIX_TEST_MODE") != "1" or os.environ.get("STRIX_CTF_DESKTOP_DIR")):
+        try:
+            from .session_documentation import CTFSessionDocumentationManager
+
+            mgr = CTFSessionDocumentationManager()
+            for s_meta in mgr.list_sessions():
+                sn = str(s_meta.get("session_name") or "").strip()
+                if not sn:
+                    continue
+                try:
+                    m = mgr.get_session(sn)
+                except Exception:
+                    continue
+                sess_key = f"SESSION:{sn}"
+                if sess_key not in projects:
+                    projects.append(sess_key)
+                session_tokens_total += int(m.get("session_tokens_used") or 0)
+                for ch in m.get("challenges") or []:
+                    if not isinstance(ch, dict):
+                        continue
+                    v_st = str(ch.get("verification_status") or "UNSOLVED").upper()
+                    mapped_st = (
+                        "solved_validated"
+                        if v_st in ("SOLVED_VERIFIED", "FLAG_FOUND_UNSUBMITTED")
+                        else ("candidate_found_unvalidated" if v_st in ("FLAG_UNVERIFIED", "PARTIALLY_SOLVED") else "unsolved")
+                    )
+                    cid = str(ch.get("challenge_id") or "")
+                    contrib = str(ch.get("contributor_id") or "").strip()
+                    if contrib and contrib != "RecordedNativeAgent":
+                        session_specialists.add(contrib)
+                    rep_rel = str(ch.get("report_file") or "")
+                    rep_base = str(ch.get("report_basename") or (Path(rep_rel).name if rep_rel else ""))
+                    challenges.append({
+                        "challenge_id": cid,
+                        "title": str(ch.get("title") or cid),
+                        "category": str(ch.get("category_folder") or ch.get("category") or "ctf"),
+                        "stage": v_st,
+                        "status": mapped_st,
+                        "session_name": sn,
+                        "contributor_id": contrib or "—",
+                        "report_basename": rep_base,
+                        "report_file": rep_rel,
+                        "started_at": str(ch.get("recorded_at_utc") or ""),
+                    })
+                    has_flag = bool(ch.get("flag_sha256")) or (
+                        bool(ch.get("flag_display")) and str(ch.get("flag_display")).upper() != "NOT_FOUND"
+                    )
+                    if has_flag:
+                        all_flags.append({
+                            "candidate_id": f"{sn}:{cid}",
+                            "challenge_id": cid,
+                            "session_name": sn,
+                            "contributor_id": contrib or "—",
+                            "discovery_method": contrib or "native_agent",
+                            "format_matched": True,
+                            "validation_status": "VALID" if v_st in ("SOLVED_VERIFIED", "FLAG_FOUND_UNSUBMITTED") else "CANDIDATE",
+                            "confidence": 1.0 if v_st == "SOLVED_VERIFIED" else 0.75,
+                            "report_basename": rep_base,
+                            "report_file": rep_rel,
+                        })
+        except Exception:
+            pass
+
     genuinely_exec_specs = sorted({
         f"{t['specialist_id']} ({t['specialist_name']})"
         for t in all_tasks
         if t.get("genuinely_executed")
-    })
+    } | session_specialists)
     return {
         "ctf_mode_enabled": is_ctf_mode_enabled(),
         "isolated_storage_root": str(root),
@@ -1964,11 +2029,11 @@ def get_ctf_dashboard_snapshot(*, base_root: Path | None = None) -> dict[str, An
             "tools_executed_total": len(all_execs),
             "specialists_genuinely_executed": genuinely_exec_specs,
             "total_elapsed_sec": round(sum(float(c.get("elapsed_sec") or 0.0) for c in challenges), 2),
-            "total_tokens": sum(int(c.get("token_usage") or 0) for c in challenges),
+            "total_tokens": sum(int(c.get("token_usage") or 0) for c in challenges) + session_tokens_total,
             "shared_lessons_count": len(lessons),
         },
-        "challenges": challenges[:30],
-        "recent_flags": all_flags[:30],
+        "challenges": challenges[:300],
+        "recent_flags": all_flags[:300],
         "failed_hypotheses": [h for h in all_hyps if h.get("status") == "failed"][:25],
         "recent_tool_executions": all_execs[:30],
         "tool_inventory": tool_inv["summary"],

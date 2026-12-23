@@ -5347,6 +5347,7 @@
                       <td><span class="badge st-pending">${fmtNum(sc.FLAG_UNVERIFIED || 0)}</span></td>
                       <td class="mono" style="color:var(--text-muted);">${esc(fmtTime(s.updated_at_utc))}</td>
                       <td>
+                        <button type="button" class="btn btn-xs" data-open-ctf-session="${esc(s.session_name || "")}">Writeups</button>
                         ${s.has_summary_md ? `<a class="btn btn-xs" href="/api/ctf/sessions/${sn}/download/Session_Summary.md" download>MD</a>` : ""}
                         ${s.has_report_html ? `<a class="btn btn-xs" href="/api/ctf/sessions/${sn}/download/Session_Report.html" target="_blank">HTML</a>` : ""}
                         ${s.has_report_pdf ? `<a class="btn btn-xs" href="/api/ctf/sessions/${sn}/download/Session_Report.pdf" download>PDF</a>` : ""}
@@ -5377,18 +5378,23 @@
           ${tab === "challenges" ? (list.length ? `
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th>Challenge ID</th><th>Title</th><th>Category</th><th>Stage</th><th>Status</th><th>Started</th></tr></thead>
+                <thead><tr><th>Challenge ID</th><th>Title</th><th>Category</th><th>Agent</th><th>Stage</th><th>Status</th><th>Writeup</th></tr></thead>
                 <tbody>
-                  ${list.map((c) => `
+                  ${list.map((c) => {
+                    const hasWr = Boolean(c.session_name && c.report_basename);
+                    const cSn = encodeURIComponent(c.session_name || "");
+                    const cRb = encodeURIComponent(c.report_basename || "");
+                    return `
                     <tr>
                       <td class="cell-id">${esc(c.challenge_id || c.id || "—")}</td>
                       <td style="font-weight:500;">${esc(c.title || c.name || "—")}</td>
                       <td><span class="badge">${esc(c.category || "ctf")}</span></td>
+                      <td class="mono" style="font-size:11px;color:var(--text-secondary);">${esc(c.contributor_id || "—")}</td>
                       <td class="mono" style="color:var(--text-secondary);">${esc(c.stage || "—")}</td>
                       <td>${statusBadge(c.status || "recorded")}</td>
-                      <td class="mono" style="color:var(--text-muted);">${esc(fmtTime(c.started_at || c.updated_at))}</td>
-                    </tr>
-                  `).join("")}
+                      <td style="white-space:nowrap;">${hasWr ? `<button type="button" class="btn btn-xs" data-ctf-prev="${esc(c.session_name)}|${esc(c.report_file || c.report_basename)}|${esc(c.report_basename)}">Preview</button> <a class="btn btn-xs" href="/api/ctf/sessions/${cSn}/download/${cRb}" download>.MD</a>` : "—"}</td>
+                    </tr>`;
+                  }).join("")}
                 </tbody>
               </table>
             </div>
@@ -5397,9 +5403,13 @@
           ${tab === "flags" ? (flags.length ? `
             <div class="table-wrap">
               <table class="data-table">
-                <thead><tr><th>Candidate ID</th><th>Challenge</th><th>Discovery Method</th><th>Format Match</th><th>Validation</th><th>Confidence</th></tr></thead>
+                <thead><tr><th>Candidate ID</th><th>Challenge</th><th>Discovery Method</th><th>Format Match</th><th>Validation</th><th>Confidence</th><th>Writeup</th></tr></thead>
                 <tbody>
-                  ${flags.map((fl) => `
+                  ${flags.map((fl) => {
+                    const hasWr = Boolean(fl.session_name && fl.report_basename);
+                    const fSn = encodeURIComponent(fl.session_name || "");
+                    const fRb = encodeURIComponent(fl.report_basename || "");
+                    return `
                     <tr>
                       <td class="cell-id">${esc(fl.candidate_id || "—")}</td>
                       <td class="mono">${esc(fl.challenge_id || "—")}</td>
@@ -5407,8 +5417,9 @@
                       <td>${fl.format_matched ? `<span class="badge st-verified">Matched</span>` : `<span class="badge st-muted">No</span>`}</td>
                       <td>${statusBadge(fl.validation_status || "candidate")}</td>
                       <td class="mono">${fl.confidence != null ? `${Math.round(Number(fl.confidence) * 100)}%` : "—"}</td>
-                    </tr>
-                  `).join("")}
+                      <td style="white-space:nowrap;">${hasWr ? `<button type="button" class="btn btn-xs" data-ctf-prev="${esc(fl.session_name)}|${esc(fl.report_file || fl.report_basename)}|${esc(fl.report_basename)}">Preview</button> <a class="btn btn-xs" href="/api/ctf/sessions/${fSn}/download/${fRb}" download>.MD</a>` : "—"}</td>
+                    </tr>`;
+                  }).join("")}
                 </tbody>
               </table>
             </div>
@@ -5488,6 +5499,24 @@
     }
     container.querySelectorAll("[data-ctf-tab]").forEach((b) => {
       b.onclick = () => { state.ctfTab = b.getAttribute("data-ctf-tab"); renderCtfPage(); };
+    });
+    container.querySelectorAll("[data-open-ctf-session]").forEach((b) => {
+      b.onclick = () => { state.ctfTab = "challenges"; renderCtfPage(); };
+    });
+    container.querySelectorAll("[data-ctf-prev]").forEach((b) => {
+      b.onclick = async () => {
+        const parts = String(b.getAttribute("data-ctf-prev") || "").split("|");
+        const sn = parts[0] || "";
+        const rf = parts[1] || "";
+        const rb = parts[2] || rf;
+        if (!sn || !rf) return;
+        try {
+          const p = await apiGet(`/api/ui/reports/preview?rel_path=${encodeURIComponent(`ctf_session/${sn}/${rf}`)}`);
+          openDrawer(`Challenge Writeup — ${p.name || rb}`, `<pre class="mono" style="white-space:pre-wrap;font-size:12px;background:var(--surface-input);padding:12px;border-radius:6px;border:1px solid var(--border-default);">${esc(p.content || "")}</pre>`);
+        } catch (e) {
+          toast(`Preview failed: ${e.message}`);
+        }
+      };
     });
     $("btn-open-ctf-graph").onclick = () => {
       state.brainMode = "ctf";

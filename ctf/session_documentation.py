@@ -89,7 +89,7 @@ def _classify_challenge_category_folder(category: str, title: str, description: 
     """Classify a finding into a clean, readable vulnerability-category folder name."""
     cat_raw = str(category or "").strip()
     cat_low = cat_raw.lower()
-    if cat_low and cat_low not in ("web", "misc", "other", "general", "unknown", "ctf"):
+    if cat_low and cat_low not in ("web", "misc", "other", "general", "unknown", "ctf", "findings", "finding", "vulnerability", "vulnerabilities", "security", "report", "reports"):
         matched = _match_category_keywords(cat_low)
         if matched:
             return matched

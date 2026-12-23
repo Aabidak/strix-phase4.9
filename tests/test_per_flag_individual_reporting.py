@@ -226,7 +226,7 @@ def test_sarif_slash_rule_and_summary_sync_and_quiet_poll(tmp_path: Path, monkey
     )
     mgr = CTFSessionDocumentationManager(desktop_dir=tmp_path / "desktop")
     before = mgr.get_session("Unit_Summary")
-    assert before["native_sync_version"] == 5
+    assert before["native_sync_version"] == 6
     assert before["reports"]["challenge_count"] == len(before["challenges"])
     assert len(before["challenges"]) == 2
     resumes_before = int(before["resume_count"])
@@ -253,6 +253,71 @@ def test_sarif_slash_rule_and_summary_sync_and_quiet_poll(tmp_path: Path, monkey
 def test_regex_probe_and_short_tokens_rejected() -> None:
     assert desktop_sync._extract_real_flags("match ^CTF{nosql_alpha_123456} done") == []
     assert desktop_sync._extract_real_flags("test CTF{nosql_a} CTF{nosql_b}") == []
+    assert desktop_sync._extract_real_flags("partial CTF{boolean_blind_filter_} CTF{auth_mfa_unlimited_}") == []
+    assert desktop_sync._extract_real_flags("zeros CTF{graphql_field_injection_000000000000000000000000babbaeaaabb}") == []
     assert desktop_sync._extract_real_flags("valid CTF{alpha_record_8c4f2b91a7e3d054b2c89f11}") == [
         "CTF{alpha_record_8c4f2b91a7e3d054b2c89f11}"
     ]
+
+
+def test_first_discoverer_attribution_beats_late_reprinter_and_rejects_invented(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("STRIX_CTF_DESKTOP_DIR", str(tmp_path / "desktop"))
+    monkeypatch.setenv("STRIX_CTF_DISCLOSURE_MODE", "plaintext")
+
+    runs_dir = tmp_path / "runs"
+    run_dir = runs_dir / "sample_run_04"
+    state_dir = run_dir / ".state"
+    state_dir.mkdir(parents=True)
+
+    f004 = "CTF{login_filter_bypass_f1349e93b3322f6953bfcd10}"
+    f_invented = "CTF{gateway_verified_probe_token}"
+    f_rej = "CTF{auth_user_enum_3275815db7b9}"
+
+    (state_dir / "agents.json").write_text(json.dumps({
+        "names": {"w004": "Worker-LAB-004", "w124": "Worker-LAB-124"},
+        "metadata": {
+            "w004": {"name": "Worker-LAB-004", "task": "Review http://example.invalid/c/LAB-004/"},
+            "w124": {"name": "Worker-LAB-124", "task": "Review http://example.invalid/c/LAB-124/"},
+        },
+    }), encoding="utf-8")
+
+    rows = [
+        ("w004", {"type": "function_call", "name": "exec_command", "call_id": "c4", "arguments": json.dumps({"cmd": "curl -s http://example.invalid/c/LAB-004/"})}),
+        ("w004", {"type": "function_call_output", "call_id": "c4", "output": f"<title>LAB-004: Login Exercise — STRIX CTF LABS 2.2</title>\n{f004}"}),
+        ("w004", {"type": "function_call", "name": "exec_command", "call_id": "v4", "arguments": json.dumps({"cmd": f"curl -s -X POST http://example.invalid/api/student/flags/validate -d '{{\"exercise_id\":\"LAB-004\",\"flag\":\"{f004}\"}}'"})}),
+        ("w004", {"type": "function_call_output", "call_id": "v4", "output": json.dumps({"valid": True, "accepted": True, "exercise_id": "LAB-004", "verdict": "VALID FLAG — Original"})}),
+        # Late unrelated worker re-prints LAB-004 flag
+        ("w124", {"type": "function_call", "name": "exec_command", "call_id": "c124", "arguments": json.dumps({"cmd": "curl -s http://example.invalid/c/LAB-004/"})}),
+        ("w124", {"type": "function_call_output", "call_id": "c124", "output": f"rechecked: {f004}"}),
+        # Agent-invented header probe echoed back by server
+        ("w124", {"type": "function_call", "name": "exec_command", "call_id": "cinv", "arguments": json.dumps({"cmd": f"curl -s -H 'X-Test: {f_invented}' http://example.invalid/c/LAB-027/"})}),
+        ("w124", {"type": "function_call_output", "call_id": "cinv", "output": f"echoed {f_invented}"}),
+        # Multi-line validator rejection
+        ("w124", {"type": "function_call", "name": "exec_command", "call_id": "crej", "arguments": json.dumps({"cmd": "python3 check_enum.py"})}),
+        ("w124", {"type": "function_call_output", "call_id": "crej", "output": f"Trying flag: {f_rej}\nStatus: 400\nResponse: {{\"valid\":false,\"verdict\":\"INVALID FLAG\"}}"}),
+    ]
+    _init_agents_db(state_dir, rows)
+
+    desktop_sync._sync_ctf_session_from_native_run(
+        session_name="Unit_Attrib",
+        runs_dir=runs_dir,
+        baseline=set(),
+        resume_run="sample_run_04",
+    )
+    mgr = CTFSessionDocumentationManager(desktop_dir=tmp_path / "desktop")
+    manifest = mgr.get_session("Unit_Attrib")
+    assert manifest["native_sync_version"] == 6
+    by_id = {c["challenge_id"]: c for c in manifest["challenges"]}
+    assert "LAB-004" in by_id
+    assert by_id["LAB-004"]["contributor_id"] == "Worker-LAB-004"
+    assert by_id["LAB-004"]["report_basename"].startswith("LAB-004_Worker-LAB-004")
+    all_flags = [c["flag_display"] for c in manifest["challenges"]]
+    assert f_invented not in all_flags
+    assert f_rej not in all_flags
+
+
+def test_generic_findings_category_does_not_create_findings_folder() -> None:
+    from ctf.session_documentation import _classify_challenge_category_folder
+
+    assert _classify_challenge_category_folder("findings", "SQL Injection in Search", "") == "SQL_Injection"
+    assert _classify_challenge_category_folder("findings", "Generic Item", "") == "Web_Security"
